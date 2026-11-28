@@ -57,9 +57,22 @@ def osoitteet(teksti, polku=""):
     return loydot + [m.group(0) for m in TSNET_RE.finditer(teksti)]
 
 
-def tiedostot(paate):
-    for hakemisto, _, nimet in os.walk(JUURI):
-        if any(osa in hakemisto for osa in (".git", "__pycache__", "tila")):
+OHITETUT_HAKEMISTOT = (".git", "__pycache__", "tila")
+
+
+def ohitetaan(hakemisto, juuri=JUURI):
+    """Ohita vain, jos juureen suhteutetun polun jokin osa on tasmalleen ohitettava nimi.
+
+    Osamerkkijono ei riita: ".git" ei saa osua ".github"-hakemistoon, eika kloonin oma polku
+    (esim. .../agentti-pohja-paketin-tila) saa ohittaa koko repoa.
+    """
+    osat = os.path.relpath(hakemisto, juuri).split(os.sep)
+    return any(osa in OHITETUT_HAKEMISTOT for osa in osat)
+
+
+def tiedostot(paate, juuri=JUURI):
+    for hakemisto, _, nimet in os.walk(juuri):
+        if ohitetaan(hakemisto, juuri):
             continue
         for n in nimet:
             if n.endswith(paate):
@@ -106,6 +119,46 @@ class RakenneTesti(unittest.TestCase):
                 for e in epailyttavat:
                     self.assertNotIn(e, teksti, "%s sisaltaa %s" % (polku, e))
                 self.assertEqual(osoitteet(teksti, polku), [], "%s sisaltaa sisaverkon osoitteen tai .ts.net-nimen" % polku)
+
+
+class OhitusTesti(unittest.TestCase):
+    """tiedostot() ohittaa vain polun osat, ei osamerkkijonoja (kloonin polku, .github)."""
+
+    def _puu(self, juuri, polut):
+        for rel in polut:
+            polku = os.path.join(juuri, *rel.split("/"))
+            os.makedirs(os.path.dirname(polku), exist_ok=True)
+            with open(polku, "w", encoding="ascii") as f:
+                f.write("x = 1\n")
+
+    def _suhteelliset(self, juuri, paate):
+        return sorted(os.path.relpath(p, juuri).replace(os.sep, "/") for p in tiedostot(paate, juuri))
+
+    def test_kloonin_polussa_tila_ei_ohita_repoa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            juuri = os.path.join(tmp, "agentti-pohja-paketin-tila")
+            self._puu(juuri, ["a.py", "agentti/b.py"])
+            self.assertEqual(self._suhteelliset(juuri, ".py"), ["a.py", "agentti/b.py"])
+
+    def test_github_ei_ohitu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._puu(tmp, [".github/workflows/ci.yml", ".github/dependabot.yml"])
+            self.assertEqual(self._suhteelliset(tmp, ".yml"),
+                             [".github/dependabot.yml", ".github/workflows/ci.yml"])
+
+    def test_tila_pycache_ja_git_ohittuvat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            juuri = os.path.join(tmp, "x-tila")
+            self._puu(juuri, ["tila/a.py", "agentti/tila/b.py", "__pycache__/c.py", "agentti/__pycache__/d.py",
+                              ".git/hooks/e.py", "tilaraportti/f.py", "ok.py"])
+            self.assertEqual(self._suhteelliset(juuri, ".py"), ["ok.py", "tilaraportti/f.py"])
+
+    def test_ohitetaan_suoraan(self):
+        juuri = os.path.join(os.sep, "opt", "x-tila")
+        self.assertFalse(ohitetaan(juuri, juuri))
+        self.assertFalse(ohitetaan(os.path.join(juuri, ".github"), juuri))
+        self.assertTrue(ohitetaan(os.path.join(juuri, "a", "tila"), juuri))
+        self.assertTrue(ohitetaan(os.path.join(juuri, ".git", "objects"), juuri))
 
 
 class VuotovahtiTesti(unittest.TestCase):
