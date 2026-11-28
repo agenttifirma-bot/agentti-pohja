@@ -1,0 +1,1 @@
+- agentti: `tulos.lue()` löytää JSON-aidan mistä kohtaa tahansa ja kokeilee ilman aitaa ensimmäistä tasapainoista `{...}`-oliota, koska selitysteksti aidan ympärillä kaatoi ideapankki.servicen 22.11.2026 (`llm_vastaus_ei_json`). Virhekoodit ja skeematarkistus ennallaan.
