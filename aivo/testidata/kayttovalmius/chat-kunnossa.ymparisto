@@ -1,0 +1,6 @@
+# EnvironmentFile-muoto: kaikki rivit asetettu
+OTHER_SECRET=KANARIA-MUU-RIVI-EI-SAA-NAKYA
+AIVO_TULOS_REPO="/var/lib/aivo-yksityinen/KANARIA-TIEDOSTO-ARVO"
+AIVO_YKSITYINEN_ITSETARKISTUS=paalla
+AIVO_AGENTIT=/var/lib/aivo-agentit
+AIVO_HAKU_JONO=/var/lib/aivo-yksityinen/tyot

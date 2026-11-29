@@ -1,0 +1,4 @@
+# EnvironmentFile-muoto: AIVO_TULOS_REPO on tyhja ja AIVO_TAUSTA_JONO tyhjennetaan (tiedosto voittaa Environment-rivin)
+AIVO_TULOS_REPO=
+AIVO_TAUSTA_JONO=""
+AIVO_YKSITYINEN_ITSETARKISTUS=paalla

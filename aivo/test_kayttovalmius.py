@@ -86,7 +86,7 @@ class TestAineistolla(unittest.TestCase):
             self.assertNotIn(kanaria, teksti)
 
     def test_kaikki_kunnossa(self):
-        y = tila("chat-kunnossa.env", haku_osoite=True)
+        y = tila("chat-kunnossa.ymparisto", haku_osoite=True)
         rc, rivit = y.aja()
         self.assertEqual(rc, 0, rivit)
         self.assertEqual(len(rivit), len(k.TOIMINNOT))
@@ -96,7 +96,7 @@ class TestAineistolla(unittest.TestCase):
         self.assertTrue(all(c[:2] == ["systemctl", "show"] for c in y.komennot))
 
     def test_puuttuva_rivi(self):
-        rc, rivit = tila("chat-puuttuva.env").aja()
+        rc, rivit = tila("chat-puuttuva.ymparisto").aja()
         self.assertEqual(rc, 1)
         self.assertEqual(rivi(rivit, "paluupolut"), "paluupolut:       puuttuu: AIVO_TULOS_REPO (aivo-chat.service)")
         self.assertIn("puuttuu: AIVO_TULOS_REPO (aivo-chat.service)", rivi(rivit, "syvenna-koonti"))
@@ -108,7 +108,7 @@ class TestAineistolla(unittest.TestCase):
         self.assertEiArvoja(rivit)
 
     def test_tyhja_arvo(self):
-        rc, rivit = tila("chat-tyhja.env").aja()
+        rc, rivit = tila("chat-tyhja.ymparisto").aja()
         self.assertEqual(rc, 1)
         self.assertIn("AIVO_TULOS_REPO (aivo-chat.service) (rivi on, arvo tyhja tai ei kelpaa)",
                       rivi(rivit, "paluupolut"))
@@ -117,14 +117,14 @@ class TestAineistolla(unittest.TestCase):
         self.assertEiArvoja(rivit)
 
     def test_yksikko_puuttuu(self):
-        rc, rivit = tila("chat-kunnossa.env", tausta=False, agentit=False).aja()
+        rc, rivit = tila("chat-kunnossa.ymparisto", tausta=False, agentit=False).aja()
         self.assertEqual(rc, 1)
         self.assertIn("yksikko aivo-taustaajo.service ei ole asennettu", rivi(rivit, "syvenna"))
         self.assertIn("yksikko aivo-agentit.service ei ole asennettu", rivi(rivit, "agenttitehtavat"))
         self.assertTrue(rivi(rivit, "paluupolut").endswith(" valmis"))
 
     def test_valitsin_voittaa_ymparistomuuttujan(self):
-        y = tila("chat-kunnossa.env", haku_osoite=True)
+        y = tila("chat-kunnossa.ymparisto", haku_osoite=True)
         y.yksikot[k.CHAT] = y.yksikot[k.CHAT].replace("--yksityinen-taustapaa openrouter",
                                                       "--yksityinen-taustapaa loopback")
         y.yksikot[k.CHAT] += "Environment=AIVO_YKSITYINEN_TAUSTAPAA=openrouter\n"
@@ -135,13 +135,13 @@ class TestAineistolla(unittest.TestCase):
         self.assertNotIn("loopback", "\n".join(rivit))
 
     def test_valitsin_riittaa_ilman_rivia(self):
-        y = tila("chat-puuttuva.env")
+        y = tila("chat-puuttuva.ymparisto")
         y.yksikot[k.CHAT] = y.yksikot[k.CHAT].replace("palvele ", "palvele --tulos-repo=/KANARIA/repo ")
         rc, rivit = y.aja(["paluupolut"])
         self.assertEqual((rc, rivit), (0, ["paluupolut:       valmis"]))
 
     def test_lukuoikeus_puuttuu(self):
-        y = tila("chat-kunnossa.env", haku_osoite=True)
+        y = tila("chat-kunnossa.ymparisto", haku_osoite=True)
         y.tiedostot["/etc/aivo/chat.env"] = PermissionError(13, "KANARIA viesti")
         rc, rivit = y.aja()
         self.assertEqual(rc, 2)
@@ -150,7 +150,7 @@ class TestAineistolla(unittest.TestCase):
         self.assertNotIn("KANARIA", "\n".join(rivit))
 
     def test_pakollinen_tiedosto_puuttuu_valinnainen_ei(self):
-        y = tila("chat-kunnossa.env", haku_osoite=True)
+        y = tila("chat-kunnossa.ymparisto", haku_osoite=True)
         del y.tiedostot["/etc/aivo/chat.env"]
         rc, rivit = y.aja(["luovutus"])
         self.assertEqual(rc, 2)
@@ -158,12 +158,12 @@ class TestAineistolla(unittest.TestCase):
         # -/etc/aivo/chat-valinnainen.env puuttuu aina aineistossa, eika se ole virhe (test_kaikki_kunnossa)
 
     def test_tuntematon_toiminto(self):
-        rc, rivit = tila("chat-kunnossa.env").aja(["eiole"])
+        rc, rivit = tila("chat-kunnossa.ymparisto").aja(["eiole"])
         self.assertEqual(rc, 2)
         self.assertIn("tuntematon toiminto: eiole", rivit[0])
 
     def test_systemctl_virhe(self):
-        y = tila("chat-kunnossa.env")
+        y = tila("chat-kunnossa.ymparisto")
         rivit = []
         rc = k.main(["luovutus"], ajuri=lambda c: (1, ""), lukija=y.lukija, tulosta=rivit.append)
         self.assertEqual(rc, 2)
@@ -214,6 +214,12 @@ class TestTaulukkoKoodissa(unittest.TestCase):
         v = [v for n, _, vv in k.TOIMINNOT if n == "itsetarkistus" for v in vv
              if v.nimet[:1] and v.nimet[0][0] == "AIVO_YKSITYINEN_ITSETARKISTUS"][0]
         self.assertEqual(v.sallitut, paalla)
+
+    def test_aineisto_ei_ole_gitignoren_alla(self):
+        # .gitignore ohittaa *.env-tiedostot: sellainen aineisto puuttuisi CI:sta (FileNotFoundError)
+        nimet = os.listdir(AINEISTO)
+        self.assertTrue(nimet)
+        self.assertFalse([n for n in nimet if n.endswith(".env")], nimet)
 
     def test_toimintonimet_ascii_ja_yksilolliset(self):
         nimet = [t[0] for t in k.TOIMINNOT]
