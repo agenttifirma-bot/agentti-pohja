@@ -66,9 +66,22 @@ def jasenna_muisti(muisti: Any) -> Dict[str, str]:
     return tulos
 
 
+AGENTTIDATA_ETULIITE = "agenttidata/"           # sama kuin agenttidata_kehote.ETULIITE (testi vertaa)
+
+
+def neutraloi(sisalto: str) -> str:
+    """Tiedoston sisalto ei saa alkaa OSITTAIN_ALKU-merkkijonolla: eteen valilyonti, jolloin osittaiset() ei tulkitse
+    sita kehotteen rakentajan merkinnaksi. Sisalto on dataa, eika se saa lieventaa merkintaa."""
+    if isinstance(sisalto, str) and sisalto.lstrip("\r\n").startswith(OSITTAIN_ALKU):
+        return " " + sisalto
+    return sisalto
+
+
 def osittaiset(sisallot: Dict[str, str]) -> set:
-    """Tiedostot, joiden muistiosa alkaa OSITTAIN_ALKU-rivilla (vain osa tiedostosta on muistiotteessa)."""
-    return {n for n, s in sisallot.items() if s.lstrip("\r\n").startswith(OSITTAIN_ALKU)}
+    """Agenttidata-tiedostot, joiden muistiosa alkaa OSITTAIN_ALKU-rivilla (vain osa tiedostosta on muistiotteessa).
+    Merkinnan kirjoittaa vain agenttidata_kehote, joka myos neutraloi samalla tavalla alkavan sisallon."""
+    return {n for n, s in sisallot.items()
+            if n.startswith(AGENTTIDATA_ETULIITE) and s.lstrip("\r\n").startswith(OSITTAIN_ALKU)}
 
 
 def erota_viite(teksti: str, tunnetut: Any) -> Tuple[str, str]:

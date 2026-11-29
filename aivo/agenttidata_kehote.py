@@ -24,6 +24,8 @@ import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from aivo import lahdeviite
+
 TIEDOSTOT = ("kompassi.md", "faktat.md", "pohdinta-vastaukset.md")   # kehotteen jarjestys
 POHDINTA = "pohdinta-vastaukset.md"
 ETULIITE = "agenttidata/"           # nimi kehotteessa ja [lahde: ...]-tarkistuksessa
@@ -188,14 +190,16 @@ def _muodosta(kansio, raja_merkki, ylaraja, tiedosto_raja, nyt=None, merkintoja=
         osittain = koko > min(tavuja, LUKU_YLARAJA)      # tiedostosta luettiin vain osa
         data = data.replace(raja_merkki, "").replace("\x00", "")
         if nimi == POHDINTA:
-            ennen = len(data)
+            ennen = len(MERKINTA_RE.findall(data))
             data = viimeiset_merkinnat(data, merkintoja, raja)
-            osittain = osittain or len(data) < ennen
+            # otsikon tai muun merkintoja edeltavan tekstin pudotus ei tee tiedostosta osittaista, vain merkintojen
+            osittain = osittain or len(MERKINTA_RE.findall(data)) < ennen
         elif len(data) > raja:
             data = data[:raja] + "\n[... katkaistu kokorajan vuoksi]"
             osittain = True
         if not data.strip():
             continue
+        data = lahdeviite.neutraloi(data)     # sisalto ei saa alkaa osittain-rivilla (vain kehotteen rakentaja)
         if osittain:
             osittaiset.add(nimi)
         budjetti -= len(data)

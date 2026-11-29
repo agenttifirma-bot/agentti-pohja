@@ -880,7 +880,7 @@ def lue_muisti(kirjasto, ylaraja=None, tiedosto_raja=None, kysymys=None, tuoreet
             data = (juuri / nimi).read_bytes()[:tiedosto_raja].decode("utf-8", "replace")
         except OSError:
             continue
-        data = data.replace(RAJA, "").replace("\x00", "")
+        data = lahdeviite.neutraloi(data.replace(RAJA, "").replace("\x00", ""))   # ei osittain-merkintaa sisallosta
         koko = len(data) + (len(RAJA) + len(nimi) + 17 if laske_otsikot else 0)   # "\n### TIEDOSTO: " ja rivinvaihdot
         if yht + koko > ylaraja:
             continue
