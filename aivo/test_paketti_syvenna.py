@@ -3,6 +3,7 @@
 Koko ketju ajetaan tilapaishakemistoissa ilman verkkoa: hyvaksytty paketti, palanneet tulokset tulosrepossa,
 ehdotus, sha-sidottu kaynnistys ("kylla <sha8>") ja taustaajon ajo korvikemallilla. Vain stdlib."""
 from pathlib import Path
+from unittest import mock
 
 from aivo import chat, luovutuspaketti as lp, syvennys, taustaajo, yksityinen
 from aivo.test_luovutuspaketti import PakettiPohja
@@ -104,18 +105,6 @@ class KoontiEhdotusTesti(KoontiPohja):
         self.assertEqual(self.tyot(), [])
         self.assertEqual(self.ehdotukset(), [e["tunnus"] + ".json"])  # ehdotus odottaa yha
 
-    def test_liian_suuri_koonti_ei_kirjoita_tyota(self):
-        pitka = "x" * (syvennys.TEHTAVA_YLARAJA // 2) + "\n"           # kolme palaa yhteensa yli rajan
-        self.assertLess(len(pitka.encode()), lp.TULOS_YLARAJA)         # yksittainen pala on sallittu
-        kid, t = self.valmis((pitka, pitka, pitka))
-        self.assertTrue(lp.paketin_tila(self.tila.luovutukset, self.tila.tulos_repo, t)["valmis"])
-        s, d = self.syvenna(kid, t)
-        self.assertEqual(s, 413, d)
-        self.assertEqual(d["raja"], syvennys.TEHTAVA_YLARAJA)
-        self.assertIn("liian", d["virhe"])
-        self.assertEqual((self.ehdotukset(), self.tyot()), ([], []))
-        self.assertEqual(syvennys.TEHTAVA_YLARAJA, taustaajo.TEHTAVA_YLARAJA)   # raja on taustaajon oma
-
     def test_sama_ehdotus_ei_kirjoita_kahta_tyota(self):
         kid, t = self.valmis()
         e = self.syvenna(kid, t)[1]
@@ -129,6 +118,83 @@ class KoontiEhdotusTesti(KoontiPohja):
         s, d = self.syvenna(kid, t)
         self.assertEqual((s, d["syy"]), (409, "kulukatto"))
         self.assertEqual((self.ehdotukset(), self.tyot()), ([], []))
+
+
+def pitka(n, merkkeja=20_000):
+    """Palan n tulos, jossa on noin `merkkeja` merkkia (yksittainen pala on alle TULOS_YLARAJA)."""
+    return ("pala%d " % n + "abcdefghij " * (merkkeja // 11))[:merkkeja] + "\n"
+
+
+class KoontiTiivistysTesti(KoontiPohja):
+    """Yli taustaajon tehtavarajan meneva koonti tiivistetaan rajaan (ei 413:a); raja-arvoja ei muuteta."""
+
+    def tiivis(self, t, raja=syvennys.TEHTAVA_YLARAJA):
+        return lp.tiivistetty_koontikehote(self.tila.luovutukset, self.tila.tulos_repo, t, raja)
+
+    def test_rajaan_mahtuva_koonti_ennallaan(self):
+        kid, t = self.valmis()
+        self.assertEqual(self.tiivis(t), (self.koonti(t), []))
+        s, e = self.syvenna(kid, t)
+        self.assertEqual(s, 200, e)
+        self.assertEqual((e["tiivistetty"], e["katkaistut"]), (False, []))
+        self.assertNotIn("katkaistu:", e["teksti"])
+
+    def test_yli_rajan_tiivistyy_rajaan_ja_menee_jonoon(self):
+        palat = (pitka(1), pitka(2), pitka(3))
+        kid, t = self.valmis(palat)
+        self.assertGreater(len(self.koonti(t)), 7 * syvennys.TEHTAVA_YLARAJA)
+        s, e = self.syvenna(kid, t)
+        self.assertEqual(s, 200, e.get("virhe"))
+        teksti = e["teksti"]
+        self.assertLessEqual(len(teksti), taustaajo.TEHTAVA_YLARAJA)
+        self.assertEqual(teksti, syvennys.puhdista(teksti))
+        self.assertTrue(e["tiivistetty"])
+        self.assertEqual([k["n"] for k in e["katkaistut"]], [1, 2, 3])
+        self.assertEqual(e["raja"], syvennys.TEHTAVA_YLARAJA)
+        self.assertTrue(teksti.startswith(lp.KOONTI_OHJE % ("Mittari X", t, 3)))       # ohje sailyy
+        for n in (1, 2, 3):
+            otsake = lp.palan_otsake(t, "Mittari X", n)
+            self.assertEqual(teksti.count(otsake), 1)                                  # otsakkeet sailyvat
+            self.assertIn(otsake + "pala%d " % n, teksti)                              # palan alku sailyy
+        for k in e["katkaistut"]:
+            self.assertIn(lp.KATKAISU_MERKINTA % k["pois"], teksti)                    # merkinta nakyy
+        # reilu jako: pitkat palat saavat yhta paljon tilaa (ero korkeintaan muutama merkki)
+        pois = [k["pois"] for k in e["katkaistut"]]
+        self.assertLessEqual(max(pois) - min(pois), 3)
+        self.assertEqual(self.kaynnista(kid, e["tunnus"], "kyll\u00e4 " + e["sha8"])[0], 200)
+        self.assertEqual([x["tehtava"] for x in self.tyot()], [teksti])                # jonoon menee taman teksti
+
+    def test_lyhyt_pala_kokonaan_ja_poistetut_merkit_tasmaavat(self):
+        palat = (pitka(1), "lyhyt tulos 2\n", pitka(3, 9_000))
+        kid, t = self.valmis(palat)
+        teksti, katkaistut = self.tiivis(t)
+        self.assertLessEqual(len(teksti.strip()), syvennys.TEHTAVA_YLARAJA)
+        self.assertIn(lp.palan_otsake(t, "Mittari X", 2) + "lyhyt tulos 2\n", teksti)
+        self.assertEqual([k["n"] for k in katkaistut], [1, 3])
+        for k in katkaistut:
+            alkuperainen = palat[k["n"] - 1].rstrip("\n")
+            osa = teksti.split(lp.palan_otsake(t, "Mittari X", k["n"]), 1)[1]
+            sailynyt = osa.split(lp.KATKAISU_MERKINTA % k["pois"], 1)[0]
+            self.assertTrue(alkuperainen.startswith(sailynyt))
+            self.assertEqual(len(sailynyt) + k["pois"], len(alkuperainen))
+
+    def test_ohje_yksin_liian_pitka_413_kuten_ennen(self):
+        kid, t = self.valmis((pitka(1), pitka(2), pitka(3)))
+        with mock.patch.object(lp, "KOONTI_OHJE", "o" * (syvennys.TEHTAVA_YLARAJA + 1) + lp.KOONTI_OHJE):
+            with self.assertRaises(lp.YksityinenVirhe):
+                self.tiivis(t)
+            s, d = self.syvenna(kid, t)
+        self.assertEqual(s, 413, d)
+        self.assertEqual(d["raja"], syvennys.TEHTAVA_YLARAJA)
+        self.assertIn("liian", d["virhe"])
+        self.assertEqual((self.ehdotukset(), self.tyot()), ([], []))
+        self.assertEqual(syvennys.TEHTAVA_YLARAJA, taustaajo.TEHTAVA_YLARAJA)   # raja on taustaajon oma
+
+    def test_otsakkeet_ja_merkinnat_eivat_mahdu_virhe(self):
+        kid, t = self.valmis((pitka(1), pitka(2), pitka(3)))
+        ohje = len(lp.KOONTI_OHJE % ("Mittari X", t, 3))
+        with self.assertRaises(lp.YksityinenVirhe):
+            self.tiivis(t, raja=ohje + 50)                 # pienempi kuin ohje + otsakkeet + merkinnat
 
 
 class KoontiKetjuTesti(KoontiPohja):
@@ -200,6 +266,15 @@ class KoontiRakenneTesti(KoontiPohja):
         self.assertNotIn("innerHTML", osa)
         self.assertNotIn("teksti:", osa[osa.index("/api/paketti/syvenna"):])   # selain ei laheta tekstia
         self.assertNotIn("/api/paketti/syvenna", chat.SUURI_RUNKO)             # ei omaa (suurempaa) runkorajaa
+
+    def test_tiivistys_nakyy_kortissa_ennen_kaynnistysta(self):
+        h = chat.sivu_html("openrouter")
+        alku = h.index("function syvennaKortti(")
+        kortti = h[alku:h.index("d.append(o,tv,ta,k,h,ti);", alku) + 30]
+        self.assertIn("e.tiivistetty===true", kortti)
+        self.assertIn("Katkaistut palat", kortti)
+        self.assertIn("d.append(o,tv,ta,k,h,ti)", kortti)                      # ilmoitus ennen tekstia ja painiketta
+        self.assertNotIn("innerHTML", kortti)
 
 
 if __name__ == "__main__":
