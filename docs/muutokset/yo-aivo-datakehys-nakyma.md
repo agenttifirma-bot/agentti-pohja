@@ -1,0 +1,1 @@
+- aivo: verkkohaun vastaus näkyy chatissa ilman DATA-kehyksen rivejä (ohut reunus ja merkintä "verkosta haettu"); tallennettu teksti ja mallin historia pitävät kehyksen. Lähdeluettelo käyttää hakutulosten numeroita ja kattaa jokaisen viitatun numeron, koska aiemmin malli viittasi hakutulosten numeroihin ja luettelo numeroi haetut sivut eri järjestyksessä.

@@ -439,8 +439,9 @@ class TaustaHakuTesti(Tmp):
         self.assertEqual([k[1]["url"] for k in self.vv.kutsut[1:]], [TULOKSET[1]["url"], TULOKSET[0]["url"]])
         teksti = self.viestit()[-1]["teksti"]
         self.assertTrue(teksti.startswith(taustaajo.HAKU_VALMIS_MERKINTA))
-        self.assertIn("[1] Blog", teksti)
-        self.assertIn("[2] Asyncio docs \u2013 " + TULOKSET[0]["url"], teksti)
+        # numerot ovat hakutulosten numeroita (ajattelija valitsi 2 ja 1), ei sivujen hakujarjestys
+        self.assertIn("[2] Blog", teksti)
+        self.assertIn("[1] Asyncio docs \u2013 " + TULOKSET[0]["url"], teksti)
         self.assertNotIn("[[", teksti)
         self.assertIn(LAUSEKE, teksti)
         keskustelija = self.kutsut[1][1][1]["content"]
@@ -525,7 +526,7 @@ class TaustaHakuTesti(Tmp):
         self.assertNotIn("]]", sisalto)
         self.assertNotIn("<<<", sisalto)
         self.assertNotIn(">>>", sisalto)
-        self.assertIn("[2] Asyncio docs", sisalto)                   # lahdeluettelo kehyksen sisalla
+        self.assertIn("[1] Asyncio docs", sisalto)                   # lahdeluettelo kehyksen sisalla
         # kaksi hakua: eri tunnus
         taustaajo.kirjoita_tyo(str(self.jono), KID, LAUSEKE, tyyppi="haku", vartija={"tulos": "turvallinen"})
         self.aja()
