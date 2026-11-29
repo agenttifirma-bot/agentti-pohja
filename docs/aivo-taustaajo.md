@@ -220,6 +220,7 @@ Odotettu: `active`, rivit `AIVO_TAUSTA_JONO=/var/lib/aivo-yksityinen/tyot` ja `A
 3. Paina **Käynnistä syventäminen** ja vahvista. Odotettu: teksti "Syvempi analyysi on tulossa…", ja `ls /var/lib/aivo-yksityinen/tyot/*.json` näyttää yhden tiedoston (tai ei mitään, jos ajuri ehti jo ottaa sen).
 4. Odota enintään 10 minuuttia. Odotettu: keskusteluun tulee kerran viesti, joka alkaa `[Syvempi analyysi valmis]`. Loki: `journalctl -u aivo-taustaajo --since "15 min ago" --no-pager | grep -E 'valmis|epaonnistui'` → rivi `valmis: <tunnus>, kutsuja 2`.
 5. Kulut: `python3 -m aivo.openrouter_kulut viikko` (hakemistossa `/opt/agentti-pohja`) näyttää tehtävän `aivo-yksityinen-tausta`.
+   Merkintä `(arvio: …)` tarkoittaa varovaista arviota kutsuista, joille ei saatu toteutunutta kulua (esim. virheeseen päättynyt kutsu, 0,50 $/kutsu). Arvio on mukana yhteissummassa ja päiväkatossa, mutta se ei ole todennettu laskutus.
 
 ### Peruutus
 
