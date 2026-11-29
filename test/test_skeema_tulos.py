@@ -144,5 +144,60 @@ class TulosTarkkaTesti(unittest.TestCase):
         self.assertEqual(e.exception.koodi, "llm_skeema")
 
 
+OK_JSON = json.dumps({"tila": "ok", "sisalto": {"t": "a"}}, indent=2)
+
+
+class TulosAitaTesti(unittest.TestCase):
+    """LLM kirjoittaa usein selitysta JSON-aidan ymparille (ideapankki.service kaatui 22.11.2026)."""
+
+    def t(self, teksti):
+        return tulos.lue(teksti, SIS).sisalto["t"]
+
+    def ei_json(self, teksti):
+        with self.assertRaises(tulos.TulosVirhe) as e:
+            tulos.lue(teksti, SIS)
+        self.assertEqual(e.exception.koodi, "llm_vastaus_ei_json")
+        self.assertEqual(str(e.exception), "llm_vastaus_ei_json")  # sisaltoa ei virheessa
+
+    def test_pelkka_json(self):
+        self.assertEqual(self.t(OK_JSON), "a")
+        self.assertEqual(self.t("\n  " + OK_JSON + "\n"), "a")
+
+    def test_selitys_ennen_aitaa(self):
+        self.assertEqual(self.t("Tassa tiivistys:\n\n```json\n" + OK_JSON + "\n```"), "a")
+
+    def test_selitys_aidan_jalkeen(self):
+        self.assertEqual(self.t("```json\n" + OK_JSON + "\n```\n\nToivottavasti tasta on apua!"), "a")
+
+    def test_selitys_molemmin_puolin_ja_aita_ilman_json_sanaa(self):
+        self.assertEqual(self.t("Vastaus:\n```\n" + OK_JSON + "\n```\nLoppu."), "a")
+
+    def test_aita_isolla_kirjoitettuna(self):
+        self.assertEqual(self.t("```JSON\n" + OK_JSON + "```"), "a")
+
+    def test_kaksi_aitaa_ensimmainen_voittaa(self):
+        toinen = json.dumps({"tila": "ok", "sisalto": {"t": "b"}})
+        self.assertEqual(self.t("A:\n```json\n" + OK_JSON + "\n```\nB:\n```json\n" + toinen + "\n```"), "a")
+
+    def test_ilman_aitaa_ensimmainen_tasapainoinen_olio(self):
+        teksti = 'Tulos on {"tila": "ok", "sisalto": {"t": "}{"}} ja muuta {"x": 1}'
+        self.assertEqual(self.t(teksti), "}{")
+
+    def test_rikkinainen_json_aidassa(self):
+        self.ei_json('Tassa:\n```json\n{"tila": "ok", "sisalto": {"t": "a"}\n```\nloppu')
+
+    def test_rikkinainen_json_ilman_aitaa(self):
+        self.ei_json('Selitys {"tila": "ok", "sisalto": {"t": "a"')
+
+    def test_tyhja_ja_pelkka_aita(self):
+        self.ei_json("")
+        self.ei_json("```json\n```")
+
+    def test_skeemavirhe_aidan_sisalla_pysyy_skeemavirheena(self):
+        with self.assertRaises(tulos.TulosVirhe) as e:
+            tulos.lue("Ok:\n```json\n" + json.dumps({"tila": "ok", "sisalto": {"t": 1}}) + "\n```", SIS)
+        self.assertEqual(e.exception.koodi, "llm_skeema")
+
+
 if __name__ == "__main__":
     unittest.main()

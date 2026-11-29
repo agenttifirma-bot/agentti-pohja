@@ -69,6 +69,12 @@ class AjoTesti(unittest.TestCase):
         self.assertIn("levy_kaytetty_prosenttia", t["teksti"])  # raakadata mukana
         self.assertEqual(len(self.tg), 1)
 
+    def test_llm_selitys_aidan_ymparilla_kelpaa(self):
+        # ideapankki.service kaatui 22.11.2026 virheeseen llm_vastaus_ei_json; malli kirjoitti tekstia aidan ymparille.
+        t = self.aja(llm_vastaus("Tassa tiivistys:\n```json\n" + OK_JSON + "\n```\nKiitos!"), llm=True, laheta=True)
+        self.assertEqual((t["koodi"], t["virhe"], t["lahetys"]), (0, None, "lahetetty"))
+        self.assertIn("Kaikki hyvin.", t["teksti"])
+
     def test_kulukatto_ylittyy(self):
         for _ in range(rajat.KUTSUT_PAIVA):
             self.aja(llm=True)

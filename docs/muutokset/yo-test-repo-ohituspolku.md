@@ -1,0 +1,1 @@
+- test_repo: tiedostot() ohittaa vain juureen suhteutetun polun osat .git, __pycache__ ja tila, ei osamerkkijonoja. Ennen .github jäi tarkistusten ulkopuolelle ja kloonipolku, jossa on sana tila, ohitti koko repon (väärä vihreä).
