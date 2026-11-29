@@ -145,6 +145,10 @@ SALLITUT = {
         (1, "luovutuspaketti.paketin_tila: kolme vakioviestia (_tunnus, tulosrepo puuttuu, ei hyvaksytyissa)"),
     ("aivo/chat.py", "tee_kasittelija.K._paketti_koonti", "ChatVirhe", "str"):  # #488
         (2, "paketin_tila (vakiot) ja koontikehote: vakiot, %d-raja ja palojen numerot (lue_paketti hyvaksyy vain int)"),
+    # --- 29.11. (#491 mainissa cf37a13): Syvenna-koonti ---
+    ("aivo/chat.py", "tee_kasittelija.K._paketti_syvenna", "ChatVirhe", "str"):  # #491
+        (3, "paketin_tila (vakiot), koontikehote ja tiivistetty_koontikehote: vakiot, %d-rajat ja palojen numerot "
+            "(lue_paketti hyvaksyy vain int); syvennys.puhdista: vakiot ja pituudet %d"),
 }
 
 
