@@ -230,8 +230,28 @@ def _verkko(nimi, arg, verkko):
         return Tulos(False, "sisainen virhe (" + type(e).__name__ + ")")
 
 
-# verkkohaku.HakuVirhen viestit: lyhyt koodi (vartija_kysy, http_503) tai "yhteysvirhe (URLError)"
-HAKUKOODI_RE = re.compile(r"\A[a-z0-9_]{1,40}(?: \([A-Za-z0-9_]{1,60}\))?\Z")
+# Mallille paastetaan vain verkkohaun tunnetut kiinteat koodit, ei yleista [a-z0-9_]-muotoa (pienilla kirjaimilla
+# kirjoitettu hex-avain tai tunniste ei saa kulkea mallille). Lahteet: verkkohaku.py:n ja agentti/malli.py:n
+# raise HakuVirhe(...) -kohdat seka hakuvalittajan (isanta/hakukontti/hakuvalittaja.py) Virhe-koodit, jotka
+# verkkohaku.laheta valittaa sellaisinaan. Uusi koodi lisataan tahan; test_verkkohaku tarkistaa lahteet.
+_HAKUKOODIT = frozenset((
+    # verkkohaku.py ja agentti/malli.py
+    "osoite_ei_kelpaa", "avaimen_oikeudet", "avain_ei_kelpaa", "polku_ei_sallittu", "vastaus_liian_suuri",
+    "vastaus_ei_kelpaa", "lauseke_puuttuu", "lauseke_liian_pitka", "lauseke_ei_kelpaa", "hakulokin_kansio_ei_kelpaa",
+    "vartija_esta", "vartija_kysy", "url_ei_tuloksissa", "url_estetty", "askelraja_lahella",
+    # hakuvalittaja.py (HTTP-virheen runko {"virhe": koodi})
+    "aikaraja", "http_tila", "json_ei_kelpaa", "kiireinen", "lauseke_estetty", "lauseke_ohjausmerkki",
+    "liian_monta_ohjausta", "liian_suuri", "metodi_ei_sallittu", "ohjaus_ilman_kohdetta", "osoite_ei_sallittu",
+    "pakkaus_ei_tuettu", "pituus_puuttuu", "portti_ei_sallittu", "pyynto_liian_suuri", "reitti_ei_kaytossa",
+    "reitti_poikki", "reitti_tuntematon", "searxng_vastaus_liian_suuri", "searxng_virhe", "sisainen",
+    "sisaltotyyppi_ei_sallittu", "sivu_ei_saatavilla", "tls_virhe", "tunnistus", "tunnus_ei_kelpaa",
+    "tuntematon_polku", "url_ei_kelpaa", "url_ei_sallittu", "vain_https", "vain_json",
+))
+# "yhteysvirhe (%s)", "avain_puuttuu (%s)" ja "hakuloki (%s)" % type(e).__name__: vain poikkeusluokan nimen muoto
+_POIKKEUSTYYPPI = (r"(?:[A-Z][A-Za-z]{0,30}(?:Error|Exception)|timeout|RemoteDisconnected|IncompleteRead"
+                   r"|InvalidURL|BadStatusLine|LineTooLong)")
+HAKUKOODI_RE = re.compile(r"\A(?:%s|http_[1-5][0-9]{2}|(?:yhteysvirhe|avain_puuttuu|hakuloki) \(%s\))\Z"
+                          % ("|".join(sorted(_HAKUKOODIT)), _POIKKEUSTYYPPI))
 
 
 _VIHJE = {

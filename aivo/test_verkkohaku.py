@@ -3,6 +3,7 @@ ja agenttien tyokalut. Ei oikeaa verkkoa: valekuljetin ja silmukkaosoitteen vale
 import ast
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -722,6 +723,15 @@ def _tk(nimi, **arg):
     return "[[TYOKALU %s]]" % json.dumps({"nimi": nimi, "arg": arg})
 
 
+def verkkohaku_socks_koodit():
+    """hakuvalittajan SOCKS_VIRHEET-taulun arvot (koodi valitetaan sellaisinaan verkkohaulle)."""
+    puu = ast.parse((JUURI / "isanta/hakukontti/hakuvalittaja.py").read_text(encoding="utf-8"))
+    for solmu in ast.walk(puu):
+        if isinstance(solmu, ast.Assign) and any(getattr(k, "id", "") == "SOCKS_VIRHEET" for k in solmu.targets):
+            return [v.value for v in solmu.value.values]
+    return []
+
+
 class AgenttiHakuTesti(Tmp):
     def setUp(self):
         super().setUp()
@@ -838,6 +848,34 @@ class AgenttiHakuTesti(Tmp):
         t = tyokalut.suorita(str(self.tyo), "hae", {"lauseke": "x"}, verkko=Istunto("vastaus: " + salainen))
         self.assertEqual(t.teksti, "sisainen virhe (HakuVirhe)")
         self.assertNotIn(salainen, t.teksti)
+
+        # pienilla kirjaimilla kirjoitettu hex-avain ja tokenin muotoinen jono eivat mene mallille (ei myoskaan sulkuosana)
+        hex32 = "0123456789abcdef" * 2
+        token40 = "a1b2c3d4e5" * 4
+        for viesti in (hex32, token40, "z" * 40, "http_" + hex32, "yhteysvirhe (" + token40 + ")",
+                       "vartija_kysy " + hex32, "http_5030"):
+            t = tyokalut.suorita(str(self.tyo), "hae", {"lauseke": "x"}, verkko=Istunto(viesti))
+            self.assertEqual(t.teksti, "sisainen virhe (HakuVirhe)", viesti)
+
+    def test_jokainen_tunnettu_hakukoodi_menee_mallille(self):
+        """Koodit luetaan raise-kohdista: uusi koodi ilman HAKUKOODI_RE-paivitysta kaataa taman testin."""
+
+        lahteet = {"aivo/verkkohaku.py": r'HakuVirhe\("([a-z_]+)"', "aivo/agentti/malli.py": r'HakuVirhe\("([a-z_]+)"',
+                   "isanta/hakukontti/hakuvalittaja.py": r'Virhe\("([a-z_]+)"|"virhe": "([a-z_]+)"'}
+        koodit = set()
+        for polku, kuvio in lahteet.items():
+            teksti = (JUURI / polku).read_text(encoding="utf-8")
+            loydot = {a or b for a, b in (m if isinstance(m, tuple) else (m, "") for m in re.findall(kuvio, teksti))}
+            self.assertTrue(loydot, polku)
+            koodit |= loydot
+        koodit |= set(verkkohaku_socks_koodit())
+        koodit -= {"avain_puuttuu", "yhteysvirhe", "hakuloki"}       # nama vain muodossa "koodi (Tyyppi)"
+        self.assertIn("vartija_kysy", tyokalut._HAKUKOODIT)
+        for koodi in sorted(koodit | {"vartija_esta", "vartija_kysy", "url_ei_tuloksissa", "url_estetty"}):
+            self.assertTrue(tyokalut.HAKUKOODI_RE.match(koodi), koodi)
+        for koodi in ("http_200", "http_404", "http_503", "yhteysvirhe (URLError)", "yhteysvirhe (timeout)",
+                      "yhteysvirhe (RemoteDisconnected)", "avain_puuttuu (FileNotFoundError)", "hakuloki (OSError)"):
+            self.assertTrue(tyokalut.HAKUKOODI_RE.match(koodi), koodi)
 
 
 # --- Rakennetestit: agentilla ei ole muuta verkkoreittia --------------------------------------------------------------

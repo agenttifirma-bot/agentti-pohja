@@ -82,7 +82,7 @@ SALLITUT = {
     ("aivo/agentti/tyokalut.py", "_verkko", "TyokaluVirhe", "str"):  # tyokalun tulos mallille
         (1, "TyokaluVirhe: vakiot ja raja-arvot; nimi on koodissa annettu kentan nimi (alku, rivit)"),
     ("aivo/agentti/tyokalut.py", "_verkko", "Exception", "str"):  # koodiportti HAKUKOODI_RE
-        (1, "str(e) vain HakuVirhelle, ja teksti menee mallille vain jos HAKUKOODI_RE (lyhyt koodi) tasmaa; "
+        (1, "str(e) vain HakuVirhelle, ja teksti menee mallille vain jos HAKUKOODI_RE (tunnettu kiintea koodi) tasmaa; "
             "muuten 'sisainen virhe (Tyyppi)'"),
     ("aivo/agentti_ajuri.py", "tarkista_syote", "polut.PolkuVirhe", "prosentti"):  # liitteen nimen virhe
         (1, "PolkuVirhe: vakiot ja raja-arvot (polut.py), ei liitteen nimea eika sisaltoa"),
