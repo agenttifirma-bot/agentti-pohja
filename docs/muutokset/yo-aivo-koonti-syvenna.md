@@ -1,0 +1,1 @@
+- aivo: Syvennä koonti -painike ja POST /api/paketti/syvenna luovat valmiin luovutuspaketin koontikehotteesta Syvennä-ehdotuksen, joka käynnistetään tavallisella sha-vahvistuksella; käsin kopiointia ei tarvita, eikä rajoja muutettu.

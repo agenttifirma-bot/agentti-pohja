@@ -42,7 +42,8 @@ Turvarajat (koodi on laki):
   * Syventaminen (aivo/syvennys.py, valinnainen --tausta-jono): yksityisen vastauksen Syvenna-painike luo ehdotuksen
     Tonyn kysymyksesta. Taustaajon tyo kirjoitetaan vasta POST /api/syvenna/kaynnista -kutsulla (vahvistus
     "kylla <sha8>"). Painike estyy, kun taustaajon paivaraja tai yhteinen paivakatto on taynna. Mallin [[SYVENNA]]
-    on vain vihje, eika se kaynnista mitaan.
+    on vain vihje, eika se kaynnista mitaan. Valmiin luovutuspaketin "Syvenna koonti" (POST /api/paketti/syvenna) luo
+    ehdotuksen palvelimen laskemasta koontikehotteesta samaa vahvistusta varten; ehdotusta ei voi muokata.
   * Verkkohaku (aivo/hakukytkenta.py, valinnainen --haku-jono): mallin [[HAKU: lauseke]] tarkistetaan vartijalla.
     esta = ei hakua, kysy = valinnat "Hae silti (<sha8>)" / "Ala hae", turvallinen = haku taustaajon jonoon.
     Chat ei itse avaa yhteytta hakuvalittajaan."""
@@ -434,7 +435,12 @@ async function paketinTila(d,t){const x=await haeJson('/api/paketti/tila?keskust
   kb.onclick=async()=>{kb.disabled=true;const y=await haeJson('/api/paketti/koonti?keskustelu='+q(kid)+'&tunnus='+q(t));if(!y)return;
    const pre=document.createElement('pre');pre.textContent=y.r.ok?y.j.kehote:('Koontia ei voi tehd\u00e4: '+(y.j.virhe||y.r.status));o.appendChild(pre);
    if(y.r.ok&&navigator.clipboard){const c=document.createElement('button');c.textContent='Kopioi';c.onclick=()=>{navigator.clipboard.writeText(y.j.kehote).then(()=>{c.textContent='Kopioitu';},()=>{c.textContent='Kopiointi ei onnistunut';});};o.appendChild(c);}
-   kb.remove();alas();};o.appendChild(kb);}
+   kb.remove();alas();};o.appendChild(kb);
+  if(syvKaytossa){const sb=document.createElement('button');sb.textContent='Syvenn\u00e4 koonti';const ss=document.createElement('span');ss.className='pieni';
+   sb.onclick=async()=>{sb.disabled=true;const r=await fetch('/api/paketti/syvenna',{method:'POST',headers:H,body:JSON.stringify({keskustelu:kid,tunnus:t})});
+    if(r.status===401){location.href='/kirjaudu';return;}let j={};try{j=await r.json();}catch(z){}
+    if(!r.ok||typeof j.tunnus!=='string'){sb.disabled=false;ss.textContent='Koontia ei voi syvent\u00e4\u00e4: '+(j.virhe||r.status);return;}
+    sb.remove();ss.textContent='';syvennaKortti(j);};o.append(sb,ss);}}
  alas();}
 function luovuta(d,idx){const b=document.createElement('button');b.textContent='Luovuta ty\u00f6kalutilaan';
  b.onclick=async()=>{b.disabled=true;const r=await fetch('/api/luovutus/uusi',{method:'POST',headers:H,body:JSON.stringify({keskustelu:kid,indeksi:idx})});
@@ -627,7 +633,7 @@ function syvenna(d,idx,ehdottaa){const b=document.createElement('button');b.clas
  d.append(b,s);syvennaTila().catch(()=>{});}
 function syvennaKortti(e){const d=document.createElement('div');d.className='kortti agentti';const o=document.createElement('div');
  const tunn=()=>{o.textContent='Syvent\u00e4minen ajattelijamallilla '+e.ajattelija+' (tunnus '+e.tunnus+', sha '+e.sha8+'). P\u00e4iv\u00e4n k\u00e4ytt\u00f6 '+e.kaytetty+'/'+e.paivaraja+'. Ajattelija saa vain laatikon tekstin. Vastaus tulee t\u00e4h\u00e4n keskusteluun my\u00f6hemmin.';};tunn();
- const ta=document.createElement('textarea');ta.value=e.teksti;ta.setAttribute('aria-label','Syvennett\u00e4v\u00e4 teksti');
+ const ta=document.createElement('textarea');ta.value=e.teksti;ta.setAttribute('aria-label','Syvennett\u00e4v\u00e4 teksti');if(e.koonti===true)ta.readOnly=true;
  const k=document.createElement('button');k.textContent='K\u00e4ynnist\u00e4 syvent\u00e4minen';const h=document.createElement('button');h.textContent='Peru';
  const ti=document.createElement('div');ti.className='pieni';
  const post=async(polku,lisa)=>{const r=await fetch(polku,{method:'POST',headers:H,body:JSON.stringify(Object.assign({keskustelu:kid,tunnus:e.tunnus},lisa))});
@@ -1899,6 +1905,8 @@ def tee_kasittelija(tila):
                     return self._syvenna_kaynnista(d)
                 if polku == "/api/syvenna/hylkaa":
                     return self._syvenna_hylkaa(d)
+                if polku == "/api/paketti/syvenna":
+                    return self._paketti_syvenna(d)
                 if polku == "/api/palaute":
                     return self._palaute(d)
             except ChatVirhe as e:
@@ -2736,6 +2744,38 @@ def tee_kasittelija(tila):
             t = syvennys.tallenna_ehdotus(tila.syvennykset, teksti, kid)
             e = syvennys.lue_ehdotus(tila.syvennykset, t, kid)
             return self._json(200, dict(self._syvenna_tiedot(None), tunnus=t, teksti=e["teksti"], sha8=e["sha"][:8]))
+
+        def _paketti_syvenna(self, d):
+            """Tonyn painallus "Syvenna koonti": valmiin luovutuspaketin koontikehote Syvenna-ehdotukseksi. Teksti on
+            palvelimen itse laskema koontikehote(); selaimen lahettamaa tekstia ei lueta. Luo vain ehdotuksen: tyo
+            kirjoitetaan jonoon vasta /api/syvenna/kaynnista-kutsulla ("kylla <sha8>"), samoin rajoin kuin muutenkin.
+            Keskenerainen paketti -> 409, koonti yli syvennyksen kokorajan -> 413 (rajaa ei nosteta)."""
+            if not self._syvenna_keskustelu(d):
+                return self._json(404, {"virhe": "ei loydy"})
+            kid, pt = d.get("keskustelu"), d.get("tunnus")
+            try:
+                t = luovutuspaketti.paketin_tila(tila.luovutukset, tila.tulos_repo, pt)
+            except ChatVirhe as e:
+                return self._json(404, {"virhe": str(e)})
+            if not t["valmis"]:
+                return self._json(409, {"virhe": "paketti ei ole valmis: kaikki palat eiv\u00e4t ole palanneet",
+                                        "puuttuvat": t["puuttuvat"], "liian_suuret": t["liian_suuret"]})
+            try:
+                teksti = luovutuspaketti.koontikehote(tila.luovutukset, tila.tulos_repo, pt)
+            except ChatVirhe as e:
+                return self._json(409, {"virhe": str(e), "puuttuvat": t["puuttuvat"]})
+            try:
+                syvennys.puhdista(teksti)
+            except ChatVirhe as e:
+                return self._json(413, {"virhe": "koonti on liian suuri syvennett\u00e4v\u00e4ksi: " + str(e),
+                                        "raja": syvennys.TEHTAVA_YLARAJA})
+            este = self._syvenna_este()
+            if este is not None:
+                return self._json(409, dict(self._syvenna_tiedot(este), virhe="syvent\u00e4minen on estetty: " + este[1]))
+            s = syvennys.tallenna_ehdotus(tila.syvennykset, teksti, kid, koonti=t["tunnus"])
+            e = syvennys.lue_ehdotus(tila.syvennykset, s, kid)
+            return self._json(200, dict(self._syvenna_tiedot(None), tunnus=s, teksti=e["teksti"], sha8=e["sha"][:8],
+                                        paketti=t["tunnus"], nimi=t["nimi"], koonti=True))
 
         def _syvenna_muokkaa(self, d):
             if not self._syvenna_keskustelu(d):

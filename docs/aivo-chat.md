@@ -511,6 +511,8 @@ Järjestys on sama kuin yksittäisessä luovutuksessa: lokirivit yksityiseen lok
 
 **Paketin tila ja koonti.** Komento `python3 -m aivo.luovutuspaketti tila <tunnus>` tulostaa hyväksytyn paketin jokaisen palan tilan (palannut ja tavumäärä tai puuttuu) lukematta tulosten sisältöä. Luovutusten kansio on `--luovutukset`, `AIVO_LUOVUTUKSET` tai yksityisen datan viereinen `luovutukset`, ja tulosrepo on `--tulos-repo` tai `AIVO_TULOS_REPO`. Yksityisessä keskustelussa paluumerkinnän alla on painike **Paketin tila**. Kun kaikki palat ovat palanneet, painike **Näytä koontikehote** näyttää yhden kopioitavan tekstin: ohjeen ja jokaisen tuloksen palan otsakkeen kanssa (yksi tulos enintään 50 000 tavua, koko teksti enintään 200 000 tavua). Teksti ei lähde malliin automaattisesti eikä kuluta päiväkattoa; Tony liittää sen itse viestiksi. Tuloksen matkimat paluumerkinnät ja palan otsakkeet neutraloidaan.
 
+**Syvennä koonti.** Kun paketti on valmis ja taustaajo on käytössä (`--tausta-jono`), painike **Syvennä koonti** luo koontikehotteesta Syvennä-ehdotuksen (`POST /api/paketti/syvenna`). Teksti on palvelimen itse laskema `koontikehote()`, eikä selaimen lähettämää tekstiä lueta. Ehdotusta ei voi muokata. Työ kirjoitetaan taustaajon jonoon vasta tavallisella käynnistyksellä (`POST /api/syvenna/kaynnista`, vahvistus `kyllä <sha8>`), ja se kuluttaa taustaajon päivärajaa kuten muukin syventäminen. Keskeneräinen paketti palauttaa 409. Jos koonti on pidempi kuin taustaajon tehtävän raja (`TEHTAVA_YLARAJA`, 8 000 merkkiä), reitti palauttaa 413 eikä luo ehdotusta.
+
 **Lisäpalat.** Hyväksyttyä pakettia voi jatkaa lohkolla `[[LISAPALA <pakettitunnus>]] teksti [[/LISAPALA]]`. Numerot jatkuvat paketin suurimmasta numerosta.
 
 - `AIVO_LISAPALAT=kysy` (oletus): lisäpalat tallentuvat uudeksi paketiksi, joka vaatii oman hyväksynnän.
@@ -529,6 +531,7 @@ Reitit (kaikki vain yksityinen tila; työkalutilan keskustelulle 404):
 | `GET /api/paketti/tulos?keskustelu=ID&tunnus=T&pala=N` | hyväksytyn palan tulos tulosreposta |
 | `GET /api/paketti/tila?keskustelu=ID&tunnus=T` | hyväksytyn paketin palojen paluutila (palannut, tavumäärä, puuttuvat) ilman tulosten sisältöä |
 | `GET /api/paketti/koonti?keskustelu=ID&tunnus=T` | koontikehote kopioitavaksi, kun kaikki palat ovat palanneet (409 ja puuttuvat numerot muuten); ei mallikutsua eikä kulua |
+| `POST /api/paketti/syvenna` `{keskustelu, tunnus}` | koontikehote Syvennä-ehdotukseksi (vain kun `--tausta-jono` on annettu); 409 keskeneräisestä paketista tai esteestä, 413 jos koonti ylittää taustaajon tehtävän rajan |
 
 ## Palaute ja korjaukset yksityisessä tilassa
 
