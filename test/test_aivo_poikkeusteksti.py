@@ -88,8 +88,8 @@ SALLITUT = {
         (1, "PolkuVirhe: vakiot ja raja-arvot (polut.py), ei liitteen nimea eika sisaltoa"),
     ("aivo/agentti_ajuri.py", "aja_seuraava", "SyoteVirhe", "str"):  # ajon tulos "pyynto: ..."
         (1, SYOTE_KIINTEA),
-    ("aivo/agentti_ajuri.py", "main", "malli.AgenttiVirhe", "prosentti"):  # asetusvirhe journaliin
-        (2, AGENTTI_KIINTEA),
+    ("aivo/agentti_ajuri.py", "main", "malli.AgenttiVirhe", "prosentti"):  # asetusvirhe journaliin; #483 tarkista
+        (3, AGENTTI_KIINTEA + "; 29.11. kolmas kohta (#483): tarkista_paattely_max, vakiot ja PAATTELY_MAX_YLARAJA"),
     ("aivo/agentti_ajuri.py", "main", "LukkoVarattu", "str"):  # yksi vakioviesti
         (1, "LukkoVarattu: ainoa raise-kohta on vakio 'toinen ajuri on jo kaynnissa'"),
     ("aivo/agenttivertailu.py", "main", "malli.AgenttiVirhe", "prosentti"):  # CLI: asetusvirhe stdoutiin
@@ -137,6 +137,14 @@ SALLITUT = {
         (1, HAKU_KOODI + "; hakulokiin"),
     ("aivo/verkkohaku.py", "tee_kuljetin.laheta", "urllib.error.HTTPError", "prosentti"):  # "http_%d"
         (1, HTTP_KOODI),
+    # --- 29.11. (#483, #488 mainissa): nelja uutta kohtaa, viesti todistettavasti kiintea ---
+    ("aivo/agentti/malli.py", "tarkista_paattely_max", "yksityinen_or.YksityinenVirhe", "str"):  # #483
+        (1, "yksityinen_or.tarkista_paattely_max: kaksi vakioviestia ja '0-%d tokenia' vakiolla PAATTELY_MAX_YLARAJA; "
+            "ei ympariston arvoa"),
+    ("aivo/chat.py", "tee_kasittelija.K._paketti_tila", "ChatVirhe", "str"):  # #488
+        (1, "luovutuspaketti.paketin_tila: kolme vakioviestia (_tunnus, tulosrepo puuttuu, ei hyvaksytyissa)"),
+    ("aivo/chat.py", "tee_kasittelija.K._paketti_koonti", "ChatVirhe", "str"):  # #488
+        (2, "paketin_tila (vakiot) ja koontikehote: vakiot, %d-raja ja palojen numerot (lue_paketti hyvaksyy vain int)"),
 }
 
 
