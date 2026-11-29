@@ -173,7 +173,20 @@ def virherivi(e: BaseException) -> dict[str, Any]:
     rivi: dict[str, Any] = {"virhe": type(e).__name__}
     if on_aikakatkaisu(e):
         rivi["aikaraja"] = True
+    # HTTP-virhe (esim. yksityinen_or.HttpVirhe): tila ja OpenRouterin virhekoodi, jotta hylkayksen syy (esim. 404
+    # ZDR) erottuu palvelun hairiosta. Ei viestitekstia; koodista vain [a-z0-9_]-merkit, enintaan 40.
+    http = getattr(e, "http", None)
+    if isinstance(http, int) and not isinstance(http, bool):
+        rivi["http"] = http
+    koodi = getattr(e, "koodi", None)
+    if isinstance(koodi, str):
+        siisti = _KOODI_POIS_RE.sub("", koodi.lower())[:40]
+        if siisti:
+            rivi["koodi"] = siisti
     return rivi
+
+
+_KOODI_POIS_RE = re.compile(r"[^a-z0-9_]")
 
 
 def _sisallon_teksti(sisalto: Any) -> str:
@@ -213,6 +226,8 @@ def loki_tila(rivi: dict[str, Any]) -> str:
     if rivi.get("aikaraja"):
         return "aikaraja (%s s)" % VERTAILU_AIKARAJA_S
     if "virhe" in rivi:
+        if "http" in rivi:
+            return "%s (HTTP %s)" % (rivi["virhe"], rivi["http"])
         return rivi["virhe"]
     if rivi.get("tyhja"):
         return "tyhja (%s)" % (rivi.get("finish_reason") or "?")
