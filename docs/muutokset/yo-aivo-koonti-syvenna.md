@@ -1,0 +1,2 @@
+- aivo: Syvennä koonti -painike ja POST /api/paketti/syvenna luovat valmiin luovutuspaketin koontikehotteesta Syvennä-ehdotuksen, joka käynnistetään tavallisella sha-vahvistuksella; käsin kopiointia ei tarvita, eikä rajoja muutettu.
+- aivo: Syvennä koonti tiivistää taustaajon tehtävärajan (8 000 merkkiä) ylittävän koonnin rajaan reilulla jaolla ja katkaisumerkinnöillä eikä palauta 413:a; kortti näyttää katkaistut palat ennen käynnistystä, eikä rajoja muutettu.
