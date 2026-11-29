@@ -1,0 +1,1 @@
+- aivo: uusi vain lukeva komento `python3 -m aivo.kayttovalmius` kertoo toiminnoittain, puuttuuko tarvittava `AIVO_*`-asetusrivi (esim. `AIVO_TULOS_REPO` luovutuspaketin paluupoluille ja `AIVO_TAUSTA_JONO` Syvennä-toiminnolle), koska tilatarkistus ei kerro puuttuvista riveistä; arvoja ei tulosteta.

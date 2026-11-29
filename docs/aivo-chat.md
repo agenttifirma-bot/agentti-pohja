@@ -606,6 +606,54 @@ VIKA palvelu aivo-agentit.service: enabled, failed
 
 Tarkistus ei tee malli- eikä verkkokutsuja. Se ajaa vain lukukomentoja `systemctl show`, `is-enabled` ja `is-active`.
 
+## Käyttövalmius asetusriveistä (vain luku)
+
+Asennuksen tilatarkistus kertoo, ovatko palvelut käynnissä. Se ei kerro, puuttuuko jonkin toiminnon tarvitsema `AIVO_*`-asetusrivi. Sen kertoo tämä komento (rootina, koska `EnvironmentFile`-tiedostot ovat yleensä vain rootin luettavissa):
+
+```
+env PYTHONPATH=/opt/agentti-pohja python3 -m aivo.kayttovalmius
+```
+
+Ilman argumentteja tarkistetaan kaikki toiminnot. Toiminnon nimillä tarkistetaan vain ne, esimerkiksi `python3 -m aivo.kayttovalmius paluupolut syvenna-koonti`. Toiminnot ja niiden vaatimat rivit ovat moduulin taulukossa `TOIMINNOT`, ja `--help` listaa ne:
+
+| Toiminto | Vaaditut rivit (yksikkö) |
+|---|---|
+| `yksityinen-tila` | `AIVO_YKSITYINEN_DATA` (aivo-chat) |
+| `openrouter` | edellinen sekä `AIVO_YKSITYINEN_TAUSTAPAA=openrouter` ja `AIVO_OPENROUTER_MALLIT` tai `AIVO_OPENROUTER_MALLI` (aivo-chat) |
+| `itsetarkistus` | edellinen sekä `AIVO_YKSITYINEN_ITSETARKISTUS=paalla` (aivo-chat) |
+| `luovutus` | `AIVO_YKSITYINEN_DATA` (aivo-chat) |
+| `paluupolut` | `AIVO_YKSITYINEN_DATA` ja `AIVO_TULOS_REPO` (aivo-chat): Näytä tulos, Paketin tila ja koontikehote |
+| `syvenna` | `openrouter`-toiminnon rivit ja `AIVO_TAUSTA_JONO` (aivo-chat), asennettu `aivo-taustaajo.service`, jolla on `AIVO_OPENROUTER_MALLIT` tai `AIVO_OPENROUTER_MALLI` |
+| `syvenna-koonti` | `syvenna`-toiminnon rivit ja `AIVO_TULOS_REPO` (aivo-chat) |
+| `agenttitehtavat` | `AIVO_YKSITYINEN_DATA` ja `AIVO_AGENTIT` (aivo-chat), asennettu `aivo-agentit.service` |
+| `verkkohaku` | `AIVO_YKSITYINEN_DATA` ja `AIVO_HAKU_JONO` (aivo-chat), `AIVO_HAKU_OSOITE` (aivo-taustaajo) |
+
+Asetukset luetaan komennoilla `systemctl show -p <ominaisuus> --value` (ominaisuudet `LoadState`, `Environment`, `EnvironmentFiles` ja `ExecStart`) sekä `EnvironmentFiles`-riveillä nimetyistä tiedostoista. Tiedostoista otetaan talteen vain `AIVO_`-alkuiset rivit. Järjestys on sama kuin palvelun käynnistyksessä: `EnvironmentFile` voittaa `Environment`-rivin, ja `ExecStart`-rivin valinta (esim. `--tulos-repo`) voittaa molemmat. Tyhjä arvo (`AIVO_TULOS_REPO=`) tulkitaan puuttuvaksi.
+
+Tulosteessa on rivi kustakin toiminnosta. Arvoja ei tulosteta koskaan, ei edes osittain. Rivillä näkyy vain rivin nimi, yksikkö ja koodin vaatima arvo (esim. `=openrouter`). Esimerkki, kun tulosrepon rivi puuttuu ja verkkohakua ei ole otettu käyttöön:
+
+```
+yksityinen-tila:  valmis
+openrouter:       valmis
+itsetarkistus:    valmis
+luovutus:         valmis
+paluupolut:       puuttuu: AIVO_TULOS_REPO (aivo-chat.service)
+syvenna:          valmis
+syvenna-koonti:   puuttuu: AIVO_TULOS_REPO (aivo-chat.service)
+agenttitehtavat:  valmis
+verkkohaku:       puuttuu: AIVO_HAKU_JONO (aivo-chat.service); AIVO_HAKU_OSOITE (aivo-taustaajo.service)
+```
+
+Tulkinta:
+
+- `valmis`: kaikki toiminnon tarvitsemat rivit on asetettu. Arvon oikeellisuutta (esim. onko kansio olemassa) ei tarkisteta. Sen tekevät asennuksen tilatarkistus ja palvelun oma käynnistys.
+- `puuttuu: NIMI (yksikkö)`: lisää rivi kyseisen yksikön asetuksiin (`systemctl edit <yksikkö>`), aja `systemctl daemon-reload` ja käynnistä palvelu uudelleen.
+- `(rivi on, arvo tyhja tai ei kelpaa)`: rivi on olemassa, mutta se on tyhjä tai arvo ei ole koodin vaatima (esim. taustapää on `loopback`).
+- `yksikko X ei ole asennettu`: yksikköä ei ole (`LoadState` ei ole `loaded`).
+- `VIKA <yksikkö>: ...`: asetuksia ei voitu lukea, esimerkiksi `EnvironmentFile ... PermissionError`. Aja komento rootina.
+
+Paluuarvo on 0, kun kaikki tarkistetut toiminnot ovat valmiina, 1, kun jotain puuttuu, ja 2, kun asetuksia ei voitu lukea tai toiminnon nimi on tuntematon. Komento ajaa vain `systemctl show` -komentoja ja lukee ympäristötiedostot. Se ei käynnistä, muuta eikä luo mitään.
+
 ## OpenRouter-kulut chat-sivulla
 
 Yläpalkissa on pieni teksti, esimerkiksi "Tänään 0,42 € / 10 €". Luku on Aivon OpenRouter-kulujen summa kuluvalta vuorokaudelta (Europe/Helsinki), ja 10 € on päiväkatto (A963, A1005). Kun kulusta on käytetty 80 % katosta, teksti muuttuu varoitusväriseksi. Teksti päivittyy, kun sivu avataan ja kun vastaus on tullut. Tekstin painallus avaa keskusteluun erittelyn:

@@ -1,0 +1,11 @@
+# Testiaineisto: ajastimen kaynnistama oneshot-palvelu.
+[Unit]
+Description=Aivo taustaajo (testiaineisto)
+
+[Service]
+Type=oneshot
+User=aivo
+Environment=PYTHONPATH=/opt/agentti-pohja
+Environment=AIVO_YKSITYINEN_TAUSTAPAA=openrouter
+Environment=AIVO_OPENROUTER_MALLIT=qwen/qwen3-235b-a22b-2507
+ExecStart=/usr/bin/python3 -m aivo.taustaajo

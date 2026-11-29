@@ -1,0 +1,19 @@
+# Testiaineisto aivo/test_kayttovalmius.py:lle: systemd-yksikkotiedoston muoto (ei oikea asennus).
+[Unit]
+Description=Aivo chat (testiaineisto)
+After=network-online.target
+
+[Service]
+Type=simple
+User=aivo
+Environment=HOME=/var/lib/aivo PYTHONPATH=/opt/agentti-pohja
+Environment=AIVO_YKSITYINEN_DATA=/var/lib/aivo-yksityinen/data
+Environment="AIVO_OPENROUTER_MALLIT=qwen/qwen3-235b-a22b-2507,meta-llama/llama-4-maverick"
+Environment=AIVO_TAUSTA_JONO=KANARIA-ENV-ARVO-EI-SAA-NAKYA
+EnvironmentFile=/etc/aivo/chat.env
+EnvironmentFile=-/etc/aivo/chat-valinnainen.env
+ExecStart=/usr/bin/python3 -m aivo.chat palvele --osoite 127.0.0.1 --yksityinen-taustapaa openrouter
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
