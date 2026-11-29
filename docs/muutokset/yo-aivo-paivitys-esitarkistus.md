@@ -1,0 +1,1 @@
+- aivo: uusi vain luku -komento `python3 -m aivo.paivitys_esitarkistus UUSI` kertoo ennen kontin 122 päivitystä, mitkä palvelut käynnistetään uudelleen (tuontien sulkeuma ast:lla), muuttuiko systemd/, tuleeko uusia AIVO_*-nimiä ja hyväksyykö uusi versio yksiköiden nykyiset asetukset. Korvaa käsin kirjoitetut päivitysohjeiden taulukot.

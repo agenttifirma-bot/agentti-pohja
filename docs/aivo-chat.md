@@ -606,6 +606,30 @@ VIKA palvelu aivo-agentit.service: enabled, failed
 
 Tarkistus ei tee malli- eikä verkkokutsuja. Se ajaa vain lukukomentoja `systemctl show`, `is-enabled` ja `is-active`.
 
+## Päivityksen esitarkistus (vain luku)
+
+Ennen päivitystä kontissa 122 yksi komento kertoo, mitkä palvelut pitää käynnistää uudelleen ja hyväksyykö uusi versio palveluiden nykyiset `AIVO_*`-asetukset. Komento vain lukee. Se ei hae, vedä eikä vaihda versiota, eikä se käynnistä mitään uudelleen. Aja ensin `git -C /opt/agentti-pohja fetch origin`. Jos asennettu versio on vanhempi kuin tämä työkalu, aja uuden version tiedosto:
+
+```
+git -C /opt/agentti-pohja show UUSI:aivo/paivitys_esitarkistus.py > /tmp/esitarkistus.py
+python3 -I /tmp/esitarkistus.py UUSI; echo "paluu=$?"
+```
+
+Kun työkalu on jo asennettu: `cd /opt/agentti-pohja && python3 -m aivo.paivitys_esitarkistus UUSI`. Valinnat: `--vanha VANHA` (oletus on asennettu `HEAD`), `--koodi` (oletus `/opt/agentti-pohja`) ja `--ohita-systemd` (yksiköiden asetuksia ei lueta, esim. CT115:llä).
+
+Tarkistukset, yksi rivi kustakin (OK, VIKA, HUOM tai OHITETTU):
+
+- VANHA on UUDEN esivanhempi (`git merge-base --is-ancestor`). Jos UUSI puuttuu paikallisesta historiasta, rivi neuvoo ajamaan `git fetch`.
+- Committien määrä ja hakemistoa `aivo/` koskevat PR-numerot (`git log --oneline VANHA..UUSI -- aivo/`).
+- Muuttuneet tiedostot kartoitetaan yksiköihin tuontien perusteella. Jokaisen yksikön aloitusmoduulista (esim. `aivo.chat`, `aivo.agentti_ajuri`, `aivo.taustaajo`) lasketaan tuontien sulkeuma `ast`-jäsennyksellä sekä vanhassa että uudessa versiossa. Pitkäkestoinen palvelu (`aivo-chat`, `aivo-agentit`) pitää käynnistää uudelleen. Ajastimen palvelu ajaa uuden koodin seuraavalla kierroksella (HUOM). Testit ja dokumentit eivät vaikuta. Tuntematon tiedosto hakemistossa `aivo/` (ei `.py`, tai ei jäsenny) johtaa varman päälle siihen, että kaikki palvelut käynnistetään uudelleen.
+- Hakemiston `systemd/` Aivo-yksiköiden muutos on VIKA: katso käsiohje ennen päivitystä.
+- Lisätyillä riveillä olevat uudet `AIVO_*`-nimet (eivät esiinny vanhassa versiossa) tulostetaan nimilistana.
+- Asennettujen Aivo-yksiköiden `Environment` ja chatin `ExecStart`-valitsimet tarkistetaan uuden version vakioilla. Vakiot luetaan komennolla `git show UUSI:polku` ja `ast`-jäsennyksellä, ei asennetusta koodista: `MUISTI_MAX_*` ja `PAATTELY_MAX_YLARAJA` (`aivo/yksityinen_or.py`), `LISAPALAT_ARVOT` (`aivo/luovutuspaketti.py`), sallitut mallit (`aivo/openrouter_zdr.py`) ja roolit (`aivo/yhdistelma.py`). Muuttuja tarkistetaan vain niissä yksiköissä, joiden koodi lukee sitä. Tulosteessa on vain muuttujan nimi ja OK tai VIKA. Arvoja ei tulosteta, koska niissä voi olla polkuja. `EnvironmentFile`-tiedostojen arvoja ei lueta (HUOM).
+
+Lopuksi tulostuu komentolista: snapshot-komento isännälle (vain tekstinä), `git checkout --detach UUSI`, tarvittavat `systemctl restart` -rivit ja `python3 -m aivo.tarkista_asennus UUSI`. Paluuarvo on 0 vain, jos VIKA-rivejä ei ole. Jos VIKA-rivejä on, komentolistan otsikko kieltää ajamasta komentoja ennen korjausta.
+
+Yksikkötaulukko on tiedostossa `aivo/paivitys_esitarkistus.py` (`PALVELUT`, `AJASTETUT`). Uusi Aivon yksikkö pitää lisätä sinne.
+
 ## OpenRouter-kulut chat-sivulla
 
 Yläpalkissa on pieni teksti, esimerkiksi "Tänään 0,42 € / 10 €". Luku on Aivon OpenRouter-kulujen summa kuluvalta vuorokaudelta (Europe/Helsinki), ja 10 € on päiväkatto (A963, A1005). Kun kulusta on käytetty 80 % katosta, teksti muuttuu varoitusväriseksi. Teksti päivittyy, kun sivu avataan ja kun vastaus on tullut. Tekstin painallus avaa keskusteluun erittelyn:
