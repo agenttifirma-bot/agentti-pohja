@@ -1,0 +1,1 @@
+- shell: hiekkalaatikko/aja-kokeilu.sh, isanta/palautustesti-gcrypt.sh ja isanta/varmuuskopio-drive.sh antavat grepille syotteen here-stringina eivatka putkena, koska pipefailin kanssa `| grep -q` voi palauttaa SIGPIPE-virheen (141) osumasta huolimatta ja kaantaa tuloksen; uusi testi test/test_grep_pipefail.py estaa kuvion paluun.
