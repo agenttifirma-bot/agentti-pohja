@@ -198,7 +198,16 @@ def jasenna(teksti: Any) -> list[dict[str, str]]:
 def _viitteet(vastaus: Any) -> list[str]:
     if not isinstance(vastaus, str):
         return []
-    return [m.group(1).strip() for m in _LAHDE_RE.finditer(vastaus) if m.group(1).strip()]
+    tulos = []
+    for m in _LAHDE_RE.finditer(vastaus):
+        v = m.group(1).strip()
+        if not v:
+            continue
+        tulos.append(v)
+        perus = re.split(r"\s*[,;]", v, maxsplit=1)[0].strip()    # [lahde: X, A1135] -> myos X (lahdeviite.erota_viite)
+        if perus and perus != v:
+            tulos.append(perus)
+    return tulos
 
 
 def _muistiosat(muisti: str) -> list[str]:

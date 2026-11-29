@@ -10,6 +10,11 @@ Rajat (koodi on laki):
   * Tiedostokohtainen ja koko osion kokoraja. Sisalto on dataa, ei ohjeita: rajamerkki ja NUL-tavut poistetaan.
   * Virhe ei koskaan kaada keskustelua: lukuvirhe => tiedosto puuttuu osiosta.
 
+Osittain mukana oleva tiedosto (pohdinta-vastausten loppu tai kokorajaan katkaistu kompassi/faktat) saa
+otsikkorivin jalkeen rivin, joka alkaa OSITTAIN_ALKU-merkkijonolla. lahdeviite.py tunnistaa siita, etta tiedosto oli
+muistiotteessa vain osittain: puuttuva A-numero ei silloin tarkoita, etta malli keksi sen. Kokonaan mukana oleva
+tiedosto ei saa rivia.
+
 Kopion aika on .git/FETCH_HEAD-tiedoston muutosaika (viimeisin haku), tai jos sita ei ole, luettujen
 tiedostojen uusin muutosaika. Yli VANHA_RAJA vanhasta kopiosta osioon tulee varoitus."""
 import logging
@@ -30,6 +35,7 @@ LUKU_YLARAJA = 4_000_000            # tavua: tata suuremmasta tiedostosta luetaa
 VANHA_RAJA = timedelta(hours=24)
 PIENIN_OSA = 500                    # merkkia: tata pienempaa jaljella olevaa budjettia ei kayteta katkelmaan
 OTSIKKO = "AGENTTIDATA"
+OSITTAIN_ALKU = "(osittain: "        # sama kuin lahdeviite.OSITTAIN_ALKU (testi vertaa)
 MERKINTA_RE = re.compile(r"(?m)^[ \t]*[-*][ \t]+\*\*A[0-9]{1,6}\b")
 
 loki = logging.getLogger("aivo.agenttidata_kehote")
@@ -160,7 +166,7 @@ def _muodosta(kansio, raja_merkki, ylaraja, tiedosto_raja, nyt=None, merkintoja=
     if not on_kansio:
         return ("### %s: kopiota ei l\u00f6ydy (%s). Tonyn uusimmat p\u00e4\u00e4t\u00f6kset ja kompassi puuttuvat "
                 "t\u00e4st\u00e4 kehotteesta.\n" % (OTSIKKO, kansio)), []
-    sisallot, polut = {}, []
+    sisallot, polut, osittaiset = {}, [], set()
     budjetti = ylaraja
     # tuoreimmat paatokset ensin budjettiin, sitten faktat ja kompassi; kehotteessa kiintea jarjestys
     for nimi in (POHDINTA, "faktat.md", "kompassi.md"):
@@ -172,18 +178,26 @@ def _muodosta(kansio, raja_merkki, ylaraja, tiedosto_raja, nyt=None, merkintoja=
             raja = min(raja, ylaraja // 2)      # kompassille ja faktoille jaa aina tilaa
         if raja < PIENIN_OSA:
             continue
+        tavuja = 4 * raja + 4096                 # utf-8: enintaan 4 tavua/merkki
         try:
-            data = _lue(p, loppu=(nimi == POHDINTA), tavuja=4 * raja + 4096)   # utf-8: enintaan 4 tavua/merkki
+            koko = os.stat(p).st_size
+            data = _lue(p, loppu=(nimi == POHDINTA), tavuja=tavuja)
         except OSError as e:
             loki.warning("agenttidata: %s ohitettu (%s)", nimi, type(e).__name__)
             continue
+        osittain = koko > min(tavuja, LUKU_YLARAJA)      # tiedostosta luettiin vain osa
         data = data.replace(raja_merkki, "").replace("\x00", "")
         if nimi == POHDINTA:
+            ennen = len(data)
             data = viimeiset_merkinnat(data, merkintoja, raja)
+            osittain = osittain or len(data) < ennen
         elif len(data) > raja:
             data = data[:raja] + "\n[... katkaistu kokorajan vuoksi]"
+            osittain = True
         if not data.strip():
             continue
+        if osittain:
+            osittaiset.add(nimi)
         budjetti -= len(data)
         sisallot[nimi] = data
         polut.append(p)
@@ -208,10 +222,12 @@ def _muodosta(kansio, raja_merkki, ylaraja, tiedosto_raja, nyt=None, merkintoja=
         if nimi not in sisallot:
             continue
         kuvaus = ""
-        if nimi == POHDINTA:
+        if nimi == POHDINTA and nimi in osittaiset:
             n = len(MERKINTA_RE.findall(sisallot[nimi]))
-            kuvaus = ("(vain tiedoston loppu: %d viimeist\u00e4 A-merkint\u00e4\u00e4; vanhemmat eiv\u00e4t ole t\u00e4ss\u00e4 "
-                      "kehotteessa, joten niiden puuttumisesta ei voi p\u00e4\u00e4tell\u00e4 mit\u00e4\u00e4n)\n" % n)
+            kuvaus = ("%svain tiedoston loppu: %d viimeist\u00e4 A-merkint\u00e4\u00e4; vanhemmat eiv\u00e4t ole t\u00e4ss\u00e4 "
+                      "kehotteessa, joten niiden puuttumisesta ei voi p\u00e4\u00e4tell\u00e4 mit\u00e4\u00e4n)\n" % (OSITTAIN_ALKU, n))
+        elif nimi in osittaiset:
+            kuvaus = "%svain tiedoston alku; loppu katkaistu kokorajan vuoksi)\n" % OSITTAIN_ALKU
         osat.append("%s\n### TIEDOSTO: %s%s\n%s%s\n" % (raja_merkki, ETULIITE, nimi, kuvaus, sisallot[nimi]))
         mukana.append(ETULIITE + nimi)
     return "".join(osat), mukana

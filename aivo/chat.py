@@ -941,12 +941,14 @@ def erota_valinnat(vastaus):
 
 
 def tarkista_lahteet(vastaus, tiedostot):
-    """Merkitsee viitteet, joita vastaavaa muistitiedostoa ei ole. Palauttaa (teksti, tuntemattomat)."""
+    """Merkitsee viitteet, joita vastaavaa muistitiedostoa ei ole. Palauttaa (teksti, tuntemattomat).
+    Tarkenteellinen viite ([lahde: X, A1135]) kelpaa, jos X on muistissa (lahdeviite.erota_viite); tarkenteen
+    tunnisteet tarkistaa lahteiden_sisalto."""
     tunn = []
 
     def korvaa(m):
         nimi = m.group(1).strip()
-        if nimi in tiedostot:
+        if lahdeviite.erota_viite(nimi, tiedostot)[0] in tiedostot:
             return m.group(0)
         tunn.append(nimi)
         return "[l\u00e4hde: %s \u2013 EI L\u00d6YDY MUISTISTA]" % nimi
