@@ -134,15 +134,22 @@ def _lue(polku, keskustelu):
     return d
 
 
-def tallenna_ehdotus(hakemisto, teksti, keskustelu):
-    """Tallentaa ehdotuksen. Ei kirjoita jonoon. Palauttaa tunnuksen (12 heksamerkkia)."""
+def tallenna_ehdotus(hakemisto, teksti, keskustelu, koonti=None):
+    """Tallentaa ehdotuksen. Ei kirjoita jonoon. Palauttaa tunnuksen (12 heksamerkkia).
+    `koonti` = luovutuspaketin tunnus, kun teksti on palvelimen laskema koontikehote: sellaista ehdotusta ei voi
+    muokata (muokkaa_ehdotus), joten jonoon menee tasmalleen palvelimen teksti."""
     teksti = puhdista(teksti)
     if not isinstance(keskustelu, str) or not taustaajo.KID_RE.fullmatch(keskustelu):
         raise YksityinenVirhe("virheellinen keskustelun tunniste")
+    if koonti is not None and (not isinstance(koonti, str) or not TUNNUS_RE.match(koonti)):
+        raise YksityinenVirhe("virheellinen paketin tunnus")
     h = yksityinen.tarkista_yksityinen_hakemisto(hakemisto)
     t = secrets.token_hex(6)
-    _kirjoita(h / (t + ".json"), {"teksti": teksti, "sha": yksityinen.sha(teksti), "keskustelu": keskustelu,
-                                  "luotu": _nyt().isoformat(timespec="seconds")}, uusi=True)
+    d = {"teksti": teksti, "sha": yksityinen.sha(teksti), "keskustelu": keskustelu,
+         "luotu": _nyt().isoformat(timespec="seconds")}
+    if koonti is not None:
+        d["koonti"] = koonti
+    _kirjoita(h / (t + ".json"), d, uusi=True)
     return t
 
 
@@ -154,6 +161,8 @@ def lue_ehdotus(hakemisto, tunnus, keskustelu):
 def muokkaa_ehdotus(hakemisto, tunnus, keskustelu, teksti):
     """Tonyn muokkaus: uusi teksti ja uusi sha. Palauttaa uuden sha:n."""
     d = lue_ehdotus(hakemisto, tunnus, keskustelu)
+    if "koonti" in d:
+        raise YksityinenVirhe("koonnin teksti on palvelimen laskema, eik\u00e4 sit\u00e4 voi muokata")
     d["teksti"] = puhdista(teksti)
     d["sha"] = yksityinen.sha(d["teksti"])
     _kirjoita(Path(hakemisto) / (tunnus + ".json"), d, uusi=False)

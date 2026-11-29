@@ -615,27 +615,78 @@ def _neutraloi_tulos(teksti):
     return _OTSAKE_MATKINTA_RE.sub("<!-- (lainattu) luovutuspaketti", neutraloi_paluumerkinnat(teksti))
 
 
-def koontikehote(luovutukset, tulos_repo, pt, raja=KOONTI_YLARAJA):
-    """Yksi teksti yksityiselle mallille, kun kaikki palat ovat palanneet: ohje ja jokainen tulos palan otsakkeen
-    (palan_otsake) kanssa. Jokainen tulos luetaan lue_tuloksella (enintaan TULOS_YLARAJA tavua), ja koko teksti
-    on enintaan raja tavua. Puuttuvat palat -> YksityinenVirhe numeroineen. Ei laheta mitaan malliin: teksti
-    naytetaan Tonylle kopioitavaksi."""
+def _koonnin_osat(luovutukset, tulos_repo, pt, raja):
+    """Koontikehotteen osat: (ohje, [(n, otsake, tulos)]); tulos on neutraloitu ja ilman lopun rivinvaihtoja.
+    Samat ehdot kuin koontikehote(): puuttuvat tai liian suuret palat ja yli raja tavun koonti -> YksityinenVirhe."""
     t = paketin_tila(luovutukset, tulos_repo, pt)
     if t["puuttuvat"]:
         raise YksityinenVirhe("koontia ei voi tehda: palat %s puuttuvat" % ", ".join(map(str, t["puuttuvat"])))
     if t["liian_suuret"]:
         raise YksityinenVirhe("koontia ei voi tehda: palat %s ovat liian suuria" % ", ".join(map(str, t["liian_suuret"])))
-    osat = [KOONTI_OHJE % (t["nimi"], pt, t["yhteensa"])]
-    koko = len(osat[0].encode("utf-8"))
+    ohje = KOONTI_OHJE % (t["nimi"], pt, t["yhteensa"])
+    koko = len(ohje.encode("utf-8"))
+    palat = []
     for p in t["palat"]:
         if koko + p["tavut"] > raja:              # ennen lukua: ei lueta muistiin yli rajan
             raise YksityinenVirhe("koontikehote on liian suuri (enintaan %d tavua)" % raja)
-        tulos = _neutraloi_tulos(lue_tulos(luovutukset, tulos_repo, pt, p["n"]))
-        osat.append("\n" + palan_otsake(pt, t["nimi"], p["n"]) + tulos.rstrip("\n") + "\n")
-        koko += len(osat[-1].encode("utf-8"))
+        tulos = _neutraloi_tulos(lue_tulos(luovutukset, tulos_repo, pt, p["n"])).rstrip("\n")
+        otsake = palan_otsake(pt, t["nimi"], p["n"])
+        palat.append((p["n"], otsake, tulos))
+        koko += len(("\n" + otsake + tulos + "\n").encode("utf-8"))
     if koko > raja:
         raise YksityinenVirhe("koontikehote on liian suuri (enintaan %d tavua)" % raja)
-    return "".join(osat)
+    return ohje, palat
+
+
+def koontikehote(luovutukset, tulos_repo, pt, raja=KOONTI_YLARAJA):
+    """Yksi teksti yksityiselle mallille, kun kaikki palat ovat palanneet: ohje ja jokainen tulos palan otsakkeen
+    (palan_otsake) kanssa. Jokainen tulos luetaan lue_tuloksella (enintaan TULOS_YLARAJA tavua), ja koko teksti
+    on enintaan raja tavua. Puuttuvat palat -> YksityinenVirhe numeroineen. Ei laheta mitaan malliin: teksti
+    naytetaan Tonylle kopioitavaksi."""
+    ohje, palat = _koonnin_osat(luovutukset, tulos_repo, pt, raja)
+    return ohje + "".join("\n" + otsake + tulos + "\n" for _, otsake, tulos in palat)
+
+
+KATKAISU_MERKINTA = "\n[... katkaistu: %d merkki\u00e4 j\u00e4tetty pois ...]"
+
+
+def tiivistetty_koontikehote(luovutukset, tulos_repo, pt, merkkiraja):
+    """koontikehote(), joka mahtuu merkkirajaan (esim. taustaajo.TEHTAVA_YLARAJA). Palauttaa (teksti, katkaistut),
+    katkaistut = [{"n", "pois"}] (pois = poistettujen merkkien maara). Rajaan mahtuva koonti palautetaan
+    sellaisenaan. Muuten ohje ja jokaisen palan otsake sailyvat aina, ja tuloksille jaetaan jaljella oleva tila
+    reilusti: lyhyet tulokset kokonaan, pitkat saavat tasaosuuden jaljelle jaavasta tilasta ja katkaistaan
+    alusta lukien, perassa merkinta poistettujen merkkien maarasta. Jos ohje, otsakkeet ja merkinnat eivat yksin
+    mahdu rajaan, YksityinenVirhe (rajaa ei nosteta eika koontia jaeta)."""
+    ohje, palat = _koonnin_osat(luovutukset, tulos_repo, pt, KOONTI_YLARAJA)
+    taysi = ohje + "".join("\n" + otsake + tulos + "\n" for _, otsake, tulos in palat)
+    if len(taysi.strip()) <= merkkiraja:
+        return taysi, []
+    kiintea = len(ohje) + sum(len("\n" + otsake + "\n") for _, otsake, _ in palat)
+    varaus = max(len(KATKAISU_MERKINTA % len(tulos)) for _, _, tulos in palat)
+    tila = merkkiraja - kiintea
+    if tila < varaus * len(palat):
+        raise YksityinenVirhe("koontikehote ei mahdu %d merkkiin edes tiivistettyn\u00e4 (ohje ja otsakkeet %d merkki\u00e4)"
+                              % (merkkiraja, kiintea))
+    osuudet = {}
+    jaljella = sorted(range(len(palat)), key=lambda i: len(palat[i][2]))
+    while jaljella:
+        osuus = tila // len(jaljella)
+        i = jaljella.pop(0)
+        osuudet[i] = min(len(palat[i][2]), osuus)
+        tila -= osuudet[i]
+    osat, katkaistut = [ohje], []
+    for i, (n, otsake, tulos) in enumerate(palat):
+        if osuudet[i] < len(tulos):
+            merkinta_tila = len(KATKAISU_MERKINTA % len(tulos))
+            alku = tulos[:max(0, osuudet[i] - merkinta_tila)].rstrip()
+            pois = len(tulos) - len(alku)
+            tulos = alku + KATKAISU_MERKINTA % pois
+            katkaistut.append({"n": n, "pois": pois})
+        osat.append("\n" + otsake + tulos + "\n")
+    teksti = "".join(osat)
+    if len(teksti.strip()) > merkkiraja:          # varmistus: ei pitaisi tapahtua
+        raise YksityinenVirhe("koontikehotteen tiivistys ei mahtunut %d merkkiin" % merkkiraja)
+    return teksti, katkaistut
 
 
 def kirjoita_tulos(tulos_repo, pt, n, tulos, korvaa=False, kielletyt=()):
