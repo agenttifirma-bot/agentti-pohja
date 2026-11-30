@@ -422,6 +422,50 @@ class ViikkoraporttiTesti(Pohja):
         (self.tila / ok.KULUT).write_text("rikki\n")
         self.assertIn("tarkista k\u00e4ytt\u00f6", ok.viikkoraportti(self.tila, NYT))
 
+    def test_epaonnistuneet_kutsut_nakyvat_arviona(self):
+        # haku-v4 osa7 29.11.: 4 epaonnistunutta kutsua -> 4 * 0.50 $ * 0.92 = 1.84 EUR, kaikki arviota
+        for _ in range(4):
+            self.rivi(NYT, malli="c", kulu_tuntematon=True, virhe=True)
+        t = ok.viikkoraportti(self.tila, NYT)
+        self.assertIn("- 14.11. yhteens\u00e4 1.84, josta arvio 1.84 (c 1.84 (arvio: 4 ep\u00e4onnistunutta kutsua))", t)
+        self.assertIn("Arvio sis\u00e4ltyy yhteissummaan ja p\u00e4iv\u00e4kattoon.", t)
+
+    def test_osittainen_arvio_ja_syyt_erikseen(self):
+        self.rivi(NYT, 1.0, malli="c")                                    # toteutunut 0.92
+        self.rivi(NYT, malli="c", kulu_tuntematon=True, virhe=True)       # arvio 0.46
+        self.rivi(NYT, malli="c", kulu_tuntematon=True)                   # arvio 0.46 (ei kulutietoa)
+        self.rivi(NYT, 0.5, malli="c", varaus=True, varaus_id="auki")     # avoin varaus 0.46
+        self.rivi(NYT, 2.0, malli="d")                                    # toteutunut, ei arviota
+        t = ok.viikkoraportti(self.tila, NYT)
+        self.assertIn("- 14.11. yhteens\u00e4 4.14, josta arvio 1.38 (c 2.30 (josta arvio 1.38: 1 ep\u00e4onnistunut kutsu, "
+                      "1 kutsu ilman kulutietoa, 1 avoin varaus); d 1.84)", t)
+
+    def test_suljettu_varaus_ei_ole_arvio(self):
+        self.rivi(NYT, 0.5, malli="c", varaus=True, varaus_id="v1")
+        self.rivi(NYT, 1.0, malli="c", varaus_id="v1")
+        t = ok.viikkoraportti(self.tila, NYT)
+        self.assertIn("- 14.11. yhteens\u00e4 0.92 (c 0.92)", t)
+        self.assertNotIn("arvio", t.lower())
+
+    def test_ilman_arvioita_muoto_ennallaan(self):
+        self.rivi(NYT, 1.0, malli="a")
+        t = ok.viikkoraportti(self.tila, NYT)
+        self.assertIn("- 14.11. yhteens\u00e4 0.92 (a 0.92)", t)
+        self.assertNotIn("arvio", t.lower())
+
+    def test_arvio_lasketaan_kattoon_kuten_ennen(self):
+        # 22 epaonnistunutta kutsua: 22 * 0.50 * 0.92 = 10.12 EUR >= 10 -> katkaisin estaa; raportti nayttaa saman summan
+        for _ in range(22):
+            self.rivi(NYT, malli="c", kulu_tuntematon=True, virhe=True)
+        self.assertEqual(ok.kulut_paivalta(self.tila, NYT), Decimal("22") * ok.VARO_USD_KUTSU * ok.USD_EUR)
+        self.assertFalse(ok.saako_kutsua(NYT, self.tila))
+        self.assertIn("yhteens\u00e4 10.12, josta arvio 10.12", ok.viikkoraportti(self.tila, NYT))
+
+    def test_arvion_vakiot_ennallaan(self):
+        self.assertEqual(ok.VARO_USD_KUTSU, Decimal("0.50"))
+        self.assertEqual(ok.USD_EUR, Decimal("0.92"))
+        self.assertEqual(ok.PAIVAKATTO_EUR, 10)
+
 
 if __name__ == "__main__":
     unittest.main()
