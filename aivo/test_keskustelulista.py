@@ -293,9 +293,9 @@ AJO_JS = r"""
   const alku = kid;
   await keskustelut();
   const L = document.getElementById('lista');
-  const rivit = L.children.map(b => b.textContent);
+  const rivit = L.children.map(r => r.children[0].textContent);   // rivi = [avaus, Poista]
   const nakyi = !L.hidden;
-  L.children[0].onclick();
+  L.children[0].children[0].onclick();
   await odota(() => kid !== alku);
   const viestit = V.children.map(d => [d.className, d._t]);
   await laheta('Jatketaan eilisest\u00e4');

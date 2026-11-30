@@ -644,7 +644,19 @@ Otsikkopalkin painike **Keskustelut** avaa listan saman tilan aiemmista keskuste
 - `GET /api/avaa?keskustelu=<nykyinen>&avaa=<avattava>` palauttaa avattavan keskustelun viestit sekä mallin ja yhdistelmän keskustelun metatiedoista. Selain asettaa mallivalitsimen niiden mukaan, joten keskustelu jatkuu samalla mallilla (myös sensuroimaton malli; sääntö A1132 pätee kuten ennenkin). Jos tallennettu malli ei ole enää sallittujen listalla, vastaus kertoo sen kentässä `malli_ei_kaytossa`, ja sivu näyttää, millä mallilla jatketaan.
 - Jatkaminen käyttää tavallista reittiä `POST /api/viesti` avatun keskustelun tunnisteella. Uutta tiedostoa ei synny.
 - **Tilaraja.** Tila päätellään palvelimella siitä, kummassa kansiossa selaimen nykyinen keskustelu on. Kyselyn muita kenttiä ei käytetä. Työkalutilan lista ei näytä yksityisiä keskusteluja eikä päinvastoin, ja toisen tilan keskustelun avaus palauttaa saman 404-vastauksen kuin puuttuva keskustelu.
-- Reitit ovat kirjautumisen takana ja vaativat saman `X-Aivo`-otsakkeen kuin muut `/api`-reitit. Virheellinen tunniste hylätään (400). Reitit ovat vain luku, eikä keskustelujen sisältöä kirjoiteta lokiin. Poistotoimintoa ei ole.
+- Reitit ovat kirjautumisen takana ja vaativat saman `X-Aivo`-otsakkeen kuin muut `/api`-reitit. Virheellinen tunniste hylätään (400). Lista ja avaus ovat vain luku, eikä keskustelujen sisältöä kirjoiteta lokiin.
+
+### Keskustelun poisto (A1154)
+
+Listan jokaisella rivillä on painike **Poista**. Painallus kysyy ensin vahvistuksen ("Poista keskustelu ja sen muisti pysyvästi?"), koska poistoa ei voi perua. Jos poistettava on auki oleva keskustelu, sivu aloittaa poiston jälkeen uuden keskustelun. Painike mahtuu rivin viereen myös puhelimen kapealla näytöllä, ja pitkä rivi rivittyy.
+
+- `POST /api/poista` rungolla `{"keskustelu": "<nykyinen>", "poista": "<poistettava>", "vahvistus": "kyllä"}`. Ilman vahvistusta palvelin ei poista mitään (400). Tila päätellään nykyisen keskustelun kansiosta kuten listassa, joten toisen tilan keskustelu palauttaa saman 404-vastauksen kuin puuttuva. Virheellinen tunniste hylätään (400). Yksi keskustelu kerrallaan, joukkopoistoa ei ole.
+- Poisto vie keskustelun tiedostot `<kid>.jsonl` ja `<kid>.meta.json` sekä keskustelusta muistiin tehdyt tiivistelmät: tiedostot kansiosta `tiivistelmat/` (myös ne, joihin Tony on tehnyt korjauksen), niiden rivit tiedostoista `indeksi/indeksi.json` ja `tiivistelmat/poistetut.jsonl` sekä hakuindeksistä `indeksi/tiivistelmat.sqlite`. Hakuindeksi rakennetaan uudelleen jäljelle jääneistä tiivistelmistä uuteen tiedostoon, joten poistettu teksti ei jää vanhan tiedoston vapaille sivuille. Tiivistyksen tilatiedostosta `indeksi/tiivista-tila.json` poistetaan yrityskerrat, joiden avain alkaa `<kid>:`. Päivälaskuri ei muutu.
+- Puuttuva osa (ei tiivistelmiä, ei indeksiä) ei kaada poistoa. Muisti poistetaan ensin ja keskustelu viimeisenä, joten keskeytynyt poisto näkyy listassa ja sen voi yrittää uudelleen.
+- Poisto ottaa saman lukon (`indeksi/tiivista.lukko`) kuin tiivistysajo. Jos tiivistys on kesken, poisto odottaa enintään 3 sekuntia ja vastaa sitten 409 ("muistin tiivistys on kesken"), eikä mitään poisteta.
+- Tiivistelmäkansio on chatin asetus (`--tiivistelmat` tai `--yksityiset-tiivistelmat`) tai, jos asetusta ei ole, keskustelukansion sisarkansio `tiivistelmat`. Chat-palvelun käyttäjällä pitää olla kirjoitusoikeus alueen kansioihin `tiivistelmat` ja `indeksi`. Dokumentin mukaan chat ja tiivistys ajetaan samana käyttäjänä. Muuten poisto vastaa 500 ja virheen tyypin, eikä keskustelua poisteta.
+- Lokiin kirjataan vain rivi `keskustelun poisto: N tiivistelmaa`, ei keskustelun tunnistetta eikä sisältöä.
+- Poisto ei koske muihin keskustelusta syntyneisiin tietoihin: palautteeseen (`korjaukset/korjaukset.jsonl`), luovutuksiin, agenttitehtäviin, Syvennä-töihin eikä tiivistyslokiin `indeksi/tiivista.log` (siinä on keskustelun tunniste, ei sisältöä).
 
 ## Testit
 

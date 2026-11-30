@@ -80,6 +80,7 @@ from aivo import korjaukset        # Tonyn palaute ja korjaukset yksityisen tila
 from aivo import hakukytkenta      # verkkohaun [[HAKU]]-merkinta ja Tonyn vahvistus (oma rivi)
 from aivo import lahdeviite        # [lahde: X] -viitteen sisaltotarkistus muistia vasten (oma rivi)
 from aivo import sensuroimattomat  # A1132: sensuroimattomat mallit erillaan muista (oma rivi)
+from aivo import keskustelun_poisto  # A1154: keskustelun ja sen muistin poisto listasta (oma rivi)
 
 OLETUS_SALASANA = "/etc/aivo/chat-salasana"
 OLETUS_KIRJASTO = "/var/lib/aivo/kirjasto"
@@ -155,6 +156,8 @@ header>span{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;justify-con
 #lista[hidden]{display:none}
 #lista button{display:block;width:100%;text-align:left;white-space:normal;word-wrap:break-word}
 #lista button.nyt{border:2px solid var(--fg)}
+#lista .rivi{display:flex;gap:.3rem;align-items:stretch}#lista .rivi>button:first-child{flex:1 1 auto;min-width:0}
+#lista button.poista{flex:0 0 auto;width:auto;min-width:2.75rem;font-size:.8rem;padding:.3rem .5rem}
 #viestit{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}
 .v{max-width:92%;padding:.6rem .8rem;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}
 .tony{background:var(--tony);align-self:flex-end}.aivo{background:var(--aivo);align-self:flex-start}
@@ -577,11 +580,23 @@ async function keskustelut(){const L=document.getElementById('lista'),b=document
  const x=await haeJson('/api/keskustelut?keskustelu='+q(kid));if(!x)return;L.textContent='';
  if(!x.r.ok||!Array.isArray(x.j.keskustelut)){L.textContent='Listaa ei voi hakea ('+((x.j&&x.j.virhe)||x.r.status)+')';}
  else if(!x.j.keskustelut.length){L.textContent='Ei aiempia keskusteluja t\u00e4ss\u00e4 tilassa.';}
- else x.j.keskustelut.forEach(e=>{if(!e||typeof e.id!=='string')return;const i=document.createElement('button');
+ else x.j.keskustelut.forEach(e=>{if(!e||typeof e.id!=='string')return;const r=document.createElement('div');r.className='rivi';
+  const i=document.createElement('button');
   i.textContent=[pvm(e.aika),typeof e.malli==='string'?e.malli.split('/').pop():'',typeof e.alku==='string'?e.alku:''].filter(Boolean).join(' \u00b7 ');
   if(e.id===kid){i.className='nyt';i.setAttribute('aria-current','true');}
-  i.onclick=()=>{if(e.id===kid){L.hidden=true;b.setAttribute('aria-expanded','false');return;}avaa(e.id);};L.appendChild(i);});
+  i.onclick=()=>{if(e.id===kid){L.hidden=true;b.setAttribute('aria-expanded','false');return;}avaa(e.id);};
+  const p=document.createElement('button');p.className='poista';p.textContent='Poista';p.setAttribute('aria-label','Poista keskustelu: '+i.textContent);
+  p.onclick=()=>{poistaKeskustelu(e.id,r,p).catch(()=>{p.disabled=false;});};r.append(i,p);L.appendChild(r);});
  L.hidden=false;b.setAttribute('aria-expanded','true');}
+// Poisto (A1154): vahvistus ennen pyyntoa, koska poistoa ei voi perua. Palvelin poistaa myos keskustelusta tehdyt
+// tiivistelmat. Jos poistettu oli nykyinen keskustelu, aloitetaan uusi.
+async function poistaKeskustelu(k,r,p){if(lahetyksessa||!kid)return;
+ if(!confirm('Poista keskustelu ja sen muisti pysyv\u00e4sti?'))return;p.disabled=true;
+ const r0=await fetch('/api/poista',{method:'POST',headers:H,body:JSON.stringify({keskustelu:kid,poista:k,vahvistus:'kyll\u00e4'})});
+ if(r0.status===401){location.href='/kirjaudu';return;}
+ let j={};try{j=await r0.json();}catch(e){}const x={r:r0,j:j};
+ if(!x.r.ok){p.disabled=false;lisaa('jarjestelma','Keskustelua ei voi poistaa ('+((x.j&&x.j.virhe)||x.r.status)+')');return;}
+ r.remove();if(k===kid)await aloita();}
 document.getElementById('keskustelut').onclick=()=>{keskustelut().catch(()=>{});};
 document.onkeydown=e=>{if(e.key!=='Escape')return;const L=document.getElementById('lista');
  if(!L.hidden){L.hidden=true;document.getElementById('keskustelut').setAttribute('aria-expanded','false');}};
@@ -1089,6 +1104,7 @@ def kysy_claudelta(muisti, historia, suorita=subprocess.run, env=None):
 
 ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$")
 LISTA_YLARAJA = 100          # keskustelulistan (GET /api/keskustelut) enimmaispituus, uusimmat ensin
+POISTO_VAHVISTUS = "kyll\u00e4"       # POST /api/poista: sivu lahettaa taman vasta Tonyn confirm-vahvistuksen jalkeen
 LISTA_ALKU_MERKIT = 60       # listan rivilla ensimmaisen Tonyn viestin alku enintaan nain monta merkkia
 
 
@@ -2001,6 +2017,8 @@ def tee_kasittelija(tila):
                     return self._paketti_syvenna(d)
                 if polku == "/api/palaute":
                     return self._palaute(d)
+                if polku == "/api/poista":
+                    return self._poista(d)
             except ChatVirhe as e:
                 return self._json(400, {"virhe": str(e)})
             self._json(404, {"virhe": "ei loydy"})
@@ -2356,6 +2374,30 @@ def tee_kasittelija(tila):
                     if tallennettu != vastaus["malli"]:
                         vastaus["malli_ei_kaytossa"] = tallennettu
             return self._json(200, vastaus)
+
+        def _poista(self, d):
+            """Yhden keskustelun ja sen muistin poisto (A1154). Tila paatellaan nykyisen keskustelun kansiosta kuten
+            _avaa-reitilla: toisen tilan keskustelu nakyy samoin kuin puuttuva (404). Vahvistus vaaditaan myos
+            palvelimella (sivun confirm on vain kayttoliittyma). Lokiin vain tiivistelmien maara (keskustelun_poisto)."""
+            nykyinen, poistettava = d.get("keskustelu"), d.get("poista")
+            valittu, ks = tila.tila_ja_kasittelija(nykyinen)
+            ks.lue(nykyinen)                        # nykyinen keskustelu ratkaisee tilan (ChatVirhe -> 400)
+            ks._polku(poistettava)                  # virheellinen tunniste -> 400
+            if d.get("vahvistus") != POISTO_VAHVISTUS:
+                return self._json(400, {"virhe": "poisto vaatii vahvistuksen"})
+            kohteen_tila, _ = tila.tila_ja_kasittelija(poistettava)
+            if kohteen_tila != valittu or not ks._polku(poistettava).exists():
+                return self._json(404, {"virhe": "ei loydy"})
+            tiiv = tila.yks_tiivistelmat if valittu == "yksityinen" else tila.tiivistelmat
+            try:
+                n = keskustelun_poisto.poista(ks, poistettava, tiiv)
+            except keskustelun_poisto.Kiireinen:
+                return self._json(409, {"virhe": "muistin tiivistys on kesken, yrit\u00e4 hetken p\u00e4\u00e4st\u00e4"})
+            except (keskustelun_poisto.PoistoVirhe, OSError) as e:
+                print("keskustelun poisto epaonnistui (%s)" % type(e).__name__, file=sys.stderr, flush=True)
+                return self._json(500, {"virhe": "poisto ep\u00e4onnistui (%s)" % type(e).__name__})
+            return self._json(200, {"poistettu": poistettava, "tila": valittu, "tiivistelmia": n,
+                                    "nykyinen": poistettava == nykyinen})
 
         def _viimeisin(self, d):
             """Keskustelun viimeisin Tonyn viesti ja sen jalkeinen Aivon vastaus (ei taustaviestia) seka tieto, onko

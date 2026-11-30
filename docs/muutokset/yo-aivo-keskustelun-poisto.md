@@ -1,0 +1,1 @@
+- aivo/chat: keskustelulistan rivillä Poista-painike (POST /api/poista, A1154). Poisto vie keskustelun ja siitä muistiin tehdyt tiivistelmät indeksi-, FTS- ja tilariveineen, jotta keskustelu katoaa myös Aivon muistista. Vahvistus kysytään ennen poistoa, ja tilaraja on sama kuin listassa.
