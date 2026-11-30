@@ -115,7 +115,7 @@ NIMI_RE = re.compile(r"AIVO_[A-Z0-9_]*[A-Z0-9]")
 PR_RE = re.compile(r"\(#(\d+)\)\s*$")
 TIEDOSTO_RE = re.compile(r"(?:EnvironmentFiles=)?(\S+)\s+\(ignore_errors=(yes|no)\)")
 ARGV_RE = re.compile(r"argv\[\]=([^;]*)")
-AIVO_RIVI_RE = re.compile(r"(AIVO_[A-Z0-9_]+)\s*=(.*)")
+RIVI_AIVO_RE = re.compile(r"(AIVO_[A-Z0-9_]+)\s*=(.*)")
 KONTTI_RE = re.compile(r"[0-9]{1,9}")
 
 # Lapsiprosessin koodi. Syote stdinissa (JSON): {"lahteet": {polku: lahde}, "tarkistukset": [[avain, tarkistin, arvo,
@@ -503,7 +503,7 @@ def jasenna_aivo_rivit(rivit):
         rivi = rivi.strip()
         if not rivi.startswith("AIVO_"):
             continue
-        m = AIVO_RIVI_RE.fullmatch(rivi)
+        m = RIVI_AIVO_RE.fullmatch(rivi)
         if not m:
             continue
         if m.group(2).endswith("\\"):
