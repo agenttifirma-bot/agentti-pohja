@@ -1,0 +1,1 @@
+- aivo/chat: Keskustelut-painike ja lista saman tilan aiemmista keskusteluista (GET /api/keskustelut) sekä vanhan keskustelun avaus (GET /api/avaa), jotta Tony voi jatkaa eilistä keskustelua myös toisella laitteella. Tila päätellään nykyisen keskustelun kansiosta, ja avattu keskustelu jatkuu tallennetulla mallilla.

@@ -636,6 +636,16 @@ Yksityisen tilan vastaus voi kestää useita minuutteja (vastaus, itsetarkistus 
 
 Aikarajoja tai kutsurajoja ei muutettu. `tailscale serve` -välityspalvelimen omaa aikarajaa ei ole dokumentoitu. Sen voi mitata kontissa 122 esimerkiksi hitaalla testipalvelimella toisessa portissa.
 
+## Keskustelulista: vanhan keskustelun avaus ja jatkaminen
+
+Otsikkopalkin painike **Keskustelut** avaa listan saman tilan aiemmista keskusteluista. Viimeksi muuttunut keskustelu on ylimpänä. Rivillä näkyvät viimeisen viestin aika, malli (yksityinen tila) ja ensimmäisen Tonyn viestin alku (enintään 60 merkkiä). Kun keskustelun valitsee, sen viestit latautuvat näkyviin ja seuraava viesti jatkaa samaa keskustelua. Lista toimii myös toisella laitteella, koska keskustelut ovat palvelimella.
+
+- `GET /api/keskustelut?keskustelu=<nykyinen>` palauttaa listan (enintään 100 keskustelua). Keskustelut, joissa ei ole Tonyn viestiä, jätetään pois, koska sivun lataus luo aina uuden tyhjän keskustelun.
+- `GET /api/avaa?keskustelu=<nykyinen>&avaa=<avattava>` palauttaa avattavan keskustelun viestit sekä mallin ja yhdistelmän keskustelun metatiedoista. Selain asettaa mallivalitsimen niiden mukaan, joten keskustelu jatkuu samalla mallilla (myös sensuroimaton malli; sääntö A1132 pätee kuten ennenkin). Jos tallennettu malli ei ole enää sallittujen listalla, vastaus kertoo sen kentässä `malli_ei_kaytossa`, ja sivu näyttää, millä mallilla jatketaan.
+- Jatkaminen käyttää tavallista reittiä `POST /api/viesti` avatun keskustelun tunnisteella. Uutta tiedostoa ei synny.
+- **Tilaraja.** Tila päätellään palvelimella siitä, kummassa kansiossa selaimen nykyinen keskustelu on. Kyselyn muita kenttiä ei käytetä. Työkalutilan lista ei näytä yksityisiä keskusteluja eikä päinvastoin, ja toisen tilan keskustelun avaus palauttaa saman 404-vastauksen kuin puuttuva keskustelu.
+- Reitit ovat kirjautumisen takana ja vaativat saman `X-Aivo`-otsakkeen kuin muut `/api`-reitit. Virheellinen tunniste hylätään (400). Reitit ovat vain luku, eikä keskustelujen sisältöä kirjoiteta lokiin. Poistotoimintoa ei ole.
+
 ## Testit
 
 ```

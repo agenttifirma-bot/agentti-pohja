@@ -150,6 +150,10 @@ HTML = """<!doctype html>
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
 header{padding:.6rem 1rem;border-bottom:1px solid var(--rk);display:flex;justify-content:space-between;align-items:center}
+header>span{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;justify-content:flex-end}
+#lista{max-height:50vh;overflow-y:auto;padding:.4rem 1rem;border-bottom:1px solid var(--rk);display:flex;flex-direction:column;gap:.3rem}
+#lista button{display:block;width:100%;text-align:left;white-space:normal;word-wrap:break-word}
+#lista button.nyt{border:2px solid var(--fg)}
 #viestit{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}
 .v{max-width:92%;padding:.6rem .8rem;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}
 .tony{background:var(--tony);align-self:flex-end}.aivo{background:var(--aivo);align-self:flex-start}
@@ -184,11 +188,13 @@ textarea{resize:none;height:3.2rem}button{font:inherit;padding:.5rem .9rem;borde
 <option value="yksityinen" selected>{YKSITYINEN_TEKSTI}</option>
 <option value="tyokalu">Ty\u00f6kalu (Claude pilvess\u00e4)</option></select>
 <select id="malli" aria-label="Malli" hidden></select> <button id="uusi">Uusi keskustelu</button>
+<button id="keskustelut" aria-expanded="false" aria-controls="lista">Keskustelut</button>
 <a href="#" id="odottavat" class="pieni" hidden>Odottavat ehdotukset</a>
 <a href="#" id="luovutukset" class="pieni" hidden>Odottavat luovutukset</a>
 <a href="#" id="luovutetut" class="pieni" hidden>Luovutetut</a>
 <a href="#" id="saapuneet" class="pieni" hidden>Saapuneet</a>
 <a href="#" id="agenttilinkki" class="pieni" hidden>Agenttiteht\u00e4v\u00e4t</a></span></header>
+<div id="lista" hidden></div>
 <div id="viestit" aria-live="polite"></div>
 <div id="laskuri" class="pieni" aria-live="polite">0 / {VIESTI_YLARAJA_TEKSTI}</div>
 <form id="lomake"><textarea id="teksti" placeholder="Kirjoita Aivolle\u2026 (Enter l\u00e4hett\u00e4\u00e4, Shift+Enter rivinvaihto)" aria-describedby="laskuri" required></textarea><button>L\u00e4het\u00e4</button></form>
@@ -251,7 +257,8 @@ function kortti(idx){const s=tonyn[idx];if(typeof s!=='string')return;const d=do
 async function aloita(){const r=await fetch('/api/uusi',{method:'POST',headers:H,body:JSON.stringify(mallikentta({tila:document.getElementById('tila').value}))});
  if(r.status===401){location.href='/kirjaudu';return;}
  if(!r.ok){lisaa('aivo','Tilaa ei voi k\u00e4ytt\u00e4\u00e4 ('+r.status+')');return;}
- const j=await r.json();kid=j.id;nyt=j.tila;V.textContent='';
+ kayttoon(await r.json());}
+function kayttoon(j){kid=j.id;nyt=j.tila;V.textContent='';document.getElementById('lista').hidden=true;
  ['odottavat','luovutukset','luovutetut'].forEach(x=>{document.getElementById(x).hidden=(nyt!=='yksityinen');});
  document.getElementById('saapuneet').hidden=(nyt!=='tyokalu');
  document.getElementById('agenttilinkki').hidden=!(nyt==='yksityinen'&&j.agentit===true);
@@ -552,6 +559,28 @@ document.getElementById('agenttilinkki').onclick=e=>{e.preventDefault();agenttit
 document.getElementById('luovutukset').onclick=e=>{e.preventDefault();odottavatLuovutukset();};
 document.getElementById('luovutetut').onclick=e=>{e.preventDefault();luovutetut();};
 document.getElementById('saapuneet').onclick=e=>{e.preventDefault();saapuneet();};
+function pvm(a){const d=new Date(a);if(typeof a!=='string'||isNaN(d))return '';
+ return d.getDate()+'.'+(d.getMonth()+1)+'. '+d.getHours()+'.'+String(d.getMinutes()).padStart(2,'0');}
+function viestitNakyviin(j){(Array.isArray(j.viestit)?j.viestit:[]).forEach(v=>{if(!v||typeof v.teksti!=='string'||(v.rooli!=='tony'&&v.rooli!=='aivo'))return;
+  const d=lisaa(v.rooli,v.teksti);
+  if(v.rooli==='aivo'&&typeof v.malli==='string'){const mn=document.createElement('span');mn.className='mallinimi';mn.textContent='Malli: '+v.malli;d.appendChild(mn);}});
+ if(typeof j.malli_ei_kaytossa==='string')lisaa('jarjestelma','Keskustelun malli '+j.malli_ei_kaytossa+' ei ole en\u00e4\u00e4 listalla. Jatko k\u00e4ytt\u00e4\u00e4 mallia '+M.value+'.');
+ alas();}
+async function avaa(k){if(lahetyksessa||!kid)return;const x=await haeJson('/api/avaa?keskustelu='+q(kid)+'&avaa='+q(k));if(!x)return;
+ if(!x.r.ok||typeof x.j.id!=='string'){lisaa('jarjestelma','Keskustelua ei voi avata ('+((x.j&&x.j.virhe)||x.r.status)+')');return;}
+ kayttoon(x.j);viestitNakyviin(x.j);document.getElementById('keskustelut').setAttribute('aria-expanded','false');}
+async function keskustelut(){const L=document.getElementById('lista'),b=document.getElementById('keskustelut');
+ if(!L.hidden){L.hidden=true;b.setAttribute('aria-expanded','false');return;}
+ if(!kid)await aloita();if(!kid)return;
+ const x=await haeJson('/api/keskustelut?keskustelu='+q(kid));if(!x)return;L.textContent='';
+ if(!x.r.ok||!Array.isArray(x.j.keskustelut)){L.textContent='Listaa ei voi hakea ('+((x.j&&x.j.virhe)||x.r.status)+')';}
+ else if(!x.j.keskustelut.length){L.textContent='Ei aiempia keskusteluja t\u00e4ss\u00e4 tilassa.';}
+ else x.j.keskustelut.forEach(e=>{if(!e||typeof e.id!=='string')return;const i=document.createElement('button');
+  i.textContent=[pvm(e.aika),typeof e.malli==='string'?e.malli.split('/').pop():'',typeof e.alku==='string'?e.alku:''].filter(Boolean).join(' \u00b7 ');
+  if(e.id===kid){i.className='nyt';i.setAttribute('aria-current','true');}
+  i.onclick=()=>{if(e.id===kid){L.hidden=true;b.setAttribute('aria-expanded','false');return;}avaa(e.id);};L.appendChild(i);});
+ L.hidden=false;b.setAttribute('aria-expanded','true');}
+document.getElementById('keskustelut').onclick=()=>{keskustelut().catch(()=>{});};
 document.getElementById('uusi').onclick=aloita;
 document.getElementById('tila').onchange=e=>{if(e.target.value==='tyokalu'&&!confirm('Ty\u00f6kalutilassa viestit kulkevat Clauden pilvipalveluun. Jatketaanko?')){e.target.value='yksityinen';return;}aloita();};
 let lahetyksessa=false;
@@ -1051,6 +1080,8 @@ def kysy_claudelta(muisti, historia, suorita=subprocess.run, env=None):
 # --- Tallennus --------------------------------------------------------------------------------------
 
 ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$")
+LISTA_YLARAJA = 100          # keskustelulistan (GET /api/keskustelut) enimmaispituus, uusimmat ensin
+LISTA_ALKU_MERKIT = 60       # listan rivilla ensimmaisen Tonyn viestin alku enintaan nain monta merkkia
 
 
 class Keskustelut:
@@ -1122,6 +1153,41 @@ class Keskustelut:
         if not p.exists():
             raise ChatVirhe("keskustelua ei ole")
         return [json.loads(r) for r in p.read_text(encoding="utf-8").split("\n") if r.strip()]   # ei splitlines: U+2028/U+0085 viestissa
+
+    def lista(self, ylaraja=None):
+        """Keskustelulista selaimen valikkoon: viimeksi muuttunut ensin (tiedoston mtime, ei kellonaikaa selaimelta).
+        Kentat: id, aika (viimeisen viestin aika), malli (metasta, voi olla None) ja alku (ensimmaisen Tonyn viestin
+        alku, enintaan LISTA_ALKU_MERKIT merkkia). Keskustelut ilman Tonyn viestia ohitetaan (sivun lataus luo aina
+        uuden tyhjan), samoin rikkinaiset tiedostot. Vain luku; sisaltoa ei kirjoiteta lokiin."""
+        ylaraja = LISTA_YLARAJA if ylaraja is None else ylaraja
+        ehdokkaat = []
+        for p in self.data.glob("*.jsonl"):
+            kid = p.name[:-len(".jsonl")]
+            if not ID_RE.fullmatch(kid):
+                continue
+            try:
+                ehdokkaat.append((p.stat().st_mtime, kid))
+            except OSError:
+                continue
+        tulos = []
+        for _, kid in sorted(ehdokkaat, reverse=True):
+            try:
+                historia = self.lue(kid)
+            except (OSError, ValueError, ChatVirhe):
+                continue
+            eka = next((v["teksti"] for v in historia if isinstance(v, dict) and v.get("rooli") == "tony"
+                        and isinstance(v.get("teksti"), str) and v["teksti"].strip()), None)
+            if eka is None:
+                continue
+            alku = " ".join(eka.split())
+            if len(alku) > LISTA_ALKU_MERKIT:
+                alku = alku[:LISTA_ALKU_MERKIT - 1] + "\u2026"
+            viimeinen = historia[-1].get("aika") if isinstance(historia[-1], dict) else None
+            tulos.append({"id": kid, "aika": viimeinen if isinstance(viimeinen, str) else None,
+                          "malli": self.lue_malli(kid), "alku": alku})
+            if len(tulos) >= ylaraja:
+                break
+        return tulos
 
 
 # Ydinohjeen hyvaksynta chat-sivulta: vahvistus tasmalleen "kylla <sha8>" (a-kirjaimella, pienin kirjaimin), sitten
@@ -1853,6 +1919,10 @@ def tee_kasittelija(tila):
                         return self._agentti_tiedosto(kysely)
                     if osat.path == "/api/syvenna/tila":
                         return self._syvenna_tila(kysely)
+                    if osat.path == "/api/keskustelut":
+                        return self._keskustelulista(kysely)
+                    if osat.path == "/api/avaa":
+                        return self._avaa(kysely)
                 except ChatVirhe as e:
                     return self._json(400, {"virhe": str(e)})
             self._json(404, {"virhe": "ei loydy"})
@@ -2237,6 +2307,44 @@ def tee_kasittelija(tila):
                        if i >= int(alkaen) and v.get("rooli") == "aivo" and isinstance(v.get("tausta"), str)
                        and isinstance(v.get("teksti"), str)]
             return self._json(200, {"viestit": viestit, "pituus": len(historia)})
+
+        # Keskustelulista ja vanhan keskustelun avaus. Tila paatellaan palvelimella siita, kummassa kansiossa selaimen
+        # nykyinen keskustelu on (tila_ja_kasittelija), ei kyselyn kentasta: tyokalutila ei nae yksityisia keskusteluja
+        # eika paivastoin. Jatkaminen kayttaa tavallista /api/viesti-reittia avatun keskustelun tunnisteella.
+        def _keskustelulista(self, d):
+            kid = d.get("keskustelu")
+            valittu, ks = tila.tila_ja_kasittelija(kid)
+            ks.lue(kid)                             # tunniste ja olemassaolo (ChatVirhe -> 400)
+            return self._json(200, {"tila": valittu, "keskustelut": ks.lista()})
+
+        def _avaa(self, d):
+            nykyinen, avattava = d.get("keskustelu"), d.get("avaa")
+            valittu, ks = tila.tila_ja_kasittelija(nykyinen)
+            ks.lue(nykyinen)                        # nykyinen keskustelu ratkaisee tilan (ChatVirhe -> 400)
+            ks._polku(avattava)                     # virheellinen tunniste -> 400
+            kohteen_tila, _ = tila.tila_ja_kasittelija(avattava)
+            if kohteen_tila != valittu or not ks._polku(avattava).exists():
+                return self._json(404, {"virhe": "ei loydy"})   # toisen tilan keskustelu nakyy samoin kuin puuttuva
+            historia = ks.lue(avattava)
+            viestit = []
+            for i, v in enumerate(historia):
+                if not isinstance(v, dict) or v.get("rooli") not in ("tony", "aivo") or not isinstance(v.get("teksti"), str):
+                    continue
+                rivi = {"indeksi": i, "rooli": v["rooli"], "teksti": v["teksti"]}
+                if isinstance(v.get("malli"), str):
+                    rivi["malli"] = v["malli"]
+                viestit.append(rivi)
+            vastaus = {"id": avattava, "tila": valittu, "viestit": viestit}
+            if valittu == "yksityinen":
+                vastaus.update(agentit=tila.agentit is not None, syvenna=tila.tausta_jono is not None)
+                tallennettu = ks.lue_malli(avattava)
+                if tila.or_mallit and tallennettu:
+                    # jatko samalla mallilla ja yhdistelmalla kuin ennen (A1132: valinta ei muutu avatessa)
+                    vastaus["malli"] = tila.keskustelun_malli(avattava)
+                    vastaus["yhdistelma"] = tila.keskustelun_yhdistelma(avattava)
+                    if tallennettu != vastaus["malli"]:
+                        vastaus["malli_ei_kaytossa"] = tallennettu
+            return self._json(200, vastaus)
 
         def _viimeisin(self, d):
             """Keskustelun viimeisin Tonyn viesti ja sen jalkeinen Aivon vastaus (ei taustaviestia) seka tieto, onko
