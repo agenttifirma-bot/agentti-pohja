@@ -608,14 +608,20 @@ Tarkistus ei tee malli- eikä verkkokutsuja. Se ajaa vain lukukomentoja `systemc
 
 ## Päivityksen esitarkistus (vain luku)
 
-Ennen päivitystä kontissa 122 yksi komento kertoo, mitkä palvelut pitää käynnistää uudelleen ja hyväksyykö uusi versio palveluiden nykyiset `AIVO_*`-asetukset. Komento vain lukee. Se ei hae, vedä eikä vaihda versiota, eikä se käynnistä mitään uudelleen. Aja ensin `git -C /opt/agentti-pohja fetch origin`. Jos asennettu versio on vanhempi kuin tämä työkalu, aja uuden version tiedosto:
+Ennen päivitystä kontissa 122 yksi komento kertoo, mitkä palvelut pitää käynnistää uudelleen, hyväksyykö uusi versio palveluiden nykyiset `AIVO_*`-asetukset ja chatin `ExecStart`-valitsimet sekä mitkä toiminnot ovat käyttövalmiita. Komento vain lukee. Se ei hae, vedä eikä vaihda versiota, ei kirjoita mitään eikä käynnistä mitään uudelleen. Aja se rootina, koska `EnvironmentFile`-tiedostot ovat yleensä vain rootin luettavissa. Aja ensin `git -C /opt/agentti-pohja fetch origin`. Jos asennettu versio on vanhempi kuin tämä työkalu, aja uuden version tiedosto:
 
 ```
 git -C /opt/agentti-pohja show UUSI:aivo/paivitys_esitarkistus.py > /tmp/esitarkistus.py
 python3 -I /tmp/esitarkistus.py UUSI; echo "paluu=$?"
 ```
 
-Kun työkalu on jo asennettu: `cd /opt/agentti-pohja && python3 -m aivo.paivitys_esitarkistus UUSI`. Valinnat: `--vanha VANHA` (oletus on asennettu `HEAD`), `--koodi` (oletus `/opt/agentti-pohja`) ja `--ohita-systemd` (yksiköiden asetuksia ei lueta, esim. CT115:llä).
+Kun työkalu on jo asennettu: `cd /opt/agentti-pohja && python3 -m aivo.paivitys_esitarkistus UUSI`. Valinnat:
+
+- `--vanha VANHA`: nykyinen versio (oletus on asennettu `HEAD`).
+- `--koodi`: kloonin polku (oletus `/opt/agentti-pohja`).
+- `--kontti`: kontin numero snapshot-komentoon (oletus 122).
+- `--ohita-systemd`: yksiköiden asetuksia ei lueta (esim. CT115:llä).
+- `--toiminto NIMI`: käyttövalmius vain annetuille toiminnoille (toistettava, oletus kaikki).
 
 Tarkistukset, yksi rivi kustakin (OK, VIKA, HUOM tai OHITETTU):
 
@@ -624,11 +630,50 @@ Tarkistukset, yksi rivi kustakin (OK, VIKA, HUOM tai OHITETTU):
 - Muuttuneet tiedostot kartoitetaan yksiköihin tuontien perusteella. Jokaisen yksikön aloitusmoduulista (esim. `aivo.chat`, `aivo.agentti_ajuri`, `aivo.taustaajo`) lasketaan tuontien sulkeuma `ast`-jäsennyksellä sekä vanhassa että uudessa versiossa. Pitkäkestoinen palvelu (`aivo-chat`, `aivo-agentit`) pitää käynnistää uudelleen. Ajastimen palvelu ajaa uuden koodin seuraavalla kierroksella (HUOM). Testit ja dokumentit eivät vaikuta. Tuntematon tiedosto hakemistossa `aivo/` (ei `.py`, tai ei jäsenny) johtaa varman päälle siihen, että kaikki palvelut käynnistetään uudelleen.
 - Hakemiston `systemd/` Aivo-yksiköiden muutos on VIKA: katso käsiohje ennen päivitystä.
 - Lisätyillä riveillä olevat uudet `AIVO_*`-nimet (eivät esiinny vanhassa versiossa) tulostetaan nimilistana.
-- Asennettujen Aivo-yksiköiden `Environment` ja chatin `ExecStart`-valitsimet tarkistetaan uuden version vakioilla. Vakiot luetaan komennolla `git show UUSI:polku` ja `ast`-jäsennyksellä, ei asennetusta koodista: `MUISTI_MAX_*` ja `PAATTELY_MAX_YLARAJA` (`aivo/yksityinen_or.py`), `LISAPALAT_ARVOT` (`aivo/luovutuspaketti.py`), sallitut mallit (`aivo/openrouter_zdr.py`) ja roolit (`aivo/yhdistelma.py`). Muuttuja tarkistetaan vain niissä yksiköissä, joiden koodi lukee sitä. Tulosteessa on vain muuttujan nimi ja OK tai VIKA. Arvoja ei tulosteta, koska niissä voi olla polkuja. `EnvironmentFile`-tiedostojen arvoja ei lueta (HUOM).
+- Asennettujen Aivo-yksiköiden asetukset tarkistetaan uuden version omilla funktioilla. Asetukset luetaan `Environment`-riveiltä, `EnvironmentFile`-tiedostoista ja chatin `ExecStart`-riviltä. Järjestys on sama kuin palvelun käynnistyksessä: `EnvironmentFile` voittaa `Environment`-rivin, ja chatin `ExecStart`-valitsin voittaa molemmat.
+- Käyttövalmius: onko kunkin toiminnon tarvitsema asetusrivi asetettu. Puute on HUOM, koska se ei estä päivitystä.
+
+### Miten asetukset tarkistetaan
+
+Sääntöjä ei kopioida työkaluun. Työkalu hakee uuden version lähteet komennolla `git show UUSI:polku` ja ajaa niiden omat funktiot erillisessä prosessissa (`python3 -I`, rootina käyttäjänä `nobody`). Prosessi lataa `aivo`-paketin vain annetuista lähteistä, ei asennetusta koodista. Arvot annetaan prosessille vakiosyötteessä, ei komentorivillä. Prosessi palauttaa vain tiedon OK tai poikkeuksen tyypin.
+
+| Asetus | Uuden version funktio |
+|---|---|
+| `AIVO_YKSITYINEN_MUISTI_MAX` | `yksityinen_or.tarkista_muisti_max` |
+| `AIVO_YKSITYINEN_PAATTELY_MAX` | `yksityinen_or.tarkista_paattely_max` |
+| `AIVO_OPENROUTER_MALLIT` | `yksityinen_or.tarkista_mallit` (lista) |
+| `AIVO_OPENROUTER_MALLI` | `yksityinen_or.tarkista_mallit`, ja tuloksessa on oltava tasan yksi malli |
+| `AIVO_YKSITYINEN_ROOLIT` | `yhdistelma.jasenna_roolit` yksikön mallilistaa vasten |
+| `AIVO_LISAPALAT` | `luovutuspaketti.LISAPALAT_ARVOT` (sama ehto kuin chatin käynnistyksessä) |
+| `AIVO_YKSITYINEN_ITSETARKISTUS` | `chat.tarkista_itsetarkistus` |
+
+Jos chatin taustapää on `openrouter` ja yksityinen tila on käytössä, mutta kumpaakaan mallimuuttujaa ei ole, tulos on VIKA, koska chat ei silloin käynnisty. Jos uuden version moduulit eivät lataudu, jokainen asetusrivi on VIKA.
+
+Chatin `ExecStart` jäsennetään uuden `aivo/chat.py`:n argparse-määrittelyn mukaan (`ast`). Boolean-valitsin, kuten `--kalenteri-kaytossa`, ei vie seuraavaa argumenttia arvokseen. Yksiselitteinen lyhenne tunnistetaan kuten argparsessa. VIKA tulee, jos valitsin on tuntematon, jos arvoton valitsin saa arvon, jos arvo puuttuu tai jos arvo ei ole sallittu valinta. Esimerkiksi `--yksityinen-taustapaa OpenRouter` on VIKA, koska chat vertaa taustapäätä kirjainkoko huomioiden. Sama koskee muuttujaa `AIVO_YKSITYINEN_TAUSTAPAA`. Itsetarkistuksen arvon chat sen sijaan pienentää ja siistii itse, joten `PAALLA` kelpaa.
+
+`EnvironmentFile`-tiedostot luetaan rivi kerrallaan, ja vain `AIVO_`-alkuiset rivit otetaan talteen. Muita rivejä ei säilytetä muistissa. Puuttuva pakollinen tiedosto ja lukuvirhe (esim. `PermissionError`) ovat VIKA. Valinnainen tiedosto (`EnvironmentFile=-...`) saa puuttua. Kenoviivaan päättyvä eli seuraavalle riville jatkuva `AIVO_`-rivi on VIKA, koska sen arvoa ei voi tulkita varmasti.
+
+Muuttuja tarkistetaan vain niissä yksiköissä, joiden koodi lukee sitä. Muut `AIVO_*`-nimet tulostetaan HUOM-rivillä. Tulosteessa on vain muuttujan tai valitsimen nimi ja OK, VIKA tai HUOM. Arvoja ei tulosteta, koska niissä voi olla polkuja.
+
+### Käyttövalmius
+
+| Toiminto | Vaaditut rivit (yksikkö) |
+|---|---|
+| `yksityinen-tila` | `AIVO_YKSITYINEN_DATA` (aivo-chat) |
+| `openrouter` | edellinen sekä `AIVO_YKSITYINEN_TAUSTAPAA=openrouter` ja `AIVO_OPENROUTER_MALLIT` tai `AIVO_OPENROUTER_MALLI` (aivo-chat) |
+| `itsetarkistus` | edellinen sekä `AIVO_YKSITYINEN_ITSETARKISTUS`, jonka uusi versio tulkitsee päällä olevaksi (aivo-chat) |
+| `luovutus` | `AIVO_YKSITYINEN_DATA` (aivo-chat) |
+| `paluupolut` | `AIVO_YKSITYINEN_DATA` ja `AIVO_TULOS_REPO` (aivo-chat): Näytä tulos, Paketin tila ja koontikehote |
+| `syvenna` | `openrouter`-toiminnon rivit ja `AIVO_TAUSTA_JONO` (aivo-chat), asennettu `aivo-taustaajo.service`, jolla on `AIVO_OPENROUTER_MALLIT` tai `AIVO_OPENROUTER_MALLI` |
+| `syvenna-koonti` | `syvenna`-toiminnon rivit ja `AIVO_TULOS_REPO` (aivo-chat) |
+| `agenttitehtavat` | `AIVO_YKSITYINEN_DATA` ja `AIVO_AGENTIT` (aivo-chat), asennettu `aivo-agentit.service` |
+| `verkkohaku` | `AIVO_YKSITYINEN_DATA` ja `AIVO_HAKU_JONO` (aivo-chat), `AIVO_HAKU_OSOITE` (aivo-taustaajo) |
+
+Tyhjä arvo (`AIVO_TULOS_REPO=`) tulkitaan puuttuvaksi. Rivi `HUOM valmius NIMI: puuttuu: ...` kertoo puuttuvan rivin ja yksikön. Lisää rivi yksikön asetuksiin (`systemctl edit <yksikkö>`), aja `systemctl daemon-reload` ja käynnistä palvelu uudelleen. Jos uusi versio ei enää lue jotakin taulukon nimeä, rivi on VIKA, ja taulukko `TOIMINNOT` pitää päivittää.
 
 Lopuksi tulostuu komentolista: snapshot-komento isännälle (vain tekstinä), `git checkout --detach UUSI`, tarvittavat `systemctl restart` -rivit ja `python3 -m aivo.tarkista_asennus UUSI`. Paluuarvo on 0 vain, jos VIKA-rivejä ei ole. Jos VIKA-rivejä on, komentolistan otsikko kieltää ajamasta komentoja ennen korjausta.
 
-Yksikkötaulukko on tiedostossa `aivo/paivitys_esitarkistus.py` (`PALVELUT`, `AJASTETUT`). Uusi Aivon yksikkö pitää lisätä sinne.
+Yksikkötaulukko on tiedostossa `aivo/paivitys_esitarkistus.py` (`PALVELUT`, `AJASTETUT`). Uusi Aivon yksikkö pitää lisätä sinne. Tämä työkalu korvaa erillisen käyttövalmiuden tarkistuksen (`aivo.kayttovalmius`, PR #502, A1144).
 
 ## OpenRouter-kulut chat-sivulla
 
