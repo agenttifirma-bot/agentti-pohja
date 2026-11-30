@@ -280,16 +280,20 @@ class AliprosessinPaaohjelmaTesti(unittest.TestCase):
         self.assertEqual(ulos, ["OK       agentit: tarkista",
                                 "OHITETTU agentit: kulukirjanpito vain palvelun liitoksilla"])
 
-    def test_kulukansio_kirjoitettava_tarkistetaan(self):
+    def test_kulukansio_kirjoitettava_tarkistetaan_ja_vika(self):
         saatu = []
         rc, ulos = self.aja(True, lambda kulukirjanpito: saatu.append(kulukirjanpito) or ["kulukirjanpito: x %s" % ARVO])
         self.assertEqual(saatu, [True])
-        self.assertEqual(ulos, ["VIKA     agentit: kulukirjanpito"])
+        self.assertEqual(ulos, ["VIKA     agentit: kulukirjanpito",
+                                "VIKA     agentit: kulukansio kirjoitettavissa palvelun ulkopuolella"])
+        _, ulos = self.aja(True, lambda kulukirjanpito: [])
+        self.assertEqual(ulos, ["OK       agentit: tarkista",
+                                "VIKA     agentit: kulukansio kirjoitettavissa palvelun ulkopuolella"])
 
     def test_kaatuva_tarkistus_vain_tyyppi(self):
         def kaatuu(kulukirjanpito):
             raise OSError(ARVO)
-        rc, ulos = self.aja(True, kaatuu)
+        rc, ulos = self.aja(False, kaatuu)
         self.assertEqual((rc, ulos), (0, ["VIKA     agentit: OSError"]))
 
     def test_tuloste_kelpaa_vanhemmalle(self):
@@ -297,6 +301,47 @@ class AliprosessinPaaohjelmaTesti(unittest.TestCase):
         rivit = k.agentit_aliprosessissa("x", komentoajuri=lambda kom, a, c: (0, "\n".join(ulos)), koodi="/k")
         self.assertEqual(rivit, [(k.OK, "agentit: tarkista"),
                                  (k.OHITETTU, "agentit: kulukirjanpito vain palvelun liitoksilla")])
+
+
+class OikeaAliprosessiTesti(unittest.TestCase):
+    """Oikea prosessi ilman runuseria: komennosta poistetaan 'runuser -u X --'. Palvelua ei ole testikoneella."""
+
+    def ilman_runuseria(self, komento, aikaraja, cwd):
+        self.assertEqual(komento[:4], ["runuser", "-u", "x", "--"])
+        return k.aja_aliprosessi(komento[4:], aikaraja, cwd)
+
+    def test_ali_koodi_toimii_eristettyna_ja_tuloste_kelpaa(self):
+        with tempfile.TemporaryDirectory() as d:
+            alkup = os.getcwd()
+            os.chdir(d)
+            try:
+                rivit = k.agentit_aliprosessissa("x", komentoajuri=self.ilman_runuseria)
+            finally:
+                os.chdir(alkup)
+        self.assertTrue(rivit, rivit)
+        for tila, nimi in rivit:
+            self.assertIn(tila, k.TILAT)
+            self.assertTrue(nimi.startswith("agentit"), nimi)
+        self.assertNotIn("aliprosessi", repr(rivit))
+        self.assertNotIn("tulkitsematon", repr(rivit))
+
+    def test_aikaraja_lopettaa_prosessiryhman(self):
+        import sys
+        import time
+        komento = [sys.executable, "-I", "-c", "import time; time.sleep(30)"]
+        alku = time.monotonic()
+        with self.assertRaises(k.subprocess.TimeoutExpired):
+            k.aja_aliprosessi(komento, 0.5, "/")
+        self.assertLess(time.monotonic() - alku, 10)
+
+    def test_ymparisto_on_minimi(self):
+        import sys
+        os.environ["KOEKIRJAUS_TESTI_ARVO"] = ARVO
+        self.addCleanup(os.environ.pop, "KOEKIRJAUS_TESTI_ARVO", None)
+        rc, ulos = k.aja_aliprosessi([sys.executable, "-I", "-c", "import os; print(sorted(os.environ))"], 10, "/")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("KOEKIRJAUS_TESTI_ARVO", ulos)
+        self.assertNotIn(ARVO, ulos)
 
 
 class VartijaTesti(unittest.TestCase):

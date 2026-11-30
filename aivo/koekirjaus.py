@@ -20,7 +20,8 @@ tyypin nimi. Uusia tarkistuksia, verkkoyhteyksia tai mallikutsuja ei ole. Ainoa 
 (uusi tiedosto, 0600, ei korvaa olemassa olevaa).
 
 Oletuspolku: <tyokalualue.OLETUS_JUURI>/koekirjaus-VVVVKKPP-HHMMSS.md. Paluuarvo 0 vain, jos VIKA-riveja ei ole.
-Rootina ajettuna tiedoston omistaa root (0600). Nimi on aikaleimattu, joten myohempi ajo kayttajana aivo kirjoittaa
+Aliprosessin koodi on sama kuin ajettava (taman tiedoston juuri, ei --koodi), joten palvelun kayttajan pitaa
+paasta lukemaan se: aja /opt/agentti-pohjasta. Rootina ajettuna tiedoston omistaa root (0600). Nimi on aikaleimattu, joten myohempi ajo kayttajana aivo kirjoittaa
 oman uuden tiedostonsa eika root-tiedosto esta sita (paitsi jos --ulos osoittaa samaan polkuun).
 """
 import argparse
@@ -28,6 +29,7 @@ import io
 import os
 import pwd
 import re
+import signal
 import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
@@ -40,9 +42,11 @@ TILAT = (OK, VIKA, OHITETTU)
 NIMI_MAX = 80
 AIKARAJA_AGENTIT = 60       # sekuntia: aliprosessin enimmaisaika
 ALI_RIVEJA_MAX = 20
-# Aliprosessin koodi: -I jattaa tyohakemiston ja ymparistomuuttujat pois, joten koodin juuri annetaan argumenttina.
+# Aliprosessin koodi: -I jattaa tyohakemiston, skriptin hakemiston ja PYTHON*-muuttujat pois hakupolusta, joten koodin
+# juuri annetaan argumenttina. Muu ymparisto korvataan minimiymparistolla ALI_YMPARISTO (ei rootin muuttujia).
 ALI_KOODI = ("import sys; sys.path.insert(0, sys.argv[1]); "
              "from aivo import koekirjaus; sys.exit(koekirjaus.agentit_aliprosessina())")
+ALI_YMPARISTO = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 _ALI_RIVI = re.compile(r"(OK|VIKA|OHITETTU)\s+agentit(?:: (.*))?")
 
 
@@ -155,11 +159,21 @@ def _koodin_juuri():
 
 
 def aja_aliprosessi(komento, aikaraja, cwd):
-    """Oletusajuri aliprosessille: (paluukoodi, stdout). stderr hylataan. Poikkeukset (esim. TimeoutExpired,
-    FileNotFoundError) nousevat kutsujalle, joka kirjaa niista vain tyypin nimen."""
-    p = subprocess.run(komento, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                       cwd=cwd, timeout=aikaraja)
-    return p.returncode, p.stdout.decode("utf-8", "replace")
+    """Oletusajuri aliprosessille: (paluukoodi, stdout). stderr hylataan, ymparisto on ALI_YMPARISTO. Prosessi saa
+    oman istunnon, jotta aikarajan ylittyessa koko ryhma (runuser ja python) lopetetaan eika orpoa jaa.
+    Poikkeukset (esim. TimeoutExpired, FileNotFoundError) nousevat kutsujalle, joka kirjaa vain tyypin nimen."""
+    p = subprocess.Popen(komento, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         cwd=cwd, env=dict(ALI_YMPARISTO), start_new_session=True)
+    try:
+        ulos, _ = p.communicate(timeout=aikaraja)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.communicate()
+        raise
+    return p.returncode, ulos.decode("utf-8", "replace")
 
 
 def agentit_aliprosessissa(kayttaja, komentoajuri=None, aikaraja=None, koodi=None):
@@ -194,9 +208,11 @@ def _kulukansio_kirjoitettava():
 
 
 def agentit_aliprosessina(tulosta=print, ajuri=None, tarkistus=None, kulukansio_kirjoitettava=None):
-    """Aliprosessin paaohjelma (ajetaan palvelun kayttajana). Tulostaa vain rivit 'TILA agentit: nimi'.
-    Palvelun ulkopuolella kulukirjanpidon kansio ei ole kirjoitettavissa (yksikko antaa sen liitoksilla), joten
-    silloin kulukirjanpito on OHITETTU eika VIKA. Muut tarkistukset ajetaan kuten suorassa ajossa."""
+    """Aliprosessin paaohjelma (ajetaan palvelun kayttajana runuserilla, ei yksikon liitoksilla). Tulostaa vain
+    rivit 'TILA agentit: nimi'. Oikeassa asennuksessa kulukirjanpidon kansio ei ole palvelun ulkopuolella
+    kirjoitettavissa (yksikko antaa sen liitoksilla; docs/aivo-agentit.md kohta 3), joten kulukirjanpito on silloin
+    OHITETTU. Jos kansio on kirjoitettavissa, asennus on vaarin (kohta 3: pysahdy): VIKA, ja kirjanpidon
+    tiedostot tarkistetaan lisaksi. Muut tarkistukset ajetaan kuten suorassa ajossa."""
     ajettu = []
 
     def osa():
@@ -208,6 +224,8 @@ def agentit_aliprosessina(tulosta=print, ajuri=None, tarkistus=None, kulukansio_
         rivit = agentti_rivit(ajuri=ajuri, tarkistus=tark, aliprosessi=False)
         if ajettu and not kirjoitettava:
             rivit.append((OHITETTU, "agentit: kulukirjanpito vain palvelun liitoksilla"))
+        elif ajettu:
+            rivit.append((VIKA, "agentit: kulukansio kirjoitettavissa palvelun ulkopuolella"))
         return rivit
     for r in aja_osat([("agentit", osa)]):
         tulosta("%-8s %s" % r)
