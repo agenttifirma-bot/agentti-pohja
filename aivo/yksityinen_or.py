@@ -825,7 +825,7 @@ def kysy_tiivistys(
     `ohje` on jarjestelmaviesti ja `data` keskusteluosa. Virheet: YksityinenVirhe (viestissa ei sisaltoa eika avainta);
     katon tayttyminen: PaivakattoTaynna.
     `paattely_max`: sama paattelyn ylaraja kuin chatissa (paattelyraja), mutta tiivistyksessa enintaan
-    TIIVISTYS_PAATTELY_MAX, jotta JSON-vastaukselle jaa aina vahintaan TIIVISTYS_VASTAUSVARA tokenia
+    TIIVISTYS_PAATTELY_MAX (None = ei asetusta -> TIIVISTYS_PAATTELY_MAX), jotta JSON-vastaukselle jaa aina vahintaan TIIVISTYS_VASTAUSVARA tokenia
     (TIIVISTYS_MAX_TOKENIA 8 000). Ei uusintaa: tiivistys ajetaan uudelleen seuraavalla ajolla.
     `tiedot` (valinnainen sanakirja): tahan kirjataan vastauksen finish_reason (avain "finish_reason"), jos OpenRouter
     ilmoitti sen ja se on lyhyt pienaakkoskoodi (FINISH_REASON_RE). Ei vastauksen sisaltoa; virhelokia varten."""
@@ -833,8 +833,9 @@ def kysy_tiivistys(
     avain = lue_avain(avain_tiedosto)                     # ennen varausta: puuttuva avain ei jata varausta
     laheta = tee_kuljetin(avain, avaa)
     viestit = [{"role": "system", "content": ohje}, {"role": "user", "content": data}]
-    paattely = paattelyparametri(malli, paattelyraja(malli, TIIVISTYS_MAX_TOKENIA,
-                                                     min(int(paattely_max), TIIVISTYS_PAATTELY_MAX)))
+    # None = ei asetusta -> TIIVISTYS_PAATTELY_MAX (tee_or_kysyja muuntaa Nonen jo itse; suora kutsu ei saa kaatua)
+    asetus = TIIVISTYS_PAATTELY_MAX if paattely_max is None else min(int(paattely_max), TIIVISTYS_PAATTELY_MAX)
+    paattely = paattelyparametri(malli, paattelyraja(malli, TIIVISTYS_MAX_TOKENIA, asetus))
     loki_kehote(malli, viestit, TIIVISTYS_MAX_TOKENIA, paattely["max_tokens"] if paattely else 0)
     try:
         vastaus = openrouter_kulut.kutsu(

@@ -394,6 +394,14 @@ class KehoteLokiTesti(Pohja):
         self.assertIn("vastaus enintaan 8000, paattely enintaan 2000", loki)
         self.assertNotIn("salainen sisalto", loki)
 
+    def test_tiivistys_paattely_max_none_kayttaa_tiivistyksen_ylarajaa(self):
+        # suora kutsu paattely_max=None (ei asetusta): ei TypeErroria, paattely TIIVISTYS_PAATTELY_MAX
+        with contextlib.redirect_stderr(self.err):
+            yo.kysy_tiivistys("ohje", "data", malli=UUSI, paattely_max=None, **self.yhteiset(vastaus("{}")))
+        self.assertEqual(self.rungot[0]["reasoning"], {"max_tokens": yo.TIIVISTYS_PAATTELY_MAX, "exclude": True})
+        self.assertEqual(self.rungot[0]["max_tokens"], yo.TIIVISTYS_MAX_TOKENIA)
+        self.assertIn("paattely enintaan %d" % yo.TIIVISTYS_PAATTELY_MAX, self.err.getvalue())
+
 
 class LokiTesti(unittest.TestCase):
     def test_reasoning_tokens_kirjataan(self):
