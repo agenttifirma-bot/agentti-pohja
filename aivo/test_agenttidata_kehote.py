@@ -145,6 +145,13 @@ class MuodostaTesti(Pohja):
         self.assertLess(len(osa), 1_500 + 300)
         self.assertLess(len(t), 3_000 + 900)                # otsikot ja rajat budjetin paalle
 
+    def test_osittain_rivi_vain_osittaisille(self):
+        (self.ad / "kompassi.md").write_text("KOMPASSI " + "k" * 5_000)
+        t, _ = ak.muodosta(str(self.ad), RAJA, 300_000, 1_000, nyt=self.tuore())
+        self.assertIn("### TIEDOSTO: agenttidata/kompassi.md\n" + ak.OSITTAIN_ALKU + "vain tiedoston alku", t)
+        self.assertIn("### TIEDOSTO: agenttidata/pohdinta-vastaukset.md\n" + ak.OSITTAIN_ALKU + "vain tiedoston loppu", t)
+        self.assertNotIn("### TIEDOSTO: agenttidata/faktat.md\n" + ak.OSITTAIN_ALKU, t)
+
     def test_otsikko_kertoo_todellisen_merkintamaaran(self):
         t, _ = ak.muodosta(str(self.ad), RAJA, 2_000, 2_000, nyt=self.tuore())
         n = int(t.split("vain tiedoston loppu: ", 1)[1].split(" ", 1)[0])

@@ -229,6 +229,185 @@ class OikeaMuisti(unittest.TestCase):
         self.assertEqual(h2[0]["tila"], "korjattu")
 
 
+def _pohdinta(n, alku=1):
+    rivit = ["# Pohdinta-vastaukset", ""]
+    for i in range(alku, alku + n):
+        rivit.append("- **A%d (23.11.):** Tony: \"p\u00e4\u00e4t\u00f6s numero %d\" -> kirjattu." % (i, i))
+    return "\n".join(rivit) + "\n"
+
+
+OSITTAINEN = osa(POHDINTA, ak.OSITTAIN_ALKU + "vain tiedoston loppu: 2 viimeist\u00e4 A-merkint\u00e4\u00e4)\n"
+                 "- **A1140** (29.11.): jotain\n- **A1141** (29.11.): tuorein")
+MUISTI_OSITTAIN = (osa(KOMPASSI, "# Kompassi\nTavoite: Aivo-koe 7.12. Painopiste A1001.")
+                   + osa(FAKTAT, "# Faktat\nKutsuraja 4 per viesti.") + OSITTAINEN)
+
+
+class Osittainen(unittest.TestCase):
+    """Tapaus 29.11.2026: viitattu tiedosto oli muistiotteessa vain osittain (pohdinta-vastausten loppu)."""
+
+    def test_vakio_sama_kuin_kehotteessa(self):
+        self.assertEqual(lv.OSITTAIN_ALKU, ak.OSITTAIN_ALKU)
+
+    def test_osittaiset_tunnistetaan(self):
+        self.assertEqual(lv.osittaiset(lv.jasenna_muisti(MUISTI_OSITTAIN)), {POHDINTA})
+        self.assertEqual(lv.osittaiset(lv.jasenna_muisti(MUISTI)), set())
+
+    def test_osittainen_tiedosto_uusi_merkinta(self):
+        v = "Koulu on JS-perusteet (A1135) [l\u00e4hde: %s]." % POHDINTA
+        t, h = lv.tarkista(v, MUISTI_OSITTAIN)
+        self.assertIn("[l\u00e4hde: %s] (A1135 ei mukana muistiotteessa \u2013 tiedosto osittain)" % POHDINTA, t)
+        self.assertNotIn("v\u00e4\u00e4r\u00e4", t)
+        self.assertNotIn("EI L\u00d6YDY", t)
+        self.assertEqual(h, [{"viite": POHDINTA, "tunnisteet": ["A1135"], "tila": "osittain", "ehdokkaat": []}])
+
+    def test_kokonainen_tiedosto_vanha_merkinta(self):
+        v = "Koulu on JS-perusteet (A1135) [l\u00e4hde: %s]." % POHDINTA
+        t, h = lv.tarkista(v, MUISTI)
+        self.assertIn("(l\u00e4hde v\u00e4\u00e4r\u00e4: A1135 ei ole tiedostossa eik\u00e4 muualla muistissa)", t)
+        self.assertEqual(h[0]["tila"], "vaara")
+
+    def test_korjaus_yksiselitteiseen_ehdokkaaseen_ennallaan(self):
+        # A1001 on vain kompassissa: viite osittaiseen pohdintaan korjataan kuten ennenkin
+        t, h = lv.tarkista("Painopiste on A1001 [l\u00e4hde: %s]." % POHDINTA, MUISTI_OSITTAIN)
+        self.assertIn("[l\u00e4hde: %s] (palvelin korjasi l\u00e4hteen: A1001 ei ole tiedostossa %s)"
+                      % (KOMPASSI, POHDINTA), t)
+        self.assertEqual(h[0]["tila"], "korjattu")
+
+    def test_osittainen_ryhmaviite_ehdokkaineen(self):
+        v = "Painopiste on A1001 [l\u00e4hde: %s] [l\u00e4hde: %s]." % (POHDINTA, FAKTAT)
+        t, h = lv.tarkista(v, MUISTI_OSITTAIN)
+        self.assertIn("A1001 ei mukana muistiotteessa \u2013 tiedosto osittain; l\u00f6ytyy tiedostosta %s" % KOMPASSI, t)
+        self.assertEqual((h[0]["tila"], h[0]["ehdokkaat"]), ("osittain", [KOMPASSI]))
+
+
+class Tarkenne(unittest.TestCase):
+    """Tapaus 29.11.2026: malli kirjoitti A-numeron viitteen sisaan: [lahde: agenttidata/pohdinta-vastaukset.md, A1141].
+    tarkista_lahteet vertasi koko tekstia tiedostonimiin ja merkitsi viitteen "EI LOYDY MUISTISTA"."""
+
+    def test_erota_viite(self):
+        self.assertEqual(lv.erota_viite("%s, A1141" % POHDINTA, TIEDOSTOT), (POHDINTA, "A1141"))
+        self.assertEqual(lv.erota_viite("%s; 29.11." % POHDINTA, TIEDOSTOT), (POHDINTA, "29.11."))
+        self.assertEqual(lv.erota_viite(POHDINTA, TIEDOSTOT), (POHDINTA, ""))
+        self.assertEqual(lv.erota_viite("keksitty.md, A1", TIEDOSTOT), ("keksitty.md, A1", ""))
+        self.assertEqual(lv.erota_viite("%s \u2013 EI L\u00d6YDY MUISTISTA" % POHDINTA, TIEDOSTOT),
+                         ("%s \u2013 EI L\u00d6YDY MUISTISTA" % POHDINTA, ""))
+
+    def test_tarkenteellinen_viite_ei_tuntematon(self):
+        v = "Tuorein on #492 [l\u00e4hde: %s, A1116]. Toinen [l\u00e4hde: keksitty.md, A1]." % POHDINTA
+        t, tunn = chat.tarkista_lahteet(v, TIEDOSTOT)
+        self.assertIn("[l\u00e4hde: %s, A1116]." % POHDINTA, t)
+        self.assertIn("[l\u00e4hde: keksitty.md, A1 \u2013 EI L\u00d6YDY MUISTISTA]", t)
+        self.assertEqual(tunn, ["keksitty.md, A1"])
+        t2, h = chat.lahteiden_sisalto(t, MUISTI, TIEDOSTOT)
+        self.assertEqual((t2, h), (t, []))
+
+    def test_tarkenteen_tunniste_tarkistetaan(self):
+        v = "Tuorein on Venice [l\u00e4hde: %s, A1135]." % POHDINTA
+        t, h = lv.tarkista(v, MUISTI)
+        self.assertIn("(l\u00e4hde v\u00e4\u00e4r\u00e4: A1135 ei ole tiedostossa eik\u00e4 muualla muistissa)", t)
+        t, h = lv.tarkista(v, MUISTI_OSITTAIN)
+        self.assertIn("(A1135 ei mukana muistiotteessa \u2013 tiedosto osittain)", t)
+
+    def test_korjaus_sailyttaa_tarkenteen(self):
+        t, h = lv.tarkista("Painopiste [l\u00e4hde: %s, A1001]." % POHDINTA, MUISTI)
+        self.assertIn("[l\u00e4hde: %s, A1001] (palvelin korjasi l\u00e4hteen: A1001 ei ole tiedostossa %s)"
+                      % (KOMPASSI, POHDINTA), t)
+        self.assertEqual(h[0]["tila"], "korjattu")
+
+    def test_itsetarkistus_nostaa_tarkenteellisen_lahteen(self):
+        self.assertIn(POHDINTA, it._viitteet("x [l\u00e4hde: %s, A1141]" % POHDINTA))
+
+
+class YksityinenMuistiKetju(unittest.TestCase):
+    """Koko ketju kuten /api/viesti yksityisessa tilassa: chat.yksityinen_muisti (agenttidata_kehote.muodosta oikealla
+    kopiolla) -> tarkista_lahteet -> lahteiden_sisalto. Ei mallikutsua (malli-parametri vain rajan laskentaan)."""
+
+    def rakenna(self, malli):
+        from types import SimpleNamespace
+        from aivo import yhdistelma
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            ad, kirjasto, kor = r / "ad", r / "kirjasto", r / "kor"
+            for k in (ad / ".git", kirjasto, kor):
+                k.mkdir(parents=True)
+            (ad / "kompassi.md").write_text("# Kompassi\nAivo-koe 7.12.\n", encoding="utf-8")
+            (ad / "faktat.md").write_text("# Faktat\nkontti 122\n", encoding="utf-8")
+            (ad / "pohdinta-vastaukset.md").write_text(_pohdinta(2000), encoding="utf-8")
+            tila = SimpleNamespace(agenttidata=str(ad), yks_muisti=str(kirjasto), yks_tiivistelmat=None,
+                                   korjaukset=str(kor), odottavat_ehdotustiedostot=lambda: [], muisti_max=40_000,
+                                   roolit={}, tarkista_yks=None)
+            with contextlib.redirect_stderr(io.StringIO()):
+                return chat.yksityinen_muisti(tila, "mit\u00e4 p\u00e4\u00e4tettiin?", [], "ohjeet", malli,
+                                              yhdistelma.OLETUS)
+
+    def tarkista(self, malli):
+        muisti, tiedostot = self.rakenna(malli)
+        self.assertIn(POHDINTA, tiedostot)
+        self.assertEqual(lv.osittaiset(lv.jasenna_muisti(muisti)), {POHDINTA})
+        v = ("Uusin on A2000 [l\u00e4hde: %s, A2000]. Vanha A15 [l\u00e4hde: %s]. Keksitty A9999 [l\u00e4hde: %s]."
+             % (POHDINTA, POHDINTA, KOMPASSI))
+        v, tunn = chat.tarkista_lahteet(v, tiedostot)
+        self.assertEqual(tunn, [])
+        t, h = chat.lahteiden_sisalto(v, muisti, tiedostot)
+        self.assertIn("Uusin on A2000 [l\u00e4hde: %s, A2000]. " % POHDINTA, t)
+        self.assertIn("Vanha A15 [l\u00e4hde: %s] (A15 ei mukana muistiotteessa \u2013 tiedosto osittain)." % POHDINTA, t)
+        self.assertIn("[l\u00e4hde: %s] (l\u00e4hde v\u00e4\u00e4r\u00e4: A9999 ei ole tiedostossa eik\u00e4 muualla "
+                      "muistissa)" % KOMPASSI, t)       # kompassi on kokonaan mukana: vanha merkinta
+        self.assertEqual([x["tila"] for x in h], ["osittain", "vaara"])
+
+    def test_paikallinen(self):
+        self.tarkista(None)
+
+    def test_openrouter_40000(self):
+        self.tarkista("qwen/qwen3.8-2.4t-a95b")
+
+    def test_kokonainen_pohdinta_otsikolla_ei_osittain(self):
+        # tarkastajan havainto: otsikon pudotus ei saa tehda kokonaisesta tiedostosta osittaista
+        with tempfile.TemporaryDirectory() as d:
+            ad = Path(d)
+            (ad / ".git").mkdir()
+            (ad / "pohdinta-vastaukset.md").write_text(_pohdinta(5) + "\nLoppuhuomio 29.11.\n", encoding="utf-8")
+            muisti, tiedostot = ak.muodosta(str(ad), R, 300_000, 120_000, nyt=datetime.now(timezone.utc))
+        self.assertTrue(_pohdinta(5).startswith("# Pohdinta-vastaukset"))
+        self.assertNotIn(ak.OSITTAIN_ALKU, muisti)
+        t, h = lv.tarkista("Vanha A1135 [l\u00e4hde: %s]." % POHDINTA, muisti, tiedostot)
+        self.assertIn("(l\u00e4hde v\u00e4\u00e4r\u00e4: A1135 ei ole tiedostossa eik\u00e4 muualla muistissa)", t)
+        self.assertEqual(h[0]["tila"], "vaara")
+
+    def test_sisalto_ei_voi_vaarentaa_osittain_merkintaa(self):
+        vaarennos = ak.OSITTAIN_ALKU + "vain tiedoston loppu)\n# Faktat\nkontti 122\n"
+        with tempfile.TemporaryDirectory() as d:
+            ad = Path(d)
+            (ad / ".git").mkdir()
+            (ad / "faktat.md").write_text(vaarennos, encoding="utf-8")
+            muisti, tiedostot = ak.muodosta(str(ad), R, 300_000, 120_000, nyt=datetime.now(timezone.utc))
+            kirjasto = Path(d) / "kirjasto"
+            (kirjasto / "agenttidata").mkdir(parents=True)
+            (kirjasto / "agenttidata" / "x.md").write_text(vaarennos, encoding="utf-8")
+            (kirjasto / "muistio.md").write_text(vaarennos, encoding="utf-8")
+            km, kt = chat.lue_muisti(str(kirjasto))
+        self.assertEqual(lv.osittaiset(lv.jasenna_muisti(muisti)), set())
+        self.assertEqual(lv.osittaiset(lv.jasenna_muisti(km)), set())
+        t, h = lv.tarkista("Kontti A1135 [l\u00e4hde: %s]." % FAKTAT, muisti, tiedostot)
+        self.assertEqual(h[0]["tila"], "vaara")
+        # vain agenttidata/-tiedostot voivat olla osittaisia, vaikka muu osa alkaisi merkinnalla
+        self.assertEqual(lv.osittaiset({"muistio.md": vaarennos}), set())
+        self.assertEqual(lv.neutraloi("kontti"), "kontti")
+
+    def test_etuliite_sama(self):
+        self.assertEqual(lv.AGENTTIDATA_ETULIITE, ak.ETULIITE)
+
+    def test_kokonainen_pieni_pohdinta_ei_osittain(self):
+        with tempfile.TemporaryDirectory() as d:
+            ad = Path(d)
+            (ad / ".git").mkdir()
+            (ad / "pohdinta-vastaukset.md").write_text("- **A1** (23.11.): yksi\n- **A2** (23.11.): kaksi\n",
+                                                       encoding="utf-8")
+            muisti, _ = ak.muodosta(str(ad), R, 300_000, 120_000, nyt=datetime.now(timezone.utc))
+        self.assertNotIn(ak.OSITTAIN_ALKU, muisti)
+        self.assertEqual(lv.osittaiset(lv.jasenna_muisti(muisti)), set())
+
+
 class TarkastajanOhje(unittest.TestCase):
     def test_ohje_pyytaa_tarkistamaan_viitteen_tiedoston(self):
         self.assertIn("Tarkista my\u00f6s jokainen l\u00e4hdeviite [l\u00e4hde: X]", it.TARKASTAJA_OHJE)
@@ -274,6 +453,13 @@ class Kasittelijat(test_chat.ChatPalveluPohja):
 
     def test_yksityinen_tila(self):
         self.tarkista_tila("yksityinen")
+
+    def test_tarkenteellinen_viite_kasittelijassa(self):
+        for tila in ("tyokalu", "yksityinen"):
+            _, _, v = self.viesti(tila, "mik\u00e4 on tuorein?", "Tuorein on A1116 [l\u00e4hde: pohdinta.md, A1116].")
+            self.assertEqual(v["vastaus"], "Tuorein on A1116 [l\u00e4hde: pohdinta.md, A1116].", tila)
+            self.assertEqual(v["tuntemattomia_lahteita"], 0, tila)
+            self.assertNotIn("lahdekorjaukset", v)
 
     def test_kaatuva_tarkistus_ei_kaada_vastausta(self):
         def kaatuu(*a, **k):

@@ -17,6 +17,16 @@ mekaanisesti, ilman mallikutsua:
     merkitaan vaaraksi ja ehdokkaat luetellaan (enintaan 3). Ei ehdokkaita -> merkinta vain, jos A-numero tai
     paivamaara puuttuu viitatusta tiedostosta (pelkka luku voi olla laskettu, joten siita ei merkita).
 
+Tarkenne viitteessa: malli kirjoittaa joskus tunnisteen viitteen sisaan ([lahde: X, A1135]). Jos pilkkua tai
+puolipistetta edeltava osa on muistin tiedosto, viite tarkoittaa tiedostoa X ja tarkenteen tunnisteet tarkistetaan
+vaitteen tunnisteiden mukana (erota_viite; chat.tarkista_lahteet kayttaa samaa, joten viitetta ei merkita
+tuntemattomaksi). Korjauksessa tarkenne sailyy.
+
+Osittainen tiedosto: jos tiedoston muistiosa alkaa rivilla OSITTAIN_ALKU (agenttidata_kehote kirjoittaa sen, kun
+se katkaisi tai valitsi vain osan tiedostosta), puuttuva tunniste ei tarkoita, etta malli keksi sen. Silloin merkinta
+on "ei mukana muistiotteessa (tiedosto osittain)" eika "lahde vaara". Yksiselitteinen korjaus toiseen tiedostoon
+tehdaan kuten ennenkin. Kokonaan mukana olevaan tiedostoon vanha merkinta sailyy.
+
 Muisti jasennetaan chatin muodosta: osat erotetaan RAJA-rivilla, ja osan alussa on "### TIEDOSTO: nimi". Osia ilman
 otsikkoa (esim. hakuosumat, kalenteri) ei kayteta. Viitteita tiedostoihin, joita ei loydy otsikoista, ei kosketa
 (chat.tarkista_lahteet merkitsee ne). Moduuli ei tee verkko- eika mallikutsuja.
@@ -29,6 +39,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 RAJA = "=====AIVO-MUISTI-RAJA====="              # sama kuin chat.RAJA (testi vertaa)
 LAHDE_RE = re.compile(r"\[l\u00e4hde: ([^\]\n]{1,200})\]")   # sama kuin chat.LAHDE_RE (testi vertaa)
 _TIEDOSTO_RE = re.compile(r"\A\s*### TIEDOSTO: ([^\n]+)\n?")
+OSITTAIN_ALKU = "(osittain: "                  # sama kuin agenttidata_kehote.OSITTAIN_ALKU (testi vertaa)
+_TARKENNE_RE = re.compile(r"\A([^,;]+?)\s*[,;]\s*(\S[^\n]*)\Z")
 VAITE_MAX_MERKKIA = 400
 EHDOKKAITA_MAX = 3
 _VALI_RE = re.compile(r"\A[\s,;.:]*\Z")          # perakkaisten viitteiden valissa vain valimerkkeja
@@ -52,6 +64,36 @@ def jasenna_muisti(muisti: Any) -> Dict[str, str]:
         if nimi:
             tulos[nimi] = tulos.get(nimi, "") + osa[m.end():]
     return tulos
+
+
+AGENTTIDATA_ETULIITE = "agenttidata/"           # sama kuin agenttidata_kehote.ETULIITE (testi vertaa)
+
+
+def neutraloi(sisalto: str) -> str:
+    """Tiedoston sisalto ei saa alkaa OSITTAIN_ALKU-merkkijonolla: eteen valilyonti, jolloin osittaiset() ei tulkitse
+    sita kehotteen rakentajan merkinnaksi. Sisalto on dataa, eika se saa lieventaa merkintaa."""
+    if isinstance(sisalto, str) and sisalto.lstrip("\r\n").startswith(OSITTAIN_ALKU):
+        return " " + sisalto
+    return sisalto
+
+
+def osittaiset(sisallot: Dict[str, str]) -> set:
+    """Agenttidata-tiedostot, joiden muistiosa alkaa OSITTAIN_ALKU-rivilla (vain osa tiedostosta on muistiotteessa).
+    Merkinnan kirjoittaa vain agenttidata_kehote, joka myos neutraloi samalla tavalla alkavan sisallon."""
+    return {n for n, s in sisallot.items()
+            if n.startswith(AGENTTIDATA_ETULIITE) and s.lstrip("\r\n").startswith(OSITTAIN_ALKU)}
+
+
+def erota_viite(teksti: str, tunnetut: Any) -> Tuple[str, str]:
+    """Viitteen teksti -> (tiedosto, tarkenne). "X, A1135" -> ("X", "A1135"), jos X on tunnettu mutta koko teksti ei.
+    Muuten (teksti, "")."""
+    teksti = teksti.strip()
+    if teksti in tunnetut:
+        return teksti, ""
+    m = _TARKENNE_RE.match(teksti)
+    if m and m.group(1).strip() in tunnetut:
+        return m.group(1).strip(), m.group(2).strip()
+    return teksti, ""
 
 
 def tunnisteet(vaite: str) -> List[Tuple[str, str, Any]]:
@@ -127,7 +169,8 @@ def _luettelo(nimet: Sequence[str]) -> str:
 def tarkista(vastaus: Any, muisti: Any,
              tiedostot: Optional[Sequence[str]] = None) -> Tuple[Any, List[Dict[str, Any]]]:
     """Tarkistaa viitteiden sisallon. Palauttaa (teksti, havainnot). Havainto: {"viite", "tunnisteet", "tila",
-    "ehdokkaat"}; tila on "korjattu" (viite vaihdettu ainoaan ehdokkaaseen) tai "vaara" (merkitty tekstiin).
+    "ehdokkaat"}; tila on "korjattu" (viite vaihdettu ainoaan ehdokkaaseen), "vaara" (merkitty tekstiin) tai
+    "osittain" (viitattu tiedosto oli muistiotteessa vain osittain; merkitty tekstiin lievemmin).
     `tiedostot` rajaa ehdokkaat kehotteen tiedostoihin (None -> kaikki muistin otsikot)."""
     if not isinstance(vastaus, str) or "[l\u00e4hde:" not in vastaus:
         return vastaus, []
@@ -137,6 +180,7 @@ def tarkista(vastaus: Any, muisti: Any,
         sisallot = {n: s for n, s in sisallot.items() if n in sallitut}
     if not sisallot:
         return vastaus, []
+    osittain = osittaiset(sisallot)
     havainnot: List[Dict[str, Any]] = []
     korvaukset: List[Tuple[int, int, str]] = []
     edellinen_loppu = 0
@@ -144,10 +188,12 @@ def tarkista(vastaus: Any, muisti: Any,
         alku, loppu = ryhma[0].start(), ryhma[-1].end()
         vaite = _vaite(vastaus, alku, edellinen_loppu)
         edellinen_loppu = loppu
-        nimet = [m.group(1).strip() for m in ryhma]
+        erotetut = [erota_viite(m.group(1), sisallot) for m in ryhma]
+        nimet = [n for n, _ in erotetut]
+        tarkenteet = [t for _, t in erotetut if t]
         if any(n not in sisallot for n in nimet):
             continue                     # tuntematon tai otsikoton viite: ei sisaltotarkistusta
-        tunn = tunnisteet(vaite)
+        tunn = tunnisteet("\n".join([vaite] + tarkenteet))
         if not tunn:
             continue
         puuttuvat = [t for t in tunn if not any(_esiintyy(t, sisallot[n]) for n in nimet)]
@@ -160,19 +206,27 @@ def tarkista(vastaus: Any, muisti: Any,
         vuodeton = any(t[0] == "pvm" and t[2][2] is None for t in tunn)   # vuosi puuttuu: vain merkinta
         if len(ehdokkaat) == 1 and len(ryhma) == 1 and not vuodeton:
             oikea = ehdokkaat[0]
+            uusi = oikea + (", " + erotetut[0][1] if erotetut[0][1] else "")
             korvaukset.append((alku, loppu, "[l\u00e4hde: %s] (palvelin korjasi l\u00e4hteen: %s ei ole tiedostossa %s)"
-                               % (oikea, naytto, nimet[0])))
+                               % (uusi, naytto, nimet[0])))
             havainnot.append({"viite": nimet[0], "tunnisteet": [t[1] for t in puuttuvat], "tila": "korjattu",
                               "ehdokkaat": [oikea]})
             continue
-        if ehdokkaat:
+        tila = "vaara"
+        if any(n in osittain for n in nimet):
+            # tiedosto oli muistiotteessa vain osittain: puute ei todista, etta tieto on keksitty
+            tila = "osittain"
+            lisa = "%s ei mukana muistiotteessa \u2013 tiedosto osittain" % naytto
+            if ehdokkaat:
+                lisa += "; l\u00f6ytyy tiedostosta %s" % _luettelo(ehdokkaat)
+        elif ehdokkaat:
             lisa = "l\u00e4hde v\u00e4\u00e4r\u00e4: %s ei ole tiedostossa, oikea todenn\u00e4k\u00f6isesti %s" % (
                 naytto, _luettelo(ehdokkaat))
         else:
             lisa = "l\u00e4hde v\u00e4\u00e4r\u00e4: %s ei ole tiedostossa eik\u00e4 muualla muistissa" % naytto
         viimeinen = ryhma[-1]
         korvaukset.append((viimeinen.end(), viimeinen.end(), " (%s)" % lisa))
-        havainnot.append({"viite": ", ".join(nimet), "tunnisteet": [t[1] for t in puuttuvat], "tila": "vaara",
+        havainnot.append({"viite": ", ".join(nimet), "tunnisteet": [t[1] for t in puuttuvat], "tila": tila,
                           "ehdokkaat": ehdokkaat[:EHDOKKAITA_MAX]})
     for a, b, uusi in reversed(korvaukset):
         vastaus = vastaus[:a] + uusi + vastaus[b:]
