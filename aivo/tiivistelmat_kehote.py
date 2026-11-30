@@ -43,8 +43,26 @@ def _p(teksti, raja=None):
     return tiivistelma.puhdista_kehotteeseen(str(teksti), raja)
 
 
+AIHE_MERKINTA = ("Aihe (mist\u00e4 t\u00e4ss\u00e4 keskustelussa puhuttiin ja mihin p\u00e4\u00e4dyttiin; Aivon tulkinta, ei Tonyn "
+                 "sanoja)")
+
+
+def _on_aihe(k):
+    return isinstance(k, dict) and k.get("tyyppi") == tiivistelma.AIHE
+
+
+def _aihe_ensin(kohdat):
+    """Kohdat niin, etta aihekohdat (yksityinen alue, A1152) ovat ensin; muuten jarjestys sailyy."""
+    kohdat = [k for k in kohdat if isinstance(k, dict)]
+    return [k for k in kohdat if _on_aihe(k)] + [k for k in kohdat if not _on_aihe(k)]
+
+
 def _kohdan_rivit(k):
-    """Yhden kohdan kehoterivit. Tonyn korjaus korvaa mallin tulkinnan."""
+    """Yhden kohdan kehoterivit. Tonyn korjaus korvaa mallin tulkinnan. Aihekohta on oma selvasti merkitty rivinsa."""
+    if _on_aihe(k):
+        if k.get("tony_korjaus"):
+            return ["- Aihe (Tonyn korjaus): %s" % _p(k["tony_korjaus"])]
+        return ["- %s: %s" % (AIHE_MERKINTA, _p(k.get("tulkinta")))]
     rivit = ["- [%s, tila: %s]" % (_p(k.get("tyyppi")), _p(k.get("tila")))]
     for q in k.get("tony_sanoi", []) if isinstance(k.get("tony_sanoi"), list) else []:
         rivit.append("  Tony sanoi: \"%s\"" % _p(q))
@@ -59,9 +77,8 @@ def muotoile(tunnus, t):
     """Yksi tiivistelma kehotetekstiksi. Tonyn korjaus korvaa mallin tulkinnan."""
     rivit = ["%s\n### TIIVISTELM\u00c4: tiivistelmat/%s.json (viestit %s-%s, viimeinen viesti %s)" % (
         tiivistelma.RAJA, _p(tunnus), _p(t.get("alku")), _p(t.get("loppu")), _p(t.get("viimeinen_aika")))]
-    for k in t.get("kohdat", []):
-        if isinstance(k, dict):
-            rivit.extend(_kohdan_rivit(k))
+    for k in _aihe_ensin(t.get("kohdat", [])):
+        rivit.extend(_kohdan_rivit(k))
     return "\n".join(rivit) + "\n"
 
 
@@ -129,7 +146,8 @@ def muotoile_osuma(nro, tunnus, t, vartalot, tila):
         tiivistelma.RAJA, nro, _p(tunnus), _p(t.get("alku")), _p(t.get("loppu")), _p(t.get("viimeinen_aika")))]
     yht = len((rivit[0] + "\n").encode("utf-8"))
     kohdat = [k for k in t.get("kohdat", []) if isinstance(k, dict)]
-    jarjestys = sorted(range(len(kohdat)), key=lambda i: (-_kohdan_osumat(vartalot, kohdat[i]), i))
+    # aihekohta aina ensin (kertoo, mista osumassa puhuttiin), sitten kyselyyn osuvimmat
+    jarjestys = sorted(range(len(kohdat)), key=lambda i: (not _on_aihe(kohdat[i]), -_kohdan_osumat(vartalot, kohdat[i]), i))
     mukana = 0
     for i in jarjestys:
         lisa = "\n".join(_kohdan_rivit(kohdat[i])) + "\n"

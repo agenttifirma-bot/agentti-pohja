@@ -230,9 +230,19 @@ def _paattelee_ja_tukee(malli: str) -> bool:
 
 
 TIIVISTYS_TEHTAVA = "aivo-yksityinen-tiivistys"
-# Tiivistys palauttaa JSON:n (enintaan tiivistelma.MAX_KOHDAT kohtaa, tulkinta enintaan 300 merkkia). 700 tokenia
-# (paikallisen mallin raja) katkaisee pitkan vastauksen kesken; 1 500 riittaa ja maksaa avoimella mallilla senttien osia.
-TIIVISTYS_MAX_TOKENIA = 1_500
+# Tiivistys palauttaa JSON:n: enintaan tiivistelma.MAX_KOHDAT (20) kohtaa, tulkinta enintaan 300 merkkia, aihekohta
+# enintaan 400 merkkia (A1152). Kontin 122 loki 30.11.2026: 1 500 tokenin rajalla (paattely enintaan 750) vastaus
+# katkesi 3 581 merkkiin (finish_reason length). Laskelma suurimmalle vastaukselle:
+#   aihe 400 + 19 x 300 tulkintaa = 6 100 merkkia, lainaukset noin 19 x 150 = 2 850, JSON-rakenne noin 20 x 90 = 1 800
+#   -> noin 10 800 merkkia. Suomi ja JSON tokenisoituvat huonosti: varovaisesti 2,5 merkkia/token -> noin 4 300 tokenia.
+# TIIVISTYS_VASTAUSVARA 6 000 tokenia jattaa sille noin 40 % varan. Paattely rajataan tiivistyksessa enintaan
+# TIIVISTYS_PAATTELY_MAX (2 000, sama kuin chatin oletus), joten TIIVISTYS_MAX_TOKENIA = 6 000 + 2 000 = 8 000 (sama
+# ylaraja kuin taustatyossa). Effort-tasoja kayttava malli: 2 000 / 8 000 = 25 % -> taso low (noin 1 600 tokenia).
+# Kulu: enintaan 8 000 tokenia ulos, esim. 6 USD/M -> noin 0,05 USD kutsulta; PAIVAKATTO (10 kutsua/vrk) ja
+# 10 EUR/vrk katto ovat ennallaan.
+TIIVISTYS_VASTAUSVARA = 6_000
+TIIVISTYS_PAATTELY_MAX = 2_000
+TIIVISTYS_MAX_TOKENIA = TIIVISTYS_VASTAUSVARA + TIIVISTYS_PAATTELY_MAX
 
 TAUSTA_TEHTAVA = "aivo-yksityinen-tausta"
 
@@ -814,15 +824,17 @@ def kysy_tiivistys(
     """Yksityisen alueen keskusteluosan tiivistys OpenRouterin avoimella mallilla (ZDR pakotettu).
     `ohje` on jarjestelmaviesti ja `data` keskusteluosa. Virheet: YksityinenVirhe (viestissa ei sisaltoa eika avainta);
     katon tayttyminen: PaivakattoTaynna.
-    `paattely_max`: sama paattelyn ylaraja kuin chatissa (paattelyraja); TIIVISTYS_MAX_TOKENIA 1 500 -> paattely
-    enintaan 750, jolloin JSON-vastaukselle jaa tilaa. Ei uusintaa: tiivistys ajetaan uudelleen seuraavalla ajolla.
+    `paattely_max`: sama paattelyn ylaraja kuin chatissa (paattelyraja), mutta tiivistyksessa enintaan
+    TIIVISTYS_PAATTELY_MAX, jotta JSON-vastaukselle jaa aina vahintaan TIIVISTYS_VASTAUSVARA tokenia
+    (TIIVISTYS_MAX_TOKENIA 8 000). Ei uusintaa: tiivistys ajetaan uudelleen seuraavalla ajolla.
     `tiedot` (valinnainen sanakirja): tahan kirjataan vastauksen finish_reason (avain "finish_reason"), jos OpenRouter
     ilmoitti sen ja se on lyhyt pienaakkoskoodi (FINISH_REASON_RE). Ei vastauksen sisaltoa; virhelokia varten."""
     tarkista_malli(malli)
     avain = lue_avain(avain_tiedosto)                     # ennen varausta: puuttuva avain ei jata varausta
     laheta = tee_kuljetin(avain, avaa)
     viestit = [{"role": "system", "content": ohje}, {"role": "user", "content": data}]
-    paattely = paattelyparametri(malli, paattelyraja(malli, TIIVISTYS_MAX_TOKENIA, paattely_max))
+    paattely = paattelyparametri(malli, paattelyraja(malli, TIIVISTYS_MAX_TOKENIA,
+                                                     min(int(paattely_max), TIIVISTYS_PAATTELY_MAX)))
     loki_kehote(malli, viestit, TIIVISTYS_MAX_TOKENIA, paattely["max_tokens"] if paattely else 0)
     try:
         vastaus = openrouter_kulut.kutsu(

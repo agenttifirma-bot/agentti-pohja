@@ -137,6 +137,40 @@ Tiivistys tarkistaa vain kansiot, joita se käyttää: `chat` (luku) sekä `tiiv
 
 Keskustelun sisältö ei päädy lokiin (`indeksi/tiivista.log`), kulukirjanpitoon eikä virheviesteihin. Lokissa on vain keskustelun tunnus, viestien numerot ja virheen tyyppi.
 
+### Aihekohta: mistä puhuttiin ja mihin päädyttiin (A1152)
+
+Jokaisen yksityisen alueen tiivistelmän ensimmäinen kohta on aihekohta (tyyppi `aihe`). Se kertoo enintään 400 merkillä suomeksi, mistä keskusteluosassa puhuttiin, mihin päädyttiin ja mikä jäi auki. Näin Aivo voi vastata kysymykseen ”mistä puhuimme eilen” ja viitata lähteeseen `[lähde: tiivistelmat/<tunnus>.json]`.
+
+- Aihekohta on mallin tulkintaa. Siinä ei ole Tonyn lainauksia, joten sen tila on aina `tulkinta-vain`. Muut kohdat (ohjeet, mieltymykset, päätökset, avoimet kysymykset ja tosiasiat) tallentuvat kuten ennen, ja niiden tulkinta on edelleen enintään 300 merkkiä.
+- Koodi hyväksyy enintään yhden aihekohdan ja siirtää sen ensimmäiseksi. Yli 400 merkin aihe pudotetaan, mutta muut kohdat säilyvät. Lokirivillä näkyy `aihe kylla` tai `aihe puuttuu` (ei sisältöä).
+- Tiedostomuoto (`versio` 1) ja Tonyn korjauskentät ovat ennallaan. Aihekohdan voi korjata samalla komennolla kuin muutkin kohdat (`python3 -m aivo.tiivistelma … korjaa TUNNUS 1 "teksti"`).
+- Kehotteessa aihekohta on tiivistelmän ensimmäinen rivi muodossa `- Aihe (mistä tässä keskustelussa puhuttiin ja mihin päädyttiin; …): …`. Hakuosumassa se on aina ensimmäinen, ja hakuindeksi (FTS5) indeksoi sen sanat kuten muidenkin kohtien tulkinnat.
+- Vain yksityinen alue käyttää aihekohtaa. Työkalualueen tiivistyksen ohje ja tietomalli ovat ennallaan: jos malli antaisi siellä aihekohdan, se pudotetaan.
+
+### Vastausraja (A1152)
+
+Tiivistyskutsun vastausraja on `TIIVISTYS_MAX_TOKENIA` = 8 000 tokenia (aiemmin 1 500). Siitä päättely saa enintään 2 000 tokenia (`TIIVISTYS_PAATTELY_MAX`), joten JSON-vastaukselle jää aina vähintään 6 000 tokenia (`TIIVISTYS_VASTAUSVARA`). Asetus `AIVO_YKSITYINEN_PAATTELY_MAX` voi pienentää päättelyä mutta ei nostaa sitä tiivistyksessä yli 2 000:n.
+
+Perustelu: suurin sallittu vastaus on aihekohta (400 merkkiä) ja 19 muuta kohtaa (tulkinta 300 merkkiä, lainaukset ja JSON-rakenne), yhteensä noin 10 800 merkkiä. Suomi ja JSON jakautuvat tokeneiksi huonosti, joten varovainen arvio on 2,5 merkkiä tokenia kohden eli noin 4 300 tokenia. Vanhalla rajalla päättely sai 750 tokenia ja vastaus katkesi (kontin 122 loki 30.11.2026: `vastaus 3581 merkkia, finish_reason length`).
+
+Kulu: yksi kutsu tuottaa enintään 8 000 tokenia, esimerkiksi hinnalla 6 USD miljoonalta tokenilta noin 0,05 USD. Kymmenen kutsun päiväraja (`PAIVAKATTO`) ja 10 €/vrk kulukatto ovat ennallaan. Jos vastaus silti katkeaa, rivillä on `finish_reason length` ja alue jää yrityskertojen piiriin (katso alla).
+
+### Uudelleentiivistys (`--uudelleen`)
+
+Vanhat tiivistelmät on tehty ilman aihekohtaa. Tony voi tiivistää yhden keskustelun uudelleen nykyisellä ohjeella:
+
+```
+runuser -u aivo -- env -C /opt/agentti-pohja python3 -m aivo.tiivista --alue yksityinen --uudelleen <keskustelun tunnus> --taustapaa openrouter --openrouter-malli <sama malli kuin aivo-chat.service>
+```
+
+Tarkista malli ensin: `systemctl show -p Environment aivo-tiivista-yksityinen` (tai `aivo-chat`). Paikallisella mallilla jätä valinnat `--taustapaa` ja `--openrouter-malli` pois. Keskustelun tunnus on muotoa `20261129-100000-0a1b2c3d`, ja sen näkee esimerkiksi tiivistelmän tunnuksen alusta (`python3 -m aivo.tiivistelma --kansio /var/lib/aivo-yksityinen/tiivistelmat lista`).
+
+- Ajo käy läpi keskustelun jo tiivistetyt alueet ja korvaa kunkin tiivistelmän uudella. Lokissa on rivi `korvattu: <tunnus> viestit a-b, kohtia N, aihe kylla, …`.
+- Tiivistelmää, jossa on Tonyn korjauksia, ei lähetetä mallille eikä korvata (`ohitettu: … Tonyn korjauksia`). Myös alue, jonka viestit eivät enää vastaa tiivistelmää, ohitetaan.
+- OpenRouter-taustapäällä jokainen kutsu lasketaan samaan päivärajaan (10 kutsua vuorokaudessa) ja 10 €/vrk kulukattoon kuin ajastettu ajo. Kun raja täyttyy, ajo lopettaa (`lopetus: paivakatto 10/10 taynna`).
+- Virhe lopettaa ajon, ja vanha tiivistelmä jää ennalleen (`epaonnistui: … vanha tiivistelma ennallaan`). Yrityskertoja ajo ei käytä eikä muuta.
+- Jos ajastettu tiivistys on samaan aikaan käynnissä, ajo päättyy paluuarvoon 1 eikä muuta mitään.
+
 ### Tiivistelmät yksityisen tilan kehotteeseen
 
 Chat liittää yksityisen alueen tiivistelmät yksityisen tilan kehotteeseen vain, kun palvelulla on asetus `AIVO_YKSITYISET_TIIVISTELMAT_KAYTOSSA=1` (tai valitsin `--yksityiset-tiivistelmat-kaytossa`). Oletuksena ominaisuus on pois päältä. Kansio on oletuksena `--yksityinen-data`-kansion viereinen `tiivistelmat` (eli `/var/lib/aivo-yksityinen/tiivistelmat`), ja sen voi vaihtaa asetuksella `AIVO_YKSITYISET_TIIVISTELMAT`.
@@ -309,7 +343,7 @@ Oman virheluokan viesti kirjataan vain, jos se on lyhyttä ASCII-tekstiä (`virh
 **Nollaus.** Kun syy on korjattu, nollaa yrityskerrat samalla käyttäjällä ja ympäristöllä kuin `aivo-tiivista-yksityinen.service` (tarkista: `systemctl cat aivo-tiivista-yksityinen`). Kontissa käyttäjä on `aivo`:
 
 ```
-systemd-run --wait --pipe -p User=aivo -p WorkingDirectory=/opt/agentti-pohja -E PYTHONPATH=/opt/agentti-pohja /usr/bin/python3 -m aivo.tiivista --alue yksityinen --nollaa-yritykset
+runuser -u aivo -- env -C /opt/agentti-pohja python3 -m aivo.tiivista --alue yksityinen --nollaa-yritykset
 ```
 
 Tulos on yksi rivi `nollaus: yrityskerrat nollattu, alueita N`, ja sama rivi kirjataan tiedostoon `tiivista.log`. Nollaus ei kutsu mallia, ei lue avainta eikä keskusteluja. Päivälaskuri (`PAIVAKATTO`, 10 kutsua vuorokaudessa) ei muutu. Seuraava ajastettu ajo yrittää ohitettuja alueita uudelleen, enintään kaksi kertaa kutakin. Jos tiivistysajo on samaan aikaan käynnissä, nollaus päättyy paluuarvoon 1 eikä muuta mitään. Toinen nollaus peräkkäin on turvallinen (`alueita 0`).

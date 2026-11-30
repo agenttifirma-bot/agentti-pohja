@@ -1,0 +1,3 @@
+- aivo: yksityisen alueen tiivistelmän ensimmäinen kohta on aihekohta (tyyppi `aihe`, enintään 400 merkkiä), joka kertoo, mistä puhuttiin ja mihin päädyttiin; kehote näyttää sen ensimmäisenä, jotta Aivo osaa vastata kysymykseen ”mistä puhuimme eilen” (A1152). Työkalualueen tiivistys ennallaan.
+- aivo: yksityisen tiivistyksen vastausraja 1 500 → 8 000 tokenia ja päättely enintään 2 000, jotta JSON ei katkea pituusrajaan; PAIVAKATTO ja 10 €/vrk katto ennallaan.
+- aivo: `--uudelleen KESKUSTELU` tiivistää keskustelun alueet uudelleen uudella ohjeella; Tonyn korjaukset estävät korvauksen, ja PAIVAKATTO koskee kutsuja. Nollausohjeen komento runuser-muotoon.
