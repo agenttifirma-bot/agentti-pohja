@@ -1,0 +1,1 @@
+- aivo: uusi komento `python3 -m aivo.koekirjaus` ajaa olemassa olevat vain luku -tarkistukset (asennus, agenttiajuri, vartijan osumakirjaus) ja kirjoittaa tilat aikaleimattuun tiedostoon ilman syytekstejä ja arvoja, jotta koepäivän tarkistusten tulos on yhdessä paikassa.
