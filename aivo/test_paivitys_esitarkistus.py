@@ -371,7 +371,7 @@ class Ymparisto(unittest.TestCase):
     def test_openrouter_ilman_mallia_on_vika(self):
         rc, ulos = ajo(oikea("AIVO_YKSITYINEN_TAUSTAPAA=openrouter AIVO_YKSITYINEN_DATA=/d"), UUSI)
         self.assertEqual(rc, 1, ulos)
-        self.assertIn("VIKA aivo-chat.service OpenRouter-mallilista", ulos)
+        self.assertIn("VIKA aivo-chat.service mallilista (taustapaa ilman mallimuuttujaa)", ulos)
 
     def test_tyhja_paattely_on_oletus(self):
         v = oikea(muut={"aivo-agentit.service": ladattu("AIVO_YKSITYINEN_PAATTELY_MAX=")})

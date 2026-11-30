@@ -703,7 +703,7 @@ def ymparisto_tarkistukset(git, uusi, ajuri, lukija, lapsi, valitut=()):
             if taustapaa == "openrouter" and data and not lista:
                 avain = "%s|mallilista" % yksikko
                 tarkistukset.append([avain, "mallit", None, None])
-                kuvaukset[avain] = "%s OpenRouter-mallilista" % yksikko
+                kuvaukset[avain] = "%s mallilista (taustapaa ilman mallimuuttujaa)" % yksikko
         tuntemattomat = sorted(n for n in a["env"] if n not in luetut)
         if tuntemattomat:
             rivit.append(("HUOM", "ymparisto " + yksikko, "uusi versio ei lue nimia: %s" % ", ".join(tuntemattomat)))
