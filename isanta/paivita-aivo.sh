@@ -10,10 +10,12 @@
 #
 # Vaiheet: esitarkistus (puhdas puu, VANHA, palvelun kayttaja, asetusten NIMET) -> git fetch -> vain fast-forward
 # -> (--aja) merge --ff-only UUSI -> aivo-chat uudelleen, aivo-agentit uudelleen vain jos se on aktiivinen
-# -> runuser -u <kayttaja> -- python3 -m aivo.tarkista_asennus UUSI -> koekirjaus --commit UUSI.
+# -> runuser -u <kayttaja> -- python3 -m aivo.tarkista_asennus UUSI -> koekirjaus --commit UUSI
+# -> koekirjauksen agenttiosa aivo-agentit-palvelun kayttajana (koekirjaus.agentit_aliprosessina, PR #505), jos palvelu
+#    on asennettu ja sen User ei ole tyhja, root eika sama kuin chatilla; muuten loppuriville "agenttiosa ohitettu (syy)".
 # Paluu VANHAan (checkout --detach VANHA ja palvelut uudelleen), jos uudelleenkaynnistys epaonnistuu tai tarkistuksessa
 # on VIKA-rivi, jota ei ollut ennen paivitysta (tarkistus ajetaan esitarkistuksessa myos VANHAlle).
-# Koekirjauksen paluuarvo kirjataan loppuriville, mutta se ei kaynnista paluuta (se on kirjaus, ei portti).
+# Koekirjausten paluuarvot kirjataan loppuriville, mutta se ei kaynnista paluuta (se on kirjaus, ei portti).
 #
 # Snapshot otetaan isannalla (pct snapshot), joten skripti ei voi ottaa sita: kuivaharjoitus tulostaa komennon, ja
 # --aja vaatii nimen valitsimella --snapshot-otettu (nimi kirjataan lokiin).
@@ -41,7 +43,7 @@ EPA=$(printf 'EP\xc3\x84ONNISTUI')
 AJA=0; MUUTOS_TEHTY=0; PALVELUT_KOSKETTU=0; SNAPSHOT=""; TARKISTUS_ARGS=()
 VANHA=""; UUSI=""; KAYTTAJA=""; GIT_OMISTAJA=""
 MUUTOS_ALKANUT=0; AGENTIT_UUDELLEEN=0; LOPETETTU=0; PALUU_KAYNNISSA=0
-ENNEN_RC=""; ENNEN_VIAT=""; TARKISTUS_RC=""                       # tarkistus VANHAlle: paluuarvo ja VIKA-nimet
+AGENTTI_TULOS=""; ENNEN_RC=""; ENNEN_VIAT=""; TARKISTUS_RC=""                       # tarkistus VANHAlle: paluuarvo ja VIKA-nimet
 T=""
 
 # ---- aputoiminnot -----------------------------------------------------------------
@@ -82,7 +84,9 @@ kgit() {
 }
 
 # Palvelun kayttajana, puhtaalla ymparistolla, kloonin juuressa. Root ei aja uutta koodia.
-kayttajana() { ( cd "$KOODI" && runuser -u "$KAYTTAJA" -- env -i HOME=/nonexistent PATH="$PATH" LC_ALL=C.UTF-8 "$@" 9>&- ); }
+# kayttajana_u KAYTTAJA KOMENTO...: sama annetulle kayttajalle (agenttiosan koekirjaus aivo-agentit-palvelun kayttajana).
+kayttajana_u() { local k=$1; shift; ( cd "$KOODI" && runuser -u "$k" -- env -i HOME=/nonexistent PATH="$PATH" LC_ALL=C.UTF-8 "$@" 9>&- ); }
+kayttajana() { kayttajana_u "$KAYTTAJA" "$@"; }
 
 yksikko_tila() { systemctl show -p "$1" --value "$2" 2>/dev/null | head -1; }
 
@@ -104,7 +108,7 @@ aja_tarkistus() {                       # $1 = commit, $2 = tulostiedosto; paluu
 esitarkistus() {
   [ "$SALLI_EI_ROOT" = 1 ] || [ "$(id -u)" = 0 ] || esti "aja rootina kontissa $KONTTI"
   command -v git >/dev/null && command -v runuser >/dev/null && command -v systemctl >/dev/null && command -v flock >/dev/null \
-    || esti "tyokalu puuttuu (git, runuser, systemctl tai flock)"
+    && command -v timeout >/dev/null || esti "tyokalu puuttuu (git, runuser, systemctl, flock tai timeout)"
   [ -d "$KOODI/.git" ] || esti "$KOODI ei ole git-klooni"
   GIT_OMISTAJA=$(stat -c %U "$KOODI") && [ "$GIT_OMISTAJA" != UNKNOWN ] || esti "kloonin omistajaa ei saatu (ei passwd-rivia)"
   local tila
@@ -231,13 +235,60 @@ paivita() {
   TARKISTUS_RC=$rc
   [ "$rc" = 0 ] || info "syyt: cd $KOODI && runuser -u $KAYTTAJA -- $PYTHON -m aivo.tarkista_asennus $(lyhyt "$UUSI")"
   MUUTOS_ALKANUT=0                      # paivitys on hyvaksytty: keskeytys koekirjauksessa ei enaa palauta
-  local kk="ohitettu (aivo.koekirjaus puuttuu)" krc=0
+  local kk="ohitettu (aivo.koekirjaus puuttuu)" krc=0 ak="ohitettu (aivo.koekirjaus puuttuu)"
   if [ -f "$KOODI/aivo/koekirjaus.py" ]; then
     info "koekirjaus: runuser -u $KAYTTAJA -- $PYTHON -m aivo.koekirjaus --commit $(lyhyt "$UUSI")"
     kayttajana "$PYTHON" -B -m aivo.koekirjaus --commit "$UUSI" --koodi "$KOODI" || krc=$?
     kk="paluu=$krc"; info "koekirjaus paluu=$krc"
+    agenttikirjaus; ak=$AGENTTI_TULOS
   fi
-  lopeta 0 "$(lyhyt "$VANHA") -> $(lyhyt "$UUSI"), tarkistus paluu=$rc, koekirjaus $kk"
+  lopeta 0 "$(lyhyt "$VANHA") -> $(lyhyt "$UUSI"), tarkistus paluu=$rc, koekirjaus $kk, agenttiosa $ak"
+}
+
+# Koekirjauksen agenttiosa: aivo.koekirjaus tarkistaa agentit vain aivo-agentit-palvelun kayttajana tai rootina, joten
+# chatin kayttajana ajettu kirjaus antaa siita rivin "OHITETTU agentit: eri kayttaja kuin agenttipalvelulla". Root ei
+# aja Aivon koodia, joten agenttiosa ajetaan erikseen palvelun kayttajana samalla puhtaalla ymparistolla kuin
+# kayttajana(). Ajetaan koekirjauksen oma aliprosessin paaohjelma agentit_aliprosessina (PR #505): pelkalla runuserilla
+# ei ole yksikon liitoksia, joten se kirjaa kulukirjanpidon OHITETTU-tilaan eika anna vaaraa VIKA-rivia (suora
+# "python3 -m aivo.koekirjaus" palvelun kayttajana antaisi). Ilman sita (vanha versio) agenttiosa ohitetaan syineen.
+# Rivit (vain tila ja nimi) tulostetaan ja kirjataan lokiin. Asettaa AGENTTI_TULOS (loppurivin osa):
+# "paluu=N (agentit: OK a, VIKA v, OHITETTU o)" tai "ohitettu (syy)".
+AGENTTI_KOODI='import sys; sys.path.insert(0, sys.argv[1]); from aivo import koekirjaus; sys.exit(koekirjaus.agentit_aliprosessina())'
+AGENTTI_AIKARAJA=${PAIVITA_AIVO_AGENTTI_AIKARAJA:-60}
+agenttikirjaus() {
+  local syy="" ak_kayttaja arc=0 r a=0 v=0 o=0 n=0
+  if ! grep -q '^def agentit_aliprosessina' "$KOODI/aivo/koekirjaus.py" 2>/dev/null; then
+    syy="aivo.koekirjaus ilman agentit_aliprosessina, PR #505"
+  elif [ "$(yksikko_tila LoadState "$AGENTIT")" != loaded ]; then syy="$AGENTIT ei ole asennettu"
+  else
+    ak_kayttaja=$(yksikko_tila User "$AGENTIT")
+    if [ -z "$ak_kayttaja" ]; then syy="$AGENTIT: User= puuttuu, ei ajeta rootina"
+    elif [ "$ak_kayttaja" = root ]; then syy="$AGENTIT ajetaan rootina, ei ajeta rootina"
+    elif [ "$ak_kayttaja" = "$KAYTTAJA" ]; then syy="sama kayttaja kuin $CHAT, sisaltyy koekirjaukseen"
+    elif ! getent passwd "$ak_kayttaja" >/dev/null 2>&1; then syy="kayttajaa $ak_kayttaja ei ole"
+    fi
+  fi
+  if [ -n "$syy" ]; then
+    info "koekirjaus (agenttiosa) ohitettu: $syy"
+    AGENTTI_TULOS="ohitettu ($syy)"; return
+  fi
+  info "koekirjaus (agenttiosa): runuser -u $ak_kayttaja -- timeout ${AGENTTI_AIKARAJA}s $PYTHON -I -B -c '<koekirjaus.agentit_aliprosessina()>' $KOODI"
+  kayttajana_u "$ak_kayttaja" timeout -k 5 "$AGENTTI_AIKARAJA" "$PYTHON" -I -B -c "$AGENTTI_KOODI" "$KOODI" \
+    > "$T/agentit.txt" 2>/dev/null </dev/null || arc=$?
+  # Vain tunnistetut rivit (tila ja puhdistettu nimi, enintaan 20); muu tuloste ei paady minnekaan.
+  while IFS= read -r r || [ -n "$r" ]; do
+    n=$((n + 1)); [ "$n" -le 20 ] || { v=$((v + 1)); info "VIKA agentit: liikaa riveja"; break; }
+    if [[ "$r" =~ ^(OK|VIKA|OHITETTU)\ +agentit(:\ [A-Za-z0-9\ _./-]{0,80})?$ ]]; then
+      case "${BASH_REMATCH[1]}" in OK) a=$((a + 1)) ;; VIKA) v=$((v + 1)) ;; *) o=$((o + 1)) ;; esac
+      info "$r"
+    else
+      v=$((v + 1)); info "VIKA     agentit: tulkitsematon rivi"
+    fi
+  done < "$T/agentit.txt"
+  [ "$arc" = 0 ] || [ "$v" -gt 0 ] || v=1
+  [ "$n" -gt 0 ] || { v=$((v > 0 ? v : 1)); info "VIKA     agentit: ei tulostetta"; }
+  info "koekirjaus (agenttiosa) paluu=$arc, agentit: OK $a, VIKA $v, OHITETTU $o"
+  AGENTTI_TULOS="paluu=$arc (agentit: OK $a, VIKA $v, OHITETTU $o)"
 }
 
 keskeytys() {

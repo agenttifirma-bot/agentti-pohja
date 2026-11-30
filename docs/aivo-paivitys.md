@@ -33,6 +33,7 @@ Skripti päivittää kontin 122 Aivon koodin (`/opt/agentti-pohja`) GitHubin mai
 | `--aja` | `git merge --ff-only UUSI`, `systemctl restart aivo-chat` ja `is-active`. `aivo-agentit` käynnistetään uudelleen vain, jos se on aktiivinen. | Paluu |
 | Tarkistus | `runuser -u KÄYTTÄJÄ -- python3 -m aivo.tarkista_asennus UUSI`. | Paluu, jos tulee VIKA-rivi, jota ei ollut ennen |
 | Koekirjaus | `runuser -u KÄYTTÄJÄ -- python3 -m aivo.koekirjaus --commit UUSI`, jos moduuli on olemassa. | Ei paluuta, paluuarvo loppurivillä |
+| Koekirjauksen agenttiosa | `runuser -u AGENTTIKÄYTTÄJÄ -- timeout 60s python3 -I -B -c '<koekirjaus.agentit_aliprosessina()>' /opt/agentti-pohja`. AGENTTIKÄYTTÄJÄ on `systemctl show -p User --value aivo-agentit`. | Ei paluuta, paluuarvo ja agentit-rivien määrät loppurivillä |
 
 Paluu VANHAan tarkoittaa komentoa `git checkout --detach VANHA` ja samojen palveluiden uudelleenkäynnistystä. Git-komennot ajetaan kloonin omistajana, ja tarkistukset ajetaan palvelun käyttäjänä puhtaalla ympäristöllä (`env -i`). Root ei aja uutta Aivon koodia.
 
@@ -44,11 +45,27 @@ Keskeytys (Ctrl-C, HUP) ennen tarkistuksen hyväksymistä palauttaa VANHAn. Kesk
 
 Koekirjaus ei käynnistä paluuta. Se kokoaa tilat tiedostoon, ja sen asennusosa on sama kuin edellinen tarkistus.
 
+### Koekirjauksen agenttiosa
+
+`aivo.koekirjaus` tarkistaa agenttiosan vain `aivo-agentit`-palvelun käyttäjänä. Chatin käyttäjänä ajettu kirjaus antaa siitä rivin `OHITETTU agentit: eri kayttaja kuin agenttipalvelulla`. Siksi skripti ajaa agenttiosan erikseen agenttipalvelun käyttäjänä samalla puhtaalla ympäristöllä (`env -i`). Root ei aja Aivon koodia.
+
+Ajo käyttää koekirjauksen omaa aliprosessin pääohjelmaa `agentit_aliprosessina` (PR #505). Pelkällä `runuser`-komennolla palvelulla ei ole yksikön liitoksia, joten kulukirjanpito kirjataan riville `OHITETTU agentit: kulukirjanpito vain palvelun liitoksilla` eikä väärälle VIKA-riville. Suora `python3 -m aivo.koekirjaus` agenttikäyttäjänä antaisi väärän VIKA-rivin, koska kulukirjanpidon kansioon ei voi kirjoittaa palvelun ulkopuolella.
+
+Agentit-rivit (vain tila ja nimi) tulostetaan ja kirjataan lokiin `/var/log/paivita-aivo.log`. Muu tuloste hylätään, ja tunnistamaton rivi on `VIKA agentit: tulkitsematon rivi`. Aikaraja on 60 sekuntia.
+
+Agenttiosa ohitetaan, ja syy näkyy loppurivillä (`agenttiosa ohitettu (syy)`), jos:
+
+- uudessa versiossa ei ole funktiota `agentit_aliprosessina` (#505 ei ole mainissa)
+- `aivo-agentit` ei ole asennettu
+- palvelun `User=` puuttuu tai on `root` (ei ajeta rootina)
+- käyttäjä on sama kuin chatilla (agenttiosa sisältyy silloin koekirjaukseen)
+- käyttäjää ei ole olemassa.
+
 ## Loppurivi ja poistumiskoodit
 
 | Koodi | Loppurivi | Merkitys |
 |---|---|---|
-| 0 | `OK: VANHA -> UUSI, tarkistus paluu=0, koekirjaus paluu=0` | Päivitetty |
+| 0 | `OK: VANHA -> UUSI, tarkistus paluu=0, koekirjaus paluu=0, agenttiosa paluu=0 (agentit: OK 1, VIKA 0, OHITETTU 1)` | Päivitetty |
 | 0 | `OK: kuivaharjoitus VANHA -> UUSI, mitaan ei muutettu` | Kuivaharjoitus |
 | 0 | `OK: ajan tasalla VANHA, ei muutoksia` | Ei mitään päivitettävää |
 | 1 | `EPÄONNISTUI: <vaihe>; palautettu VANHAan VANHA` | Uusi versio ei toiminut, vanha on palautettu |

@@ -1,6 +1,7 @@
 """isanta/paivita-aivo.sh: hiekkalaatikko. Lahde on paikallinen git-repo (origin), koodihakemisto sen klooni, systemctl ja
 runuser ovat tynkia (PATH). Ei verkkoa, ei oikeaa systemd:ta, ei rootia. Data on keksittya. Vain Linux (bash, git, flock)."""
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -68,6 +69,30 @@ with open(pathlib.Path("@SIM@") / "koekirjaus.log", "a") as f:
 print("OK       asennus: commit")
 sys.exit(int((pathlib.Path("@SIM@") / "koekirjaus-rc").read_text()) if (pathlib.Path("@SIM@") / "koekirjaus-rc").exists() else 0)
 '''
+# Keksitty #505:n koekirjaus: lisaksi agentit_aliprosessina, joka kirjaa ymparistonsa nimet ja argumentit ja tulostaa
+# SIM/agentit-ulos-tiedoston rivit (oletus: OK ja kulukirjanpito OHITETTU). Paluuarvo SIM/agentit-rc-tiedostosta.
+KOEKIRJAUS_505 = r'''import os, pathlib, sys
+SIM = pathlib.Path("@SIM@")
+
+
+def agentit_aliprosessina():
+    with open(SIM / "agentit.log", "a") as f:
+        f.write("argv=%s env=%s\n" % (" ".join(sys.argv[1:]), ",".join(sorted(os.environ))))
+    ulos = SIM / "agentit-ulos"
+    print(ulos.read_text() if ulos.exists() else
+          "OK       agentit: tarkista\nOHITETTU agentit: kulukirjanpito vain palvelun liitoksilla", end="")
+    return int((SIM / "agentit-rc").read_text()) if (SIM / "agentit-rc").exists() else 0
+
+
+if __name__ == "__main__":
+    with open(SIM / "koekirjaus.log", "a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\n")
+    print("OK       asennus: commit")
+    print("OHITETTU agentit: eri kayttaja kuin agenttipalvelulla")
+    sys.exit(int((SIM / "koekirjaus-rc").read_text()) if (SIM / "koekirjaus-rc").exists() else 0)
+'''
+AGENTTI = pwd.getpwuid(os.getuid()).pw_name     # olemassa oleva kayttaja (getent); tynka-runuser ei vaihda kayttajaa
+OHITUS_505 = "agenttiosa ohitettu (aivo.koekirjaus ilman agentit_aliprosessina, PR #505)"
 
 
 def aja(*arg, cwd=None, env=None):
@@ -106,10 +131,10 @@ class PaivitaAivoTesti(unittest.TestCase):
         self.git("commit", "-q", "-m", viesti, cwd=repo)
         return self.git("rev-parse", "HEAD", cwd=repo)
 
-    def v2(self, tila="ok", koekirjaus=True):
+    def v2(self, tila="ok", koekirjaus=True, k505=False):
         t = {"aivo/chat.py": "V = 2\n", "aivo/TILA": tila + "\n"}
         if koekirjaus:
-            t["aivo/koekirjaus.py"] = KOEKIRJAUS.replace("@SIM@", str(self.sim))
+            t["aivo/koekirjaus.py"] = (KOEKIRJAUS_505 if k505 else KOEKIRJAUS).replace("@SIM@", str(self.sim))
         return self.commit(t, "aivo: v2 (#999)")
 
     def ajo(self, *arg):
@@ -201,7 +226,8 @@ class PaivitaAivoTesti(unittest.TestCase):
         self.assertIn("aivo-agentit ei ole aktiivinen: ohitetaan", p.stdout)
         self.assertIn(v2 + " --koodi", self.lue("tarkistus.log"))
         self.assertIn("--commit %s --koodi %s" % (v2, self.koodi), self.lue("koekirjaus.log"))
-        self.assertEqual(self.loppurivi(p), "OK: %s -> %s, tarkistus paluu=0, koekirjaus paluu=0" % (self.v1[:7], v2[:7]))
+        self.assertEqual(self.loppurivi(p), "OK: %s -> %s, tarkistus paluu=0, koekirjaus paluu=0, %s"
+                         % (self.v1[:7], v2[:7], OHITUS_505))
         self.assertIn("git -C %s checkout --detach %s && systemctl restart aivo-chat" % (self.koodi, self.v1[:7]), p.stdout)
         loki = self.loki.read_text()
         self.assertIn("snapshot (Tonyn ilmoittama): ennen-" + v2[:7], loki)
@@ -219,7 +245,8 @@ class PaivitaAivoTesti(unittest.TestCase):
         v2 = self.v2(koekirjaus=False)
         p = self.ajo("--aja", "--snapshot-otettu", "s1")
         self.assertEqual(p.returncode, 0, p.stdout)
-        self.assertIn("koekirjaus ohitettu (aivo.koekirjaus puuttuu)", self.loppurivi(p))
+        self.assertIn("koekirjaus ohitettu (aivo.koekirjaus puuttuu), agenttiosa ohitettu (aivo.koekirjaus puuttuu)",
+                      self.loppurivi(p))
         self.assertIn("HUOM: snapshotin nimessa ei ole", p.stdout)
         self.assertEqual(self.head(), v2)
 
@@ -228,7 +255,7 @@ class PaivitaAivoTesti(unittest.TestCase):
         (self.sim / "koekirjaus-rc").write_text("1")
         p = self.ajo("--aja", "--snapshot-otettu", "s1")
         self.assertEqual(p.returncode, 0, p.stdout)
-        self.assertTrue(self.loppurivi(p).endswith("tarkistus paluu=0, koekirjaus paluu=1"))
+        self.assertTrue(self.loppurivi(p).endswith("tarkistus paluu=0, koekirjaus paluu=1, " + OHITUS_505))
         self.assertEqual(self.head(), v2)
 
     def test_tarkistus_epaonnistuu_paluu_vanhaan(self):
@@ -312,6 +339,74 @@ class PaivitaAivoTesti(unittest.TestCase):
         p = self.ajo("--aja", "--snapshot-otettu", "s1", "--tarkistus-arg", "--ohita-taustaajo")
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertIn("%s --koodi %s --ohita-taustaajo" % (v2, self.koodi), self.lue("tarkistus.log"))
+
+    # ---- koekirjauksen agenttiosa aivo-agentit-palvelun kayttajana ------------------------------------------------
+    def test_agenttiosa_palvelun_kayttajana_ei_rootina(self):
+        v2 = self.v2(k505=True)
+        (self.sim / "user-aivo-agentit").write_text(AGENTTI + "\n")
+        p = self.ajo("--aja", "--snapshot-otettu", "s1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(self.loppurivi(p).endswith(
+            "koekirjaus paluu=0, agenttiosa paluu=0 (agentit: OK 1, VIKA 0, OHITETTU 1)"), self.loppurivi(p))
+        runuser = self.lue("runuser.log").splitlines()
+        chat = [r for r in runuser if "-m aivo.koekirjaus" in r]
+        agentit = [r for r in runuser if "agentit_aliprosessina" in r]
+        # Chatin kirjaus yha chatin kayttajana, agenttiosa agenttipalvelun kayttajana samalla puhtaalla ymparistolla.
+        self.assertEqual(len(chat), 1, runuser)
+        self.assertTrue(chat[0].startswith("-u aivo -- env -i HOME=/nonexistent "), chat[0])
+        self.assertEqual(len(agentit), 1, runuser)
+        self.assertTrue(agentit[0].startswith("-u %s -- env -i HOME=/nonexistent PATH=" % AGENTTI), agentit[0])
+        self.assertIn("LC_ALL=C.UTF-8 timeout -k 5 60 %s -I -B -c " % sys.executable, agentit[0])
+        self.assertTrue(agentit[0].endswith(" " + str(self.koodi)), agentit[0])
+        self.assertFalse([r for r in runuser if r.startswith("-u root ")], runuser)
+        # Jokainen Aivon python-ajo (tarkistus 2, koekirjaus 1, agenttiosa 1) kulki runuserin kautta: root ei aja koodia.
+        ajot = sum(self.lue(n).count("\n") for n in ("tarkistus.log", "koekirjaus.log", "agentit.log"))
+        self.assertEqual(ajot, 4)
+        self.assertEqual(len([r for r in runuser if sys.executable in r]), 4, runuser)
+        loki = self.lue("agentit.log")
+        self.assertIn("argv=%s env=" % self.koodi, loki)
+        self.assertNotIn("SIM", loki.split("env=", 1)[1])                    # env -i: rootin muuttujat eivat periydy
+        # Info-rivi vastaa todellista komentoa; agentit-rivit nakyvat tulosteessa ja lokissa.
+        self.assertIn("koekirjaus (agenttiosa): runuser -u %s -- timeout 60s %s -I -B -c" % (AGENTTI, sys.executable),
+                      p.stdout)
+        for rivi in ("OK       agentit: tarkista", "OHITETTU agentit: kulukirjanpito vain palvelun liitoksilla"):
+            self.assertIn(rivi, p.stdout)
+            self.assertIn(rivi, self.loki.read_text())
+        self.assertEqual(self.head(), v2)
+
+    def test_agenttiosa_ohitetaan_syineen_eika_rootina(self):
+        tapaukset = (("root", None, "aivo-agentit ajetaan rootina, ei ajeta rootina"),
+                     ("", None, "aivo-agentit: User= puuttuu, ei ajeta rootina"),
+                     ("aivo", None, "sama kayttaja kuin aivo-chat, sisaltyy koekirjaukseen"),
+                     ("ei-ole-tallaista-kayttajaa-x", None, "kayttajaa ei-ole-tallaista-kayttajaa-x ei ole"),
+                     (AGENTTI, "not-found", "aivo-agentit ei ole asennettu"))
+        v2 = self.v2(k505=True)
+        for kayttaja, load, syy in tapaukset:
+            with self.subTest(syy=syy):
+                self.git("checkout", "-q", "--detach", self.v1, cwd=self.koodi)
+                for n in ("runuser.log", "agentit.log", "loadstate-aivo-agentit"):
+                    (self.sim / n).unlink(missing_ok=True)
+                (self.sim / "user-aivo-agentit").write_text(kayttaja + "\n")
+                if load:
+                    (self.sim / "loadstate-aivo-agentit").write_text(load + "\n")
+                p = self.ajo("--aja", "--snapshot-otettu", "s1")
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.head(), v2)
+                self.assertTrue(self.loppurivi(p).endswith("koekirjaus paluu=0, agenttiosa ohitettu (%s)" % syy),
+                                self.loppurivi(p))
+                self.assertEqual(self.lue("agentit.log"), "")
+                self.assertNotIn("-u root ", self.lue("runuser.log"))
+
+    def test_agenttiosan_kaatuminen_ja_outo_tuloste_vika_ilman_tulostetta(self):
+        self.v2(k505=True)
+        (self.sim / "user-aivo-agentit").write_text(AGENTTI + "\n")
+        (self.sim / "agentit-ulos").write_text("OK       agentit: tarkista\nsyy /etc/x=%s\n" % SALAINEN)
+        (self.sim / "agentit-rc").write_text("3")
+        p = self.ajo("--aja", "--snapshot-otettu", "s1")                   # ajo() tarkistaa, ettei arvo vuoda
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertTrue(self.loppurivi(p).endswith("agenttiosa paluu=3 (agentit: OK 1, VIKA 1, OHITETTU 0)"),
+                        self.loppurivi(p))
+        self.assertIn("VIKA     agentit: tulkitsematon rivi", p.stdout)
 
 
 if __name__ == "__main__":
