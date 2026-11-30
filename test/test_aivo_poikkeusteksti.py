@@ -59,6 +59,11 @@ SALLITUT = {
     ("aivo/tiivistelma.py", "main", "TiivistelmaVirhe", "suora:print"): (1, OMA_VIRHE + "; CLI-virhe stderriin"),
     ("aivo/tiivista_yksityinen.py", "main", "(TiivistaVirhe, TiivistelmaVirhe)", "suora:print"):
         (1, OMA_VIRHE + "; CLI-virhe stderriin"),
+    ("aivo/tiivista_yksityinen.py", "aja", "(TiivistaVirhe, TiivistelmaVirhe)", "str"):  # 30.11. epaonnistumisen syy
+        (1, OMA_VIRHE + "; epaonnistumisrivi journaliin ja tiivista.logiin. Kaikki tahan paatyvat raise-kohdat "
+            "(tiivista_yksityinen.py kysy/jasennys, tiivistelma.py tallenna/jasenna_kohta) ovat vakioita tai "
+            "kiintea muoto (%d, type(e).__name__, koodin kenttanimet); lisaksi virheen_syy kirjaa viestin vain, "
+            "jos se on lyhytta ASCII-tekstia (SYY_RE), muuten pelkan tyypin nimen"),
     ("aivo/tiivista_tyokalu.py", "main", "(TiivistaVirhe, TiivistelmaVirhe)", "suora:print"):
         (1, OMA_VIRHE + "; CLI-virhe stderriin"),
     ("aivo/kalenteri.py", "hae_https", "urllib.error.HTTPError", "prosentti"):

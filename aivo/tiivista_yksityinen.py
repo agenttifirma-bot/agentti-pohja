@@ -2,6 +2,7 @@
 
 Kaytto:  python3 -m aivo.tiivista --alue yksityinen [--kuiva] [--juuri KANSIO] [--malli-url http://127.0.0.1:8081]
          [--taustapaa loopback|openrouter] [--openrouter-malli MALLI] [--openrouter-avain-tiedosto POLKU]
+         python3 -m aivo.tiivista --alue yksityinen --nollaa-yritykset [--juuri KANSIO]
 Taustapaa valitaan samalla asetuksella kuin chatissa (AIVO_YKSITYINEN_TAUSTAPAA, oletus loopback), ja malli on chatin
 malli (AIVO_OPENROUTER_MALLI).
 
@@ -24,7 +25,10 @@ Turvarajat (koodi on laki; rajojen arvoille ei ole ymparistomuuttujaa eika valit
   * Loopback: ei kulukattoa, koska paikallinen malli ei maksa mitaan. OpenRouter: lisaksi PAIVAKATTO (10)
     tiivistyskutsua vuorokaudessa (Europe/Helsinki) kuten tyokalutilassa; kutsu varataan ennen kutsua.
     Sama viestialue yritetaan enintaan YRITYKSIA_MAX kertaa.
-  * Keskustelun sisaltoa ei kirjoiteta lokiin eika virheviesteihin (vain tyypin nimi)."""
+  * Keskustelun sisaltoa ei kirjoiteta lokiin eika virheviesteihin. Epaonnistumisrivilla on poikkeuksen tyyppi ja
+    oman virheluokan (TiivistaVirhe, TiivistelmaVirhe) viesti, joka on vakio tai kiintea muoto (ks. virheen_syy);
+    hylatysta vastauksesta vain pituus merkkeina ja OpenRouterin finish_reason.
+  * --nollaa-yritykset tyhjentaa yrityskerrat (Tonyn uusintayritys). Paivalaskuria (PAIVAKATTO) se ei nollaa."""
 import argparse
 import fcntl
 import json
@@ -89,6 +93,27 @@ class TiivistaVirhe(Exception):
 
 class KattoTaynna(TiivistaVirhe):
     """Kutsua ei tehty, koska kulukatto on taynna. Ajo lopetetaan, eika yrityskertaa kuluteta."""
+
+
+# Epaonnistumisrivin syy: oman virheluokan viesti kirjataan vain, jos se on lyhytta ASCII-tekstia (kaikki raise-kohdat
+# ovat vakioita tai kiinteita muotoja: %d-luvut, tyypin nimet, koodin vakiot). Muu viesti => vain tyypin nimi.
+SYY_RE = re.compile(r"[A-Za-z0-9 _:;,.()/%-]{1,160}")
+
+
+def virheen_syy(nimi, viesti):
+    """Lokirivin syyteksti: 'Tyyppi: viesti' tai pelkka 'Tyyppi', jos viesti ei ole kiintean muodon kaltainen."""
+    return "%s: %s" % (nimi, viesti) if isinstance(viesti, str) and SYY_RE.fullmatch(viesti) else nimi
+
+
+def vastauksen_tiedot(vastaus, tiedot):
+    """Hylatyn vastauksen lisatiedot lokiin: pituus merkkeina ja finish_reason. Ei sisaltoa."""
+    osat = []
+    if isinstance(vastaus, str):
+        osat.append("vastaus %d merkkia" % len(vastaus))
+    syy = (tiedot or {}).get("finish_reason")
+    if isinstance(syy, str) and re.fullmatch(r"[a-z_]{1,32}", syy):
+        osat.append("finish_reason %s" % syy)
+    return ("; " + ", ".join(osat)) if osat else ""
 
 
 # --- Aika ----------------------------------------------------------------------------------------------
@@ -382,6 +407,7 @@ def aja(juuri, kysy, nyt=None, kuiva=False, tulosta=print, taustapaa="loopback",
                     tila["kutsuja"] += 1
                 kirjoita_tila(indeksi, tila)               # varaus ennen kutsua: kaatuminen ei nollaa laskuria
                 tulos["kutsuja"] += 1
+                vastaus = None
                 try:
                     vastaus = kysy(ohje, muodosta_data(viestit, alku, loppu))
                     kohdat, hyl, pud = kohdat_mallin_vastauksesta(vastaus, viestit, alku, loppu)
@@ -400,7 +426,8 @@ def aja(juuri, kysy, nyt=None, kuiva=False, tulosta=print, taustapaa="loopback",
                     break
                 except (TiivistaVirhe, TiivistelmaVirhe) as e:
                     tulos["epaonnistui"] += 1
-                    kirjaa(indeksi, nyt, "epaonnistui: %s viestit %d-%d (%s)" % (kid, alku, loppu, type(e).__name__), tulosta)
+                    syy = virheen_syy(type(e).__name__, str(e)) + vastauksen_tiedot(vastaus, getattr(kysy, "tiedot", None))
+                    kirjaa(indeksi, nyt, "epaonnistui: %s viestit %d-%d (%s)" % (kid, alku, loppu, syy), tulosta)
                     break
                 tila["yritykset"].pop(avain, None)
                 kirjoita_tila(indeksi, tila)
@@ -410,6 +437,34 @@ def aja(juuri, kysy, nyt=None, kuiva=False, tulosta=print, taustapaa="loopback",
                 paivita_indeksi(a, nyt)
         paivita_hakuindeksi(a, nyt, tulos, tulosta)
         return tulos
+    finally:
+        os.close(fd)
+
+
+def nollaa_yritykset(juuri, nyt=None, tulosta=print):
+    """Tonyn uusintayritys: tyhjentaa tilatiedoston yrityskerrat, jotta ohitetut viestialueet yritetaan uudelleen.
+    Paivalaskuria (paiva, kutsuja, katto_kirjattu) ei muuteta. Kirjaa lokiin vain nollattujen alueiden maaran.
+    Ei mallikutsua eika keskustelujen lukua. Palauttaa nollattujen alueiden maaran."""
+    nyt = nyt or _nyt()
+    a = yksityinen_alue.yksityinen_alue(juuri)
+    try:
+        a.valmista(luo=False, alikansiot=("indeksi",))
+    except alue.AlueVirhe as e:
+        raise TiivistaVirhe("alueen tarkistus epaonnistui (%s)" % type(e).__name__)
+    indeksi = a.polku("indeksi")
+    fd = os.open(indeksi / LUKKO_TIEDOSTO, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise TiivistaVirhe("toinen tiivistysajo on kaynnissa, nollausta ei tehty")
+        tila = lue_tila(indeksi, nyt)
+        n = len(tila["yritykset"])
+        if n:
+            tila["yritykset"] = {}
+            kirjoita_tila(indeksi, tila)
+        kirjaa(indeksi, nyt, "nollaus: yrityskerrat nollattu, alueita %d" % n, tulosta)
+        return n
     finally:
         os.close(fd)
 
@@ -461,14 +516,18 @@ def tee_or_kysyja(malli, avain_tiedosto, paattely_max=None, **testi):
     except yksityinen.YksityinenVirhe as e:
         raise TiivistaVirhe("paattelyn ylaraja ei kelpaa (%s)" % type(e).__name__)
 
+    tiedot = {}                                             # viimeisimman kutsun finish_reason (aja lukee lokiin)
+
     def kysy(ohje, data):
+        tiedot.clear()
         try:
             return yksityinen_or.kysy_tiivistys(ohje, data, malli=malli, avain_tiedosto=avain_tiedosto,
-                                                paattely_max=paattely, **testi)
+                                                paattely_max=paattely, tiedot=tiedot, **testi)
         except yksityinen_or.PaivakattoTaynna:
             raise KattoTaynna("kulukatto taynna")
         except yksityinen.YksityinenVirhe as e:              # viesti ei sisalla dataa eika avainta; silti vain tyyppi
             raise TiivistaVirhe("mallikutsu epaonnistui (%s)" % type(e).__name__)
+    kysy.tiedot = tiedot
     return kysy, merkinta
 
 
@@ -486,11 +545,16 @@ def main(argv=None, kysy=None, env=None, nyt=None):
     ap.add_argument("--openrouter-avain-tiedosto", dest="or_avain", default=env.get("AIVO_OPENROUTER_AVAIN"),
                     help="avaintiedosto (0600, palvelun kayttajan); oletus sama kuin chatissa")
     ap.add_argument("--kuiva", action="store_true", help="vain listaa tiivistettavat, ei mallikutsua")
+    ap.add_argument("--nollaa-yritykset", dest="nollaa", action="store_true",
+                    help="tyhjenna yrityskerrat (ohitetut alueet yritetaan uudelleen); paivalaskuri ei muutu")
     a = ap.parse_args(argv)
     if a.taustapaa not in TAUSTAPAAT:                       # ymparistomuuttujan arvo ei kulje choices-tarkistuksen kautta
         print("virhe: tuntematon taustapaa", file=sys.stderr)
         return 1
     try:
+        if a.nollaa:
+            nollaa_yritykset(a.juuri, nyt=nyt)
+            return 0
         malli = MALLI
         if a.taustapaa == "loopback":
             if kysy is None and not a.kuiva:
