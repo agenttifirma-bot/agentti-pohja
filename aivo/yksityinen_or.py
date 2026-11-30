@@ -809,12 +809,15 @@ def kysy_tiivistys(
     avaa: Callable[..., Any] | None = None,
     nyt: Callable[[], datetime] | None = None,
     paattely_max: int = PAATTELY_MAX_OLETUS,
+    tiedot: dict[str, Any] | None = None,
 ) -> str:
     """Yksityisen alueen keskusteluosan tiivistys OpenRouterin avoimella mallilla (ZDR pakotettu).
     `ohje` on jarjestelmaviesti ja `data` keskusteluosa. Virheet: YksityinenVirhe (viestissa ei sisaltoa eika avainta);
     katon tayttyminen: PaivakattoTaynna.
     `paattely_max`: sama paattelyn ylaraja kuin chatissa (paattelyraja); TIIVISTYS_MAX_TOKENIA 1 500 -> paattely
-    enintaan 750, jolloin JSON-vastaukselle jaa tilaa. Ei uusintaa: tiivistys ajetaan uudelleen seuraavalla ajolla."""
+    enintaan 750, jolloin JSON-vastaukselle jaa tilaa. Ei uusintaa: tiivistys ajetaan uudelleen seuraavalla ajolla.
+    `tiedot` (valinnainen sanakirja): tahan kirjataan vastauksen finish_reason (avain "finish_reason"), jos OpenRouter
+    ilmoitti sen ja se on lyhyt pienaakkoskoodi (FINISH_REASON_RE). Ei vastauksen sisaltoa; virhelokia varten."""
     tarkista_malli(malli)
     avain = lue_avain(avain_tiedosto)                     # ennen varausta: puuttuva avain ei jata varausta
     laheta = tee_kuljetin(avain, avaa)
@@ -830,7 +833,21 @@ def kysy_tiivistys(
         raise PaivakattoTaynna("OpenRouterin p\u00e4iv\u00e4katto on t\u00e4ynn\u00e4 tai kulukirjanpito ei kelpaa; kutsua ei tehty") from None
     except openrouter_kulut.ZdrVirhe:
         raise YksityinenVirhe("ZDR-s\u00e4\u00e4nt\u00f6 est\u00e4\u00e4 pyynn\u00f6n; kutsua ei tehty") from None
+    if tiedot is not None:
+        syy = finish_reason(vastaus)
+        if syy is not None:
+            tiedot["finish_reason"] = syy
     return vastauksen_teksti(vastaus)
+
+
+FINISH_REASON_RE = re.compile(r"[a-z_]{1,32}")
+
+
+def finish_reason(data: Any) -> str | None:
+    """Ensimmaisen valinnan finish_reason, jos se on lyhyt pienaakkoskoodi (esim. stop, length); muuten None.
+    Tarkistus estaa vieraan tekstin paasyn lokiin."""
+    syy = _valinta(data).get("finish_reason")
+    return syy if isinstance(syy, str) and FINISH_REASON_RE.fullmatch(syy) else None
 
 
 def kysy_taustatyo(

@@ -282,7 +282,37 @@ Ajastimen käyttäjän pitää olla sama kuin `aivo-chat.service`-palvelun `User
    journalctl -u aivo-tiivista-yksityinen --since "20 min ago" --no-pager
    ```
 
-   Odotettu: `list-timers` näyttää ajastimen, ja `NEXT`-sarakkeessa on aika enintään 15 minuutin päässä myös ensimmäisen ajon jälkeen. `NEXT` `-` tarkoittaa, ettei seuraavaa ajoa ole ajastettu: tarkista, että `[Timer]`-osiossa on `OnUnitInactiveSec` eikä `OnUnitActiveSec`. Journaalissa on rivejä `tiivistetty: …` tai ei rivejä, jos tiivistettävää ei ollut. Rivi `epaonnistui: … (TiivistaVirhe)` tai `virhe: …` kertoo yleensä, ettei malli vastannut tai avainta ei voitu lukea. Kulut näkyvät viikkoraportissa: `python3 -m aivo.openrouter_kulut viikko`.
+   Odotettu: `list-timers` näyttää ajastimen, ja `NEXT`-sarakkeessa on aika enintään 15 minuutin päässä myös ensimmäisen ajon jälkeen. `NEXT` `-` tarkoittaa, ettei seuraavaa ajoa ole ajastettu: tarkista, että `[Timer]`-osiossa on `OnUnitInactiveSec` eikä `OnUnitActiveSec`. Journaalissa on rivejä `tiivistetty: …` tai ei rivejä, jos tiivistettävää ei ollut. Rivi `epaonnistui: …` kertoo syyn (katso alla), ja rivi `virhe: …` kertoo yleensä, ettei avainta voitu lukea tai alueen tarkistus epäonnistui. Kulut näkyvät viikkoraportissa: `python3 -m aivo.openrouter_kulut viikko`.
+
+### Epäonnistumisen syy ja uusintayritys
+
+Sama viestialue yritetään enintään kaksi kertaa (`YRITYKSIA_MAX`). Sen jälkeen jokainen ajo kirjaa rivin `ohitettu: <keskustelu> viestit a-b, yrityskerrat taynna`, eikä aluetta tiivistetä ennen nollausta.
+
+**Syyn lukeminen.** Epäonnistumisrivillä on poikkeuksen tyyppi ja virheen kiinteä kuvaus. Jos malli vastasi, rivillä on myös vastauksen pituus merkkeinä ja OpenRouterin `finish_reason`, kun se on saatavilla. Rivillä ei ole keskustelun eikä vastauksen sisältöä. Aja kontissa:
+
+```
+journalctl -u aivo-tiivista-yksityinen --since '-2d' --no-pager | grep -e epaonnistui -e ohitettu -e nollaus
+```
+
+Esimerkkejä:
+
+| Rivin loppu | Merkitys |
+|---|---|
+| `(TiivistaVirhe: mallin vastaus ei ole JSON-objekti; vastaus 2984 merkkia, finish_reason length)` | Vastaus katkesi pituusrajaan ennen kuin JSON valmistui. |
+| `(TiivistaVirhe: mallin vastaus ei ole JSON:ia; vastaus 812 merkkia, finish_reason stop)` | Malli vastasi loppuun asti, mutta JSON oli rikki. |
+| `(TiivistaVirhe: mallin vastauksen muoto on virheellinen; …)` | JSON oli kelvollinen, mutta siinä oli muutakin kuin `kohdat`-lista. |
+| `(TiivistaVirhe: mallikutsu epaonnistui (VastausKatkesi))` | OpenRouter palautti tyhjän vastauksen pituusrajaan päättyneenä. |
+| `(TiivistelmaVirhe: tiivistelmassa on Tonyn korjauksia, ei ylikirjoiteta)` | Tallennus estettiin. Viesti kertoo syyn. |
+
+Oman virheluokan viesti kirjataan vain, jos se on lyhyttä ASCII-tekstiä (`virheen_syy`). Muuten rivillä on pelkkä tyypin nimi. Kaikki tähän päätyvät viestit ovat koodin vakioita tai kiinteitä muotoja (luvut ja tyyppien nimet).
+
+**Nollaus.** Kun syy on korjattu, nollaa yrityskerrat samalla käyttäjällä ja ympäristöllä kuin `aivo-tiivista-yksityinen.service` (tarkista: `systemctl cat aivo-tiivista-yksityinen`). Kontissa käyttäjä on `aivo`:
+
+```
+systemd-run --wait --pipe -p User=aivo -p WorkingDirectory=/opt/agentti-pohja -E PYTHONPATH=/opt/agentti-pohja /usr/bin/python3 -m aivo.tiivista --alue yksityinen --nollaa-yritykset
+```
+
+Tulos on yksi rivi `nollaus: yrityskerrat nollattu, alueita N`, ja sama rivi kirjataan tiedostoon `tiivista.log`. Nollaus ei kutsu mallia, ei lue avainta eikä keskusteluja. Päivälaskuri (`PAIVAKATTO`, 10 kutsua vuorokaudessa) ei muutu. Seuraava ajastettu ajo yrittää ohitettuja alueita uudelleen, enintään kaksi kertaa kutakin. Jos tiivistysajo on samaan aikaan käynnissä, nollaus päättyy paluuarvoon 1 eikä muuta mitään. Toinen nollaus peräkkäin on turvallinen (`alueita 0`).
 
 ## Keskusteluhistoria mallille
 
