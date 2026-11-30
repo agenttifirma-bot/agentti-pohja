@@ -9,7 +9,11 @@ tarkistaa lausekkeen heti (verkkohaku.tarkista_lauseke: mekaaninen esitarkistus 
   * "turvallinen" -> haku kirjoitetaan taustaajon jonoon (tyyppi "haku"). Tulos lahteineen tulee keskusteluun.
 Vain mallin vastauksesta etsitaan merkintoja, ei Tonyn viestista eika haetusta sisallosta (taustaajo rikkoo [[ ]]).
 Yksi haku per vastaus; ylimaaraiset merkinnat korvataan huomautuksella. Tama moduuli ei avaa verkkoyhteyksia:
-haku tehdaan taustaajossa (aivo.verkkohaku.Hakuistunto)."""
+haku tehdaan taustaajossa (aivo.verkkohaku.Hakuistunto).
+
+Turvaverkko (manuaalinen haku): jos Tonyn viesti pyytaa selvasti verkkohakua (pyytaa_hakua, sanalista alla) eika
+mallin vastauksessa ollut hakumerkintaa, selain tarjoaa painikkeen "Hae verkosta". Tony kirjoittaa lausekkeen itse;
+lauseke kulkee saman tarkistuksen ja jonon kautta (manuaalinen). Tonyn viestia ei koskaan kayteta lausekkeena."""
 import json
 import os
 import re
@@ -40,6 +44,20 @@ _JALJITELMA_RE = re.compile(
     r"|" + re.escape(taustaajo.HAKU_TULOSSA_TEKSTI).replace("\\ ", "\\s+") +
     r"|Verkkohaku[ \t]+on[ \t]+k[\u00e4a]ynnistetty\.?"
     r"|<<<[ \t]*(?:DATA|LOPPU)\b[^\n<>]{0,200}(?:>>>)?", re.I)
+
+# Tonyn viestin hakupyynto (turvaverkko). Sanalista on koodissa, ei mallin kehotteessa. Vaarat osumat ovat harmittomia:
+# ne tuovat vain painikkeen, eika hakua tehda ilman Tonyn kirjoittamaa lauseketta.
+_PYYNTO_RE = re.compile(
+    r"\b(?:verkko|netti|internet)ha[ku]\w*"  # verkkohaku, verkkohakua, verkkohaun ...
+    r"|\b(?:hae|etsi|tarkista)(?:\s+\w+)?\s+(?:verkosta|netist[\u00e4a]|internetist[\u00e4a]|googlesta)\b"
+    r"|\bgoogla\w*|\bgoogleta\w*"
+    r"|\bweb\s+search\b|\bsearch\s+the\s+web\b", re.I)
+
+
+def pyytaa_hakua(teksti):
+    """True, jos Tonyn viesti pyytaa selvasti verkkohakua (sanalista _PYYNTO_RE)."""
+    return isinstance(teksti, str) and _PYYNTO_RE.search(teksti) is not None
+
 
 SAANTO = (
     "\n\nPALVELIMEN LIS\u00c4S\u00c4\u00c4NT\u00d6 (verkkohaku, poikkeus s\u00e4\u00e4nt\u00f6\u00f6n 6):\n"
@@ -136,7 +154,7 @@ class Hakukytkenta:
             teksti = teksti.replace("\x00HAKU%d\x00" % i, k)
         return teksti, valinnat, tieto
 
-    def _yksi(self, kid, raaka):
+    def _yksi(self, kid, raaka, tony=False):
         try:
             lauseke = verkkohaku.puhdista_lauseke(raaka)
         except verkkohaku.HakuVirhe as e:
@@ -154,13 +172,25 @@ class Hakukytkenta:
                 return "[Hakua ei tehty: odottavaa hakua ei voitu tallentaa (%s).]" % type(e).__name__, None, tieto
             return ("[Vartija merkitsi hakulausekkeen \u201d%s\u201d (%s). Hakua ei ole tehty. Haetaanko silti?]"
                     % (lauseke, syyt)), [HAE_SILTI % t["sha"][:8], ALA_HAE], tieto
+        vartija = {"tulos": t["tulos"], "syyt": t["syyt"]}
+        if tony:
+            vartija["tony"] = True
         try:
-            taustaajo.kirjoita_tyo(self.jono, kid, lauseke, tyyppi="haku", nyt=self.nyt(),
-                                   vartija={"tulos": t["tulos"], "syyt": t["syyt"]})
+            taustaajo.kirjoita_tyo(self.jono, kid, lauseke, tyyppi="haku", nyt=self.nyt(), vartija=vartija)
         except (taustaajo.TaustaVirhe, OSError) as e:
             tieto["tulos"] = "virhe"
             return "[Hakua ei tehty: hakua ei voitu jonottaa (%s).]" % type(e).__name__, None, tieto
+        if tony:
+            return ("[Haku Tonyn vahvistuksella: \u201d%s\u201d. %s]" % (lauseke, taustaajo.HAKU_TULOSSA_TEKSTI)), None, tieto
         return "[Haku: \u201d%s\u201d. %s]" % (lauseke, taustaajo.HAKU_TULOSSA_TEKSTI), None, tieto
+
+    def manuaalinen(self, kid, raaka):
+        """Turvaverkko: Tonyn itse kirjoittama lauseke (painike "Hae verkosta"). Sama puhdistus ja vartija kuin mallin
+        merkinnalla: esta = ei hakua, kysy = valinnat "Hae silti (<sha8>)" / "Ala hae", turvallinen = jonoon
+        merkinnalla [Haku Tonyn vahvistuksella: ..]. Palauttaa (teksti, valinnat tai None, tieto)."""
+        if not isinstance(raaka, str):
+            raaka = ""
+        return self._yksi(kid, raaka, tony=True)
 
     # --- Tonyn vahvistus ----------------------------------------------------------------------------------------------
 
