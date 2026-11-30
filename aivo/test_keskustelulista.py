@@ -36,13 +36,24 @@ class KeskustelulistaTesti(test_chat.ChatPalveluPohja):
             self.assertEqual(s, 200)
         return d["id"]
 
+    def kansio(self, tila):
+        return Path(self.tila.yks.data if tila == "yksityinen" else self.tila.keskustelut.data)
+
+    def vanhenna(self, tila, sekuntia, *kidit):
+        """Asettaa muutosajan menneisyyteen (ei sleep-ajoitusta: jarjestys ei riipu tiedostojarjestelman tarkkuudesta).
+        Ilman kideja vanhentaa kaikki tilan keskustelut."""
+        t = time.time() - sekuntia
+        for kid in kidit or [p.name[:-6] for p in self.kansio(tila).glob("*.jsonl")]:
+            os.utime(self.kansio(tila) / (kid + ".jsonl"), (t, t))
+
     def test_lista_kummassakin_tilassa_uusin_ensin(self):
         ev = self.kirjaudu()
         for tila in ("yksityinen", "tyokalu"):
             with self.subTest(tila=tila):
                 vanha = self.uusi(ev, tila, "Keksitty aihe A " + tila)
-                time.sleep(0.02)
                 uusi = self.uusi(ev, tila, "Keksitty aihe B " + tila)
+                self.vanhenna(tila, 200, vanha)
+                self.vanhenna(tila, 100, uusi)
                 nyt = self.uusi(ev, tila)                     # tyhja nykyinen keskustelu (kuten sivun latauksessa)
                 s, d = self.hae(ev, "/api/keskustelut", keskustelu=nyt)
                 self.assertEqual((s, d["tila"]), (200, tila))
@@ -57,9 +68,9 @@ class KeskustelulistaTesti(test_chat.ChatPalveluPohja):
     def test_vanhan_viesti_nousee_listan_karkeen(self):
         ev = self.kirjaudu()
         vanha = self.uusi(ev, "yksityinen", "Ensimm\u00e4inen keksitty")
-        time.sleep(0.02)
         self.uusi(ev, "yksityinen", "Toinen keksitty")
-        time.sleep(0.02)
+        self.vanhenna("yksityinen", 1000)                  # kaikki vanhoja; vanha keskustelu vanhin
+        self.vanhenna("yksityinen", 2000, vanha)
         self.api(ev, "/api/viesti", {"keskustelu": vanha, "teksti": "jatko"})
         _, d = self.hae(ev, "/api/keskustelut", keskustelu=vanha)
         self.assertEqual(d["keskustelut"][0]["id"], vanha)
