@@ -165,6 +165,7 @@ textarea{resize:none;height:3.2rem}button{font:inherit;padding:.5rem .9rem;borde
 .palaute{margin-top:.4rem}.palaute button{display:inline-block;margin-right:.4rem}
 .korjaus{display:flex;flex-direction:column;gap:.3rem;margin:.4rem 0}.korjaus textarea{height:5rem}
 .mallinimi{display:block;margin-top:.3rem;font-size:.75rem;opacity:.6}
+.v.verkosta{border-left:2px solid #8a9ba8}
 .luonnos{white-space:pre-wrap;word-wrap:break-word;max-height:40vh;overflow:auto;font-size:.8rem;margin:.4rem 0;opacity:.8}
 .ehdotus pre{white-space:pre-wrap;word-wrap:break-word;max-height:40vh;overflow:auto;font-size:.8rem;margin:.4rem 0}
 #kulut.varoitus{color:#b45309;font-weight:bold;opacity:1}
@@ -659,7 +660,9 @@ async function tausta(){if(!kid||nyt!=='yksityinen')return;const k=kid;const uus
  if(!x||!x.r.ok||!Array.isArray(x.j.viestit))return;
  if(uusi){if(!taustaKohta.has(k)&&Number.isInteger(x.j.pituus)&&x.j.pituus>=0)taustaKohta.set(k,x.j.pituus);return;}
  if(k!==kid)return;
- x.j.viestit.forEach(v=>{if(v&&Number.isInteger(v.indeksi)&&v.indeksi>=taustaKohta.get(k)&&typeof v.teksti==='string'){lisaa('aivo',v.teksti);taustaKohta.set(k,v.indeksi+1);}});}
+ x.j.viestit.forEach(v=>{if(v&&Number.isInteger(v.indeksi)&&v.indeksi>=taustaKohta.get(k)&&typeof v.teksti==='string'){const d=lisaa('aivo',v.teksti);if(v.verkosta===true){d.className+=' verkosta';
+  const m=document.createElement('span');m.className='mallinimi';m.textContent='verkosta haettu';d.appendChild(m);}
+  taustaKohta.set(k,v.indeksi+1);}});}
 setInterval(()=>{tausta().catch(()=>{});},30000);
 haeMallit().finally(aloita);alas();
 </script></body></html>
@@ -2237,7 +2240,8 @@ def tee_kasittelija(tila):
             if not isinstance(alkaen, str) or not alkaen.isdigit() or len(alkaen) > 6:
                 return self._json(400, {"virhe": "virheellinen alkaen"})
             historia = tila.yks.lue(d.get("keskustelu"))
-            viestit = [{"indeksi": i, "teksti": v.get("teksti", "")} for i, v in enumerate(historia)
+            # Naytolle ilman DATA-kehyksen rivia (taustaajo.nayttomuoto); tallennettu teksti ja mallin historia ennallaan.
+            viestit = [dict(taustaajo.nayttomuoto(v["teksti"]), indeksi=i) for i, v in enumerate(historia)
                        if i >= int(alkaen) and v.get("rooli") == "aivo" and isinstance(v.get("tausta"), str)
                        and isinstance(v.get("teksti"), str)]
             return self._json(200, {"viestit": viestit, "pituus": len(historia)})
