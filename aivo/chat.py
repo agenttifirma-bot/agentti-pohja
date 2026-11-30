@@ -2076,8 +2076,10 @@ def tee_kasittelija(tila):
                 vastaus, valinnat = erota_valinnat(vastaus)
                 haku = None
                 if tila.haku is not None:            # [[HAKU: ..]] vain mallin vastauksesta; vartija ennen jonoa
-                    vastaus, haku_valinnat, haku = tila.haku.kasittele(kid, vastaus)
+                    vastaus, haku_valinnat, haku = tila.haku.kasittele(kid, vastaus)   # poistaa myos jaljitelmat
                     valinnat = haku_valinnat or valinnat
+                else:                                # historiassa voi olla aiempia ilmoituksia, joita malli kopioi
+                    vastaus = hakukytkenta.poista_jaljitelmat(vastaus)
                 vastaus, ehdotus = erota_paatosehdotus(vastaus, historia)
                 vastaus, tunn = tarkista_lahteet(vastaus, tiedostot)
                 vastaus, lahdekorjaukset = lahteiden_sisalto(vastaus, muisti, tiedostot)
