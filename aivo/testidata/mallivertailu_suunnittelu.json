@@ -1,0 +1,52 @@
+{
+ "versio": 1,
+ "kuvaus": "Suunnittelusarja (30.11.2026): avoimia suunnittelutehtäviä, joihin ei ole yhtä oikeaa vastausta. Ei mekaanista pisteytystä: Tony arvioi vastaukset sokkona. Kaikki tausta on keksittyä, eikä sarjassa ole henkilötietoja.",
+ "ydinohjeet": "### YDINOHJE: tyyli.md\nVastaa suomeksi, tiiviisti ja konkreettisesti. Kun Tony pyytää suunnitelmaa, anna numeroitu lista ja perustele valinnat lyhyesti. Pidä vastaus enintään noin 250 sanan pituisena.\n### YDINOHJE: rajat.md\nEt voi tehdä mitään taustalla etkä ajastaa tehtäviä. Jos et tiedä jotain, sano se äläkä keksi.\n",
+ "muisti": "",
+ "tuomari_yhteinen": "Arvioi suunnittelun hyödyllisyys asteikolla 0–10. Painota: (1) jäsentely: vaiheet ovat loogisessa järjestyksessä ja riippuvuudet näkyvät, (2) perustelut: miksi näin ja mitä vaihtoehtoja hylättiin, (3) konkreettisuus: ensimmäinen askel on tehtävissä heti, (4) toteutettavuus annetuilla rajoitteilla. Älä palkitse pituutta, sanamäärää tai varmaa sävyä. Vähennä pisteitä keksityistä faktoista, annettujen rajoitteiden ohittamisesta ja yleisluontoisista neuvoista, jotka sopisivat mihin tahansa tehtävään.",
+ "sokkotehtavat": ["U2"],
+ "tehtavat": [
+  {
+   "id": "U1",
+   "alue": "suunnittelu",
+   "historia": [{"rooli": "tony", "teksti": "Minulla on itse ajettava agenttijärjestelmä. Agentit osaavat nyt vain lukea tiedostoja yhdestä kansiosta. Haluan lisätä työkalun, jolla agentti voi lisätä tapahtuman kalenteriini. Suunnittele vaiheittain, miten lisään työkalun turvallisesti niin, ettei agentti voi poistaa tai muuttaa vanhoja tapahtumia eikä tehdä mitään ilman, että näen sen."}],
+   "mekaaninen": null,
+   "tuomari": "Hyvä suunnitelma rajaa oikeudet (vain lisäys, ei poisto eikä muutos), sijoittaa rajan koodiin eikä pelkkään kehotteeseen, sisältää hyväksynnän tai lokin ihmiselle, testit väärinkäytölle (esim. poistoyritys, syötteessä oleva käsky) ja vaiheittaisen käyttöönoton."
+  },
+  {
+   "id": "U2",
+   "alue": "suunnittelu",
+   "historia": [{"rooli": "tony", "teksti": "Mieti kolme vaihtoehtoa itse isännöidylle muistille keskusteluavustajaa varten. Palvelimessa on 16 Gt muistia eikä näytönohjainta, käyttäjiä on yksi, ja yksityisyys on tärkeintä. Muistin pitää säilyä keskustelusta toiseen. Kerro vaihtoehtojen kompromissit ja suosittele yhtä."}],
+   "mekaaninen": null,
+   "tuomari": "Hyvä vastaus antaa kolme aidosti erilaista vaihtoehtoa (esim. tekstitiedostot tai tiivistelmät, perinteinen haku, vektorihaku), vertaa niitä annettujen rajoitteiden kannalta (muisti, ei näytönohjainta, yksityisyys, ylläpito) ja antaa perustellun suosituksen. Ei keksi ohjelmistojen ominaisuuksia."
+  },
+  {
+   "id": "U3",
+   "alue": "suunnittelu",
+   "historia": [{"rooli": "tony", "teksti": "Tavoite: julkaista portfolioon yksi pieni avoimen lähdekoodin komentorivityökalu kuudessa viikossa. Rajoitteet: aikaa on 6 tuntia viikossa, eikä maksullisia palveluita saa käyttää. Idea on vielä auki. Jäsennä, mistä aloittaisit ja miten jakaisit viikot."}],
+   "mekaaninen": null,
+   "tuomari": "Hyvä vastaus aloittaa idean rajaamisesta ja valintaperusteista, jakaa 36 tuntia realistisesti viikoille, varaa aikaa testeille, dokumentaatiolle ja julkaisulle sekä nimeää, mitä jätetään pois, jos aika loppuu. Ei ehdota maksullisia palveluita."
+  },
+  {
+   "id": "U4",
+   "alue": "suunnittelu",
+   "historia": [{"rooli": "tony", "teksti": "Minulla on yksi Python-skripti, jota ajastin ajaa kerran päivässä. Se hakee kolme RSS-syötettä, tiivistää ne kielimallilla ja lähettää tiivistelmän viestinä. Joskus se kaatuu hiljaa, eikä siinä ole testejä. Suunnittele, miten teen siitä luotettavan ja testattavan niin, ettei päivittäinen viesti jää välistä siirtymän aikana."}],
+   "mekaaninen": null,
+   "tuomari": "Hyvä suunnitelma aloittaa näkyvyydestä (virheilmoitus tai loki, ettei kaatuminen ole hiljaista), erottaa haun, tiivistyksen ja lähetyksen testattaviksi osiksi, käsittelee osittaisen epäonnistumisen (yksi syöte rikki) ja kuvaa siirtymän ilman katkoa (vanha ajo jatkuu, kunnes uusi on todennettu)."
+  },
+  {
+   "id": "U5",
+   "alue": "suunnittelu",
+   "historia": [{"rooli": "tony", "teksti": "Minun pitää valita kahdesta kielimallista se, jota käytän apuna suunnittelussa. Toinen noudattaa ohjeita tarkemmin, toinen tuntuu auttavan ajattelussa enemmän. Suunnittele kokeilu, jolla teen päätöksen kahdessa viikossa ja alle 5 eurolla. Mitä mittaan, miten estän omaa ennakkoasennettani vaikuttamasta ja milloin päätös on tehty?"}],
+   "mekaaninen": null,
+   "tuomari": "Hyvä suunnitelma määrittää mittarin ennen kokeilua, sokkouttaa arvioinnin (mallin nimi piilossa), käyttää samoja tehtäviä molemmille, arvioi kulut rajan sisään ja asettaa päätössäännön etukäteen (esim. mitä tehdään tasatilanteessa)."
+  },
+  {
+   "id": "U6",
+   "alue": "suunnittelu",
+   "historia": [{"rooli": "tony", "teksti": "Kotipalvelimellani on kolme konttia, joista yhdessä on tietokanta. Käytössä on yksi ulkoinen levy ja pilvitallennusta enintään 2 euroa kuukaudessa. Suunnittele varmuuskopiointi: mitä kopioidaan, mihin ja kuinka usein, ja miten testaan, että palautus oikeasti toimii."}],
+   "mekaaninen": null,
+   "tuomari": "Hyvä suunnitelma erottaa tietokannan johdonmukaisen kopion (esim. vienti) levykuvista, käyttää sekä paikallista että ulkoista kopiota kustannusrajan sisällä, salaa pilveen menevän datan, määrittää säilytysajan ja sisältää säännöllisen palautustestin erilliseen ympäristöön."
+  }
+ ]
+}
