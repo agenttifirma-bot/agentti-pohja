@@ -1,0 +1,1 @@
+- aivo: `python3 -m aivo.koekirjaus` ajaa rootina agenttiosan erillisessä aliprosessissa palvelun käyttäjänä (runuser, aikaraja 60 s, vain tila ja nimi talteen), jotta kokeen tarkistuksiin riittää yksi komento ja yksi tiedosto kahden ajon sijaan; kulukirjanpidon kansio on aliprosessissa OHITETTU, koska palvelu saa sen vain yksikön liitoksilla.
