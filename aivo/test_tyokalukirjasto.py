@@ -129,7 +129,7 @@ class MyonteinenAjo(Pohja):
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual(rc, 0, ulos)
         [polku] = self.tulostiedostot()
-        self.assertEqual(ulos, "OK: %s" % polku)
+        self.assertEqual(ulos, "OK: %s" % os.path.realpath(polku))
         self.assertEqual(stat.S_IMODE(polku.stat().st_mode), 0o600)
         tulos = json.loads(polku.read_text(encoding="utf-8"))
         self.assertEqual(tulos["tila"], "ok")
