@@ -5,7 +5,7 @@ yhdessa. Sarjoitus estaa ruuhkan syntymisen: ennen kuin ajuri varaa PR-tehtavan,
 ja niiden tiedostot (GitHub REST, vain GET, github_luku: vain luku -tunnus, ETag-valimuisti, rajavartija).
 
 Saannot (tarkista()):
-1. Tehtava jatkaa avointa PR:aa, jos se viittaa sen numeroon (#N, PR N, /pull/N): sallittu aina.
+1. Tehtava jatkaa avointa PR:aa, jos se viittaa sen numeroon (#N, PR N, /pull/N): sen PR:n tiedostot ja raja eivat esta.
 2. Jos tehtavan mainitsema tiedosto on avoimessa PR:ssa, jota tehtava ei jatka: tehtava odottaa (jaa jonoon ilman tulosta).
 3. Jos repossa on RAJA_AVOIMIA tai enemman avoimia PR:ia eika tehtava jatka niista mitaan: tehtava odottaa.
 
@@ -43,9 +43,9 @@ def tehtavan_polut(teksti):
     polut = set(POLKU_RE.findall(teksti)) | set(NIMI_RE.findall(teksti))
     tulos = set()
     for p in polut:
-        p = p.strip(".")
         while p.startswith("./"):
             p = p[2:]
+        p = p.rstrip(".")   # lauseen loppupiste; "./"-alku poistetaan ensin, muuten polusta tulisi "/..."
         if not p or ".." in p.split("/") or p.startswith(OHITETUT_ALUT) or "." not in p.rsplit("/", 1)[-1]:
             continue
         tulos.add(p)
@@ -104,12 +104,15 @@ def tarkista(teksti, hae_avoimet, raja=RAJA_AVOIMIA, repot=OLETUS_REPOT, juuri=N
             huom.append(f"{repo}: {type(virhe).__name__}")
             continue
         jatkettavat = {a["nro"] for a in avoimet} & viitteet
-        if jatkettavat:
-            continue   # tehtava jatkaa avointa PR:aa: sama PR paivittyy, uutta ei synny
+        repon_polut = {t[len(repo) + 1:] if t.startswith(repo + "/") else t for t in polut}   # "agentti-pohja/x.py" -> "x.py"
         for a in avoimet:
-            osumat = sorted(t for t in polut if any(sama_tiedosto(t, f) for f in a.get("tiedostot", ())))
+            if a["nro"] in jatkettavat:
+                continue   # jatkettava PR: sen tiedostot saa muuttaa (sama PR paivittyy)
+            osumat = sorted(t for t in repon_polut if any(sama_tiedosto(t, f) for f in a.get("tiedostot", ())))
             if osumat:
                 return f"{repo}#{a['nro']} muuttaa jo tiedostoa {osumat[0]}: jatka sita PR:aa (viittaa #{a['nro']}) tai odota yhdistamista", ""
+        if jatkettavat:
+            continue   # jatko ei lisaa uutta PR:aa, joten raja ei koske sita
         if len(avoimet) >= raja:
             return f"{repo}: {len(avoimet)} avointa PR:aa (raja {raja}): odota yhdistamista tai jatka avointa PR:aa", ""
     return None, "; ".join(huom)

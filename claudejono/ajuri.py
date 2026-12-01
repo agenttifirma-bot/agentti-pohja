@@ -1714,12 +1714,11 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
             hylkaysviestit.append(f"claude-jono: {nimi} HYLATTY ({'; '.join(puutteet)})")
             # Julkaisu tehdaan _hylkayksen_julkaisu:ssa taman git-lukon sisalla (sama polku kuin tavoiteportin hylkaykset).
             hylatyt.append(kirjoita_hylkays(repo, nimi, puutteet))
-        hylkaysviestit += [f"claude-jono: {nimi} ODOTTAA (sarjoitus A1174: {syy})" for nimi, syy in sarjoitetut]
+        # Odottavat PR-tehtavat (A1174) eivat pysayta muuta jonoa: rivit journaliin, ja muu kulku (myos suunnittelu) jatkuu.
+        for nimi, syy in sarjoitetut:
+            print(f"claude-jono: {nimi} ODOTTAA (sarjoitus A1174: {syy})", file=sys.stderr)
         suunnittelu = False
         if t is None:
-            if sarjoitetut:
-                # Odottavat PR-tehtavat eivat kaynnista itsesuunnittelua (uudet tehtavat lisaisivat ruuhkaa).
-                return "jono odottaa (sarjoitus)\n" + "\n".join(hylkaysviestit)
             if hylkaysviestit and not ohitettu:
                 return "\n".join(hylkaysviestit)   # kaikki hylattiin: ei itsesuunnittelua samalla kierroksella
             if ohitettu:

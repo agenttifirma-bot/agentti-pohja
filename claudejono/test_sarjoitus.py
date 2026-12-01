@@ -73,6 +73,15 @@ class Saannot(unittest.TestCase):
         syy, _ = sarjoitus.tarkista(self.T + " Jatka PR #505.", avoimet((505, ["claudejono/ajuri.py"])))
         self.assertIsNone(syy)
 
+    def test_viittaus_toiseen_pr_ei_ohita_tormaysta(self):
+        syy, _ = sarjoitus.tarkista(self.T + " Vrt. PR #401.", avoimet((300, ["claudejono/ajuri.py"]), (401, ["a/b.py"])))
+        self.assertIn("agentti-pohja#300", syy)
+
+    def test_piste_kauttaviiva_ja_repoetuliite_osuvat(self):
+        pr = avoimet((300, ["claudejono/ajuri.py"]))
+        self.assertIn("#300", sarjoitus.tarkista("Korjaa ./claudejono/ajuri.py. PR.", pr)[0])
+        self.assertIn("#300", sarjoitus.tarkista("Korjaa agentti-pohja/claudejono/ajuri.py. PR.", pr)[0])
+
     def test_viittaus_suljettuun_ei_auta(self):
         syy, _ = sarjoitus.tarkista(self.T + " Jatka PR #400.", avoimet((505, ["claudejono/ajuri.py"])))
         self.assertIn("#505", syy)
@@ -149,11 +158,13 @@ class AjuriKytkenta(Pohja):
         self.lisaa_tehtava("2026-12-01-01-a.md", TAVOITE + "Korjaa `claudejono/ajuri.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
         self.aseta(avoimet((505, ["claudejono/ajuri.py"])))
         f, kutsut = self.suorita()
-        viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "1"}, suorita=f)
-        self.assertTrue(viesti.startswith("jono odottaa (sarjoitus)"))
-        self.assertIn("2026-12-01-01-a.md ODOTTAA", viesti)
-        self.assertIn("agentti-pohja#505", viesti)
-        self.assertEqual(kutsut, [])                                   # malli ei kaynnistynyt eika suunnittelu
+        err = io.StringIO()
+        with redirect_stderr(err):
+            viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0"}, suorita=f)
+        self.assertEqual(viesti, "jono tyhja")
+        self.assertIn("2026-12-01-01-a.md ODOTTAA", err.getvalue())
+        self.assertIn("agentti-pohja#505", err.getvalue())
+        self.assertEqual(kutsut, [])                                   # malli ei kaynnistynyt
         self.assertFalse((self.repo / ajuri.JONO / "tulokset" / "2026-12-01-01-a.md").exists())
         self.assertIsNotNone(ajuri.seuraava_tehtava(self.repo))       # jaa jonoon seuraavaa kierrosta varten
 
@@ -162,8 +173,10 @@ class AjuriKytkenta(Pohja):
         self.lisaa_tehtava("2026-12-01-02-b.md", TAVOITE + "Korjaa `claudejono/silmukka.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
         self.aseta(avoimet((505, ["claudejono/ajuri.py"])))
         f, kutsut = self.suorita()
-        viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0"}, suorita=f)
-        self.assertIn("2026-12-01-01-a.md ODOTTAA", viesti)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0"}, suorita=f)
+        self.assertIn("2026-12-01-01-a.md ODOTTAA", err.getvalue())
         self.assertIn("2026-12-01-02-b.md VALMIS", viesti)
         self.assertEqual(len(kutsut), 1)
 
