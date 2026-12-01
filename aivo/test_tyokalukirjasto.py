@@ -26,8 +26,8 @@ CSV_YHTEENVETO_JSON = {
 }
 
 CSV_YHTEENVETO_PY = '''"""csv_yhteenveto: sarakkeiden nimet, rivimaara ja numerosarakkeiden min/max/keskiarvo."""
-import csv
-import statistics
+from csv import DictReader
+from statistics import mean
 
 
 def _luku(arvo):
@@ -39,13 +39,13 @@ def _luku(arvo):
 
 def aja(syote, tyokansio):
     with open(syote["tiedosto"], newline="", encoding="utf-8") as f:
-        rivit = list(csv.DictReader(f))
+        rivit = list(DictReader(f))
         sarakkeet = list(rivit[0].keys()) if rivit else []
     numerot = {}
     for s in sarakkeet:
         arvot = [_luku(r[s]) for r in rivit]
         if arvot and all(a is not None for a in arvot):
-            numerot[s] = {"min": min(arvot), "max": max(arvot), "keskiarvo": round(statistics.mean(arvot), 4)}
+            numerot[s] = {"min": min(arvot), "max": max(arvot), "keskiarvo": round(mean(arvot), 4)}
     return {"sarakkeet": sarakkeet, "rivimaara": len(rivit), "numerosarakkeet": numerot}
 '''
 
@@ -125,7 +125,7 @@ class Pohja(unittest.TestCase):
 
 class MyonteinenAjo(Pohja):
     def test_kuitattu_kirjasto_ajaa_csv_yhteenvedon_ja_kirjoittaa_tulostiedoston(self):
-        self.kuittaa(self.sha[:8])
+        self.kuittaa(self.sha)
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual(rc, 0, ulos)
         [polku] = self.tulostiedostot()
@@ -168,8 +168,8 @@ class KielteisetTapaukset(Pohja):
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual((rc, ulos), (2, "HYLATTY: kirjaston sha %s ei ole kuitattu" % uusi[:8]))
 
-    def test_liian_lyhyt_tai_vaaranmuotoinen_kuittaus_ei_kelpaa(self):
-        self.kuittaa(self.sha[:7], "ehka " + self.sha)
+    def test_lyhyt_tai_vaaranmuotoinen_kuittaus_ei_kelpaa(self):
+        self.kuittaa(self.sha[:8], self.sha[:39], "ehka " + self.sha)
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual(rc, 2)
         self.assertIn("ei ole kuitattu", ulos)
@@ -183,6 +183,18 @@ class KielteisetTapaukset(Pohja):
         os.chmod(self.kuittaus, 0o444)
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual((rc, ulos), (2, "HYLATTY: ajaja voi kirjoittaa kuittaustiedoston kansioon"))
+
+    def test_vaihdettu_objekti_hylataan_vaikka_head_on_kuitattu(self):
+        """git cat-file ei tarkista objektin tiivistetta; lataaja laskee sen itse."""
+        import zlib
+        self.kuittaa(self.sha)
+        oid = git(self.kirjasto, "rev-parse", "HEAD:tyokalut/csv_yhteenveto/tyokalu.py")
+        tiedosto = self.kirjasto / ".git" / "objects" / oid[:2] / oid[2:]
+        os.chmod(tiedosto, 0o644)
+        uusi = b"def aja(syote, tyokansio):\n    return 'vaihdettu'\n"
+        tiedosto.write_bytes(zlib.compress(b"blob %d\0" % len(uusi) + uusi))
+        rc, ulos = self.aja_main({"tiedosto": "data.csv"})
+        self.assertEqual((rc, ulos), (2, "HYLATTY: kirjaston objekti %s ei vastaa tunnistettaan" % oid[:8]))
 
     def test_puuttuva_kuittaustiedosto_hylataan(self):
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
@@ -247,9 +259,14 @@ class Syntaksipuu(unittest.TestCase):
     def test_kielletyt(self):
         for lahde in ("import os", "import socket", "import os.path", "from os import path", "import sys",
                       "from . import x", "from json import *", "from json import _default_decoder",
+                      "import json", "import fractions", "from json import decoder", "from string import Formatter",
+                      "from fractions import operator", "from re import enum",
                       "x = eval('1')", "exec('1')", "__import__('os')", "x = getattr(1, 'real')",
                       "x = globals()", "x = ().__class__", "import statistics\nx = statistics.sys",
                       "x = __builtins__", "import json\nx = json.codecs", "def f():\n    global y",
+                      "from fractions import Fraction\nx = Fraction.operator.attrgetter('sys')",
+                      "from statistics import mean\nmatch mean:\n    case object(__dict__=d):\n        pass",
+                      "from re import compile\nx = compile.enum.bltns", "def f():\n    yield 1\nx = f().gi_code",
                       "def (:"):
             with self.subTest(lahde=lahde):
                 self.hylatty(lahde)
@@ -262,7 +279,7 @@ class Syntaksipuu(unittest.TestCase):
 
     def test_sallittu_lahde_kelpaa(self):
         tk.tarkista_lahde("t", CSV_YHTEENVETO_PY)
-        tk.tarkista_lahde("t", "import json, math\nfrom collections import Counter\n"
+        tk.tarkista_lahde("t", "import math, itertools\nfrom collections import Counter\nfrom json import dumps\n"
                                "class A:\n    def __init__(self):\n        self.x = 1\n"
                                "def aja(syote, tyokansio):\n    return Counter('ab')\n")
 
@@ -276,7 +293,7 @@ class Ajonaikainen(Pohja):
         return json.loads(Path(polku).read_text())
 
     def test_aja_tarkistaa_syntaksipuun_uudelleen(self):
-        lahde = "import statistics\ndef aja(syote, tyokansio):\n    m = statistics.__dict__\n    return 1\n"
+        lahde = "from statistics import mean\ndef aja(syote, tyokansio):\n    m = mean.__globals__\n    return 1\n"
         with self.assertRaises(tk.Hylatty):
             self.aja_lahde(lahde)
 
@@ -289,14 +306,31 @@ class Ajonaikainen(Pohja):
         return json.loads(p.stdout)
 
     def test_syntaksipuun_ohittava_koodi_ei_paase_osiin_eika_ulos(self):
-        alku = "import statistics\ndef aja(syote, tyokansio):\n    os = statistics.sys.modules['os']\n"
-        for runko in ("    return os.system('id')\n", "    return os.listdir('/')\n",
-                      "    return open('/etc/passwd').read()\n", "    return os.open('/etc/passwd', 0)\n",
+        alku = "def aja(syote, tyokansio):\n"
+        for runko in ("    import statistics\n    return statistics.sys.modules['os'].listdir('/')\n",
+                      "    import fractions\n    return 1\n", "    from fractions import operator\n    return 1\n",
+                      "    from re import enum\n    return 1\n", "    from json import decoder\n    return 1\n",
+                      "    return open('/etc/passwd').read()\n", "    return open('../ohitettu.py').read()\n",
                       "    import socket\n    return 1\n", "    return eval('1')\n",
-                      "    return statistics.sys.modules['subprocess'].run(['id'])\n"):
+                      "    return getattr(1, 'real')\n"):
             with self.subTest(runko=runko):
                 tulos = self.lapsi_suoraan(alku + runko)
                 self.assertEqual(tulos["tila"], "virhe", tulos)
+        self.assertEqual(self.lapsi_suoraan("from json import dumps\nimport math\n"
+                                            "def aja(syote, tyokansio):\n    return dumps([math.floor(1.5)])\n"),
+                         {"tila": "ok", "tulos": "[1]"})
+
+    def test_koukun_rajat_eivat_muutu_moduulin_globaaleista(self):
+        koukku = tyokaluajo_lapsi._koukku(str(self.tyokansio), exec_sallittu=0)
+        tallessa = (tyokaluajo_lapsi.ESTETYT_TAPAHTUMAT, tyokaluajo_lapsi.KOKONAISET_MODUULIT)
+        try:
+            tyokaluajo_lapsi.ESTETYT_TAPAHTUMAT = ("zzz",)
+            tyokaluajo_lapsi.KOKONAISET_MODUULIT = ("os", "socket")
+            for tapahtuma, argit in (("socket.connect", ()), ("import", ("socket",)), ("open", ("/etc/passwd",))):
+                with self.subTest(tapahtuma=tapahtuma), self.assertRaises(PermissionError):
+                    koukku(tapahtuma, argit)
+        finally:
+            tyokaluajo_lapsi.ESTETYT_TAPAHTUMAT, tyokaluajo_lapsi.KOKONAISET_MODUULIT = tallessa
 
     def test_print_ei_sotke_vastausta(self):
         tulos = self.aja_lahde("def aja(syote, tyokansio):\n    print('roskaa')\n    return 2\n")
@@ -309,7 +343,7 @@ class Ajonaikainen(Pohja):
 
     def test_audit_koukku_estaa_verkon_ja_aliprosessin(self):
         """Koukku suoraan: syntaksipuun ohittava koodi ei avaa sokettia eika aliprosessia."""
-        koukku = tyokaluajo_lapsi._koukku(str(self.tyokansio), {"exec_sallittu": 0})
+        koukku = tyokaluajo_lapsi._koukku(str(self.tyokansio), exec_sallittu=0)
         for tapahtuma, argit in (("socket.connect", ()), ("subprocess.Popen", ("id",)), ("os.system", (b"id",)),
                                  ("import", ("os",)), ("exec", ()), ("compile", ()),
                                  ("open", ("/etc/passwd", "r", 0)), ("os.listdir", ("/",))):
@@ -322,11 +356,19 @@ class Ajonaikainen(Pohja):
 
     def test_istutettu_json_py_tyokansiossa_ei_lataudu(self):
         (self.tyokansio / "json.py").write_text("raise SystemExit(7)\n")
-        tulos = self.aja_lahde("import json\ndef aja(syote, tyokansio):\n    return json.dumps([1])\n")
+        tulos = self.aja_lahde("from json import dumps\ndef aja(syote, tyokansio):\n    return dumps([1])\n")
         self.assertEqual((tulos["tila"], tulos["tulos"]), ("ok", "[1]"))
 
-    def test_lapsen_sallitut_tuonnit_ovat_samat(self):
-        self.assertEqual(set(tyokaluajo_lapsi.SALLITUT_TUONNIT), set(tk.SALLITUT_TUONNIT))
+    def test_sallitut_nimet_eivat_ole_moduuleja(self):
+        import importlib
+        import types
+        for moduuli, nimet in tk.SALLITUT_TUONNIT.items():
+            m = importlib.import_module(moduuli)
+            for n in nimet:
+                self.assertFalse(isinstance(getattr(m, n), types.ModuleType), (moduuli, n))
+        for moduuli in tk.KOKONAISET_MODUULIT:
+            m = importlib.import_module(moduuli)
+            self.assertEqual([n for n in dir(m) if isinstance(getattr(m, n), types.ModuleType)], [], moduuli)
 
 
 class Yksikkomalli(unittest.TestCase):
@@ -339,16 +381,21 @@ class Yksikkomalli(unittest.TestCase):
     def test_oma_kayttaja_ja_ei_verkkoa(self):
         for vaadittu in ("User=aivo-tyokaluajo", "Group=aivo-tyokaluajo", "PrivateNetwork=yes",
                          "IPAddressDeny=any", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
-                         "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX"):
+                         "PrivateTmp=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=none"):
             self.assertIn(vaadittu, self.rivit)
         self.assertFalse([r for r in self.rivit if r.startswith("SupplementaryGroups")])
 
-    def test_avaimet_ja_kulutiedostot_eivat_nay(self):
-        piilotetut = " ".join(r for r in self.rivit if r.startswith("InaccessiblePaths="))
-        for polku in ("/var/lib/aivo-yksityinen", "/var/lib/aivo-agentit", "/var/lib/claude-jono", "/var/lib/aivo"):
-            self.assertIn("-" + polku + " ", piilotetut + " ")
+    def test_vain_ajon_kansiot_nakyvat(self):
+        """/var/lib ja /opt ovat tyhjia tmpfs-kansioita; niihin liitetaan vain ajon kansiot ja koodi (S1)."""
+        self.assertIn("TemporaryFileSystem=/var/lib:ro /opt:ro", self.rivit)
         kirjoitettavat = [r for r in self.rivit if r.startswith(("ReadWritePaths=", "BindPaths="))]
-        self.assertEqual(kirjoitettavat, ["ReadWritePaths=/var/lib/aivo-tyokaluajo"])
+        self.assertEqual(kirjoitettavat, ["BindPaths=/var/lib/aivo-tyokaluajo/tyo /var/lib/aivo-tyokaluajo/tulos"])
+        luettavat = " ".join(r for r in self.rivit if r.startswith("BindReadOnlyPaths="))
+        self.assertEqual(luettavat, "BindReadOnlyPaths=/opt/agentti-pohja /var/lib/aivo-tyokalukirjasto "
+                                    "/var/lib/aivo-tyokaluajo/syote.json")
+        piilotetut = " ".join(r for r in self.rivit if r.startswith("InaccessiblePaths="))
+        for polku in ("/etc/aivo", "/etc/claudejono-pr", "/etc/agentscope"):
+            self.assertIn("-" + polku + " ", piilotetut + " ")
 
 
 if __name__ == "__main__":

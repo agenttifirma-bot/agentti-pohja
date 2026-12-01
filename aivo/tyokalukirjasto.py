@@ -11,15 +11,17 @@ Kirjaston muoto (osa 3 kayttaa samaa; kirjasto on git-repo):
   * syotteet: kentan kuvaus {"tyyppi": "polku" | "teksti" | "luku", "pakollinen": true/false, "kuvaus": "..."}.
     Tyyppi "polku" on suhteellinen polku tyokansion sisalla; lataaja tarkistaa sen realpathilla ennen ajoa.
     Muita kenttia syotteessa ei hyvaksyta. Maarittely ei voi pyytaa oikeuksia (S2): oikeudet tulevat yksikosta.
-  * tyokalu.py saa tuoda vain SALLITUT_TUONNIT. Kielletty: os, sys, subprocess, socket ja muut tuonnit,
-    eval/exec/compile/__import__/getattr/globals/..., alaviivalla alkavat attribuutit ja __-nimet. open() on
-    sallittu vain tyokansion sisalle (tarkistus ajossa realpathilla, myos symlinkit).
+  * tyokalu.py saa tuoda vain SALLITUT_TUONNIT-nimet (from csv import DictReader) seka kokonaisina
+    KOKONAISET_MODUULIT (import math). Kielletty: os, sys, subprocess, socket ja muut tuonnit, moduulioliot,
+    eval/exec/compile/__import__/getattr/globals/..., match-lause, alaviivalla alkavat attribuutit ja __-nimet.
+    open() on sallittu vain tyokansion sisalle (tarkistus ajossa realpathilla, myos symlinkit).
 
 Kulku:
   1. lataa(kirjasto, kuittaus): kirjaston HEAD-sha (git rev-parse) pitaa loytya kuittaustiedostosta (S4), muuten
-     Hylatty. Kuittaustiedosto: rivit "kylla <sha>" (myos "kyllä"), sha vahintaan 8 heksamerkkia. Tony kirjoittaa
-     tiedoston; ajaja ei saa pystya kirjoittamaan tiedostoon eika sen kansioon (muuten Hylatty).
-     Tiedostot luetaan kuitatusta commitista (git cat-file), ei tyopuusta: kuittauksen jalkeinen muokkaus ei ajaudu.
+     Hylatty. Kuittaustiedosto: rivit "kylla <sha>" (myos "kyllä"), sha koko 40 heksamerkkia (lyhyeen etuliitteeseen
+     osuvan commitin voi laskea). Tony kirjoittaa tiedoston; ajaja ei saa pystya kirjoittamaan tiedostoon eika sen
+     kansioon (muuten Hylatty). Tiedostot luetaan kuitatusta commitista (git cat-file), ei tyopuusta, ja jokaisen
+     objektin (commit, puut, tiedostot) SHA-1 lasketaan itse: vaihdettu objekti hylataan, vaikka HEAD on ennallaan.
   2. Jokaiselle tyokalulle maarittelyn ja syntaksipuun tarkistus (S3, apuraja). Yksikin virhe hylkaa koko latauksen.
   3. aja(...): erillinen prosessi `python3 -I -S aivo/tyokaluajo_lapsi.py`, tyhja ymparisto, cwd = tyokansio,
      aikaraja. Tulos kirjoitetaan JSON-tiedostoon tuloskansioon (0600). Tuloskansio ei saa olla tyokansion sisalla.
@@ -37,6 +39,7 @@ Paluuarvo: 0 ok, 1 tyokalun ajo epaonnistui (tulostiedosto kirjoitetaan), 2 hyla
 
 import argparse
 import ast
+import hashlib
 import json
 import logging
 import os
@@ -49,6 +52,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 
+from aivo import tyokaluajo_lapsi
+
 OLETUS_KIRJASTO = "/var/lib/aivo-tyokalukirjasto"      # rootin klooni, ajaja lukee (S4)
 OLETUS_KUITTAUS = "/etc/aivo-tyokalu/kuittaukset"      # rootin tiedosto, Tony kirjoittaa (S4)
 OLETUS_AIKARAJA = 10
@@ -57,16 +62,21 @@ MAX_LAHDE = 200 * 1024
 MAX_MAARITTELY = 32 * 1024
 MAX_TULOS = 8 * 1024 * 1024
 
-SALLITUT_TUONNIT = frozenset(("csv", "json", "statistics", "math", "collections", "itertools", "functools",
-                              "decimal", "fractions", "string", "re"))
+# Moduulista saa tuoda vain luetellut nimet (from X import n). Moduulioliota ei saa, koska sen attribuuteista
+# paasee muihin moduuleihin (fractions.operator.attrgetter, statistics.sys, re.enum.bltns). Kokonaisena saa tuoda
+# vain moduulit, joiden attribuutit eivat ole moduuleja. Sama lista on lapsessa (tyokaluajo_lapsi.py).
+SALLITUT_TUONNIT = tyokaluajo_lapsi.SALLITUT_TUONNIT
+KOKONAISET_MODUULIT = tyokaluajo_lapsi.KOKONAISET_MODUULIT
 KIELLETYT_NIMET = frozenset(("eval", "exec", "compile", "__import__", "globals", "locals", "vars", "getattr",
                              "setattr", "delattr", "breakpoint", "input", "help", "exit", "quit", "memoryview",
                              "__builtins__", "__loader__", "__spec__"))
 KIELLETYT_ATTRIBUUTIT = frozenset(("os", "sys", "modules", "builtins", "codecs", "io", "gc", "inspect", "importlib",
                                    "f_globals", "f_locals", "f_back", "f_builtins", "gi_frame", "cr_frame", "ag_frame",
-                                   "tb_frame", "tb_next", "func_globals", "subprocess", "socket"))
+                                   "tb_frame", "tb_next", "func_globals", "subprocess", "socket", "gi_code", "cr_code",
+                                   "ag_code", "f_code", "gi_yieldfrom", "cr_await", "ag_await", "operator", "enum",
+                                   "bltns"))
 NIMI = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-SHA = re.compile(r"^[0-9a-f]{8,40}$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
 TYYPPI = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
 SYOTETYYPIT = ("polku", "teksti", "luku")
 LAPSI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tyokaluajo_lapsi.py")
@@ -128,7 +138,8 @@ def lue_kuittaukset(polku):
 
 
 def on_kuitattu(sha, kuitatut):
-    return any(sha.startswith(k) for k in kuitatut)
+    """Vain koko 40 merkin sha kelpaa: 8 merkin etuliitteeseen osuvan commitin voi laskea (32 bittia)."""
+    return sha in kuitatut
 
 
 # --- git (luku kuitatusta commitista) ---
@@ -149,32 +160,51 @@ def _git(kirjasto, *argit, syote=None):
 
 def kirjaston_sha(kirjasto):
     sha = _git(kirjasto, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii", "replace").strip()
-    if not re.match(r"^[0-9a-f]{40}$", sha):
+    if not SHA.match(sha):
         raise Hylatty("kirjaston HEAD-sha ei kelpaa")
     return sha
 
 
-def _puu(kirjasto, sha, polku):
-    """Palauttaa {nimi: (tila, tyyppi)} commitin kansiosta polku (git ls-tree)."""
-    raaka = _git(kirjasto, "ls-tree", "-z", sha + ":" + polku) if polku else _git(kirjasto, "ls-tree", "-z", sha)
-    tulos = {}
-    for merkinta in raaka.split(b"\0"):
-        if not merkinta:
-            continue
-        meta, _, nimi = merkinta.partition(b"\t")
-        tila, tyyppi, _ = meta.decode("ascii").split(" ")
-        tulos[nimi.decode("utf-8", "replace")] = (tila, tyyppi)
+def _objekti(kirjasto, tyyppi, oid, raja=MAX_LAHDE + MAX_MAARITTELY):
+    """Lukee objektin ja tarkistaa, etta sen SHA-1 vastaa tunnistetta (git cat-file ei tarkista sita itse)."""
+    data = _git(kirjasto, "cat-file", tyyppi, oid)
+    if hashlib.sha1(b"%s %d\0" % (tyyppi.encode("ascii"), len(data)) + data).hexdigest() != oid:
+        raise Hylatty("kirjaston objekti %s ei vastaa tunnistettaan" % oid[:8])
+    if len(data) > raja:
+        raise Hylatty("kirjaston objekti %s on liian suuri" % oid[:8])
+    return data
+
+
+def _commitin_puu(kirjasto, sha):
+    otsake = _objekti(kirjasto, "commit", sha).split(b"\n", 1)[0]
+    m = re.match(rb"^tree ([0-9a-f]{40})$", otsake)
+    if not m:
+        raise Hylatty("kirjaston commit ei kelpaa")
+    return m.group(1).decode("ascii")
+
+
+def _puu(kirjasto, oid):
+    """Palauttaa {nimi: (tila, oid)} tarkistetusta puuobjektista."""
+    data = _objekti(kirjasto, "tree", oid)
+    tulos, i = {}, 0
+    while i < len(data):
+        vali = data.index(b" ", i)
+        nolla = data.index(b"\0", vali)
+        tila = data[i:vali].decode("ascii")
+        nimi = data[vali + 1:nolla].decode("utf-8", "replace")
+        tulos[nimi] = (tila, data[nolla + 1:nolla + 21].hex())
+        i = nolla + 21
     return tulos
 
 
-def _blob(kirjasto, sha, polku, raja):
-    data = _git(kirjasto, "cat-file", "blob", sha + ":" + polku)
+def _blob(kirjasto, oid, nimi, raja):
+    data = _objekti(kirjasto, "blob", oid)
     if len(data) > raja:
-        raise Hylatty("%s on liian suuri" % polku)
+        raise Hylatty("%s on liian suuri" % nimi)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        raise Hylatty("%s ei ole UTF-8:aa" % polku) from None
+        raise Hylatty("%s ei ole UTF-8:aa" % nimi) from None
 
 
 # --- maarittely ja syntaksipuu (S3) ---
@@ -208,15 +238,18 @@ def tarkista_lahde(nimi, lahde):
     for solmu in ast.walk(puu):
         if isinstance(solmu, ast.Import):
             for a in solmu.names:
-                if a.name.split(".")[0] not in SALLITUT_TUONNIT:
+                if a.name not in KOKONAISET_MODUULIT:
                     raise Hylatty("%s: kielletty tuonti %s (rivi %d)" % (nimi, a.name, solmu.lineno))
         elif isinstance(solmu, ast.ImportFrom):
             moduuli = solmu.module or ""
-            if solmu.level != 0 or moduuli.split(".")[0] not in SALLITUT_TUONNIT:
+            if solmu.level != 0 or (moduuli not in SALLITUT_TUONNIT and moduuli not in KOKONAISET_MODUULIT):
                 raise Hylatty("%s: kielletty tuonti %s (rivi %d)" % (nimi, moduuli or ".", solmu.lineno))
             for a in solmu.names:
-                if a.name == "*" or a.name.startswith("_"):
+                if a.name == "*" or a.name.startswith("_") or (
+                        moduuli in SALLITUT_TUONNIT and a.name not in SALLITUT_TUONNIT[moduuli]):
                     raise Hylatty("%s: kielletty tuonti %s.%s (rivi %d)" % (nimi, moduuli, a.name, solmu.lineno))
+        elif type(solmu).__name__ in ("Match", "MatchClass", "MatchAs", "MatchMapping"):
+            raise Hylatty("%s: match-lause ei ole sallittu (rivi %d)" % (nimi, solmu.lineno))
         elif isinstance(solmu, ast.Name):
             if solmu.id in KIELLETYT_NIMET or solmu.id.startswith("__"):
                 raise Hylatty("%s: kielletty nimi %s (rivi %d)" % (nimi, solmu.id, solmu.lineno))
@@ -238,23 +271,24 @@ def lataa(kirjasto=OLETUS_KIRJASTO, kuittaus=OLETUS_KUITTAUS):
     sha = kirjaston_sha(kirjasto)
     if not on_kuitattu(sha, kuitatut):
         raise Hylatty("kirjaston sha %s ei ole kuitattu" % sha[:8])
-    juuri = _puu(kirjasto, sha, "")
-    if juuri.get("tyokalut", ("", ""))[1] != "tree":
+    juuri = _puu(kirjasto, _commitin_puu(kirjasto, sha))
+    if juuri.get("tyokalut", ("", ""))[0] != "40000":
         raise Hylatty("kirjastossa ei ole kansiota tyokalut/")
     tyokalut = {}
-    for nimi, (_, tyyppi) in sorted(_puu(kirjasto, sha, "tyokalut").items()):
-        if tyyppi != "tree" or not NIMI.match(nimi):
+    for nimi, (tila, oid) in sorted(_puu(kirjasto, juuri["tyokalut"][1]).items()):
+        if tila != "40000" or not NIMI.match(nimi):
             raise Hylatty("tyokalut/: kelvoton merkinta")
-        sisalto = _puu(kirjasto, sha, "tyokalut/" + nimi)
+        sisalto = _puu(kirjasto, oid)
         for tiedosto in ("tyokalu.json", "tyokalu.py"):
             if sisalto.get(tiedosto, ("", ""))[0] not in ("100644", "100755"):
                 raise Hylatty("%s: %s puuttuu tai ei ole tavallinen tiedosto" % (nimi, tiedosto))
         try:
-            maarittely = json.loads(_blob(kirjasto, sha, "tyokalut/%s/tyokalu.json" % nimi, MAX_MAARITTELY))
+            maarittely = json.loads(_blob(kirjasto, sisalto["tyokalu.json"][1], nimi + "/tyokalu.json",
+                                          MAX_MAARITTELY))
         except ValueError:
             raise Hylatty("%s: tyokalu.json ei ole JSONia" % nimi) from None
         tarkista_maarittely(nimi, maarittely)
-        lahde = _blob(kirjasto, sha, "tyokalut/%s/tyokalu.py" % nimi, MAX_LAHDE)
+        lahde = _blob(kirjasto, sisalto["tyokalu.py"][1], nimi + "/tyokalu.py", MAX_LAHDE)
         tarkista_lahde(nimi, lahde)
         tyokalut[nimi] = Tyokalu(nimi, maarittely["kuvaus"], maarittely["syotteet"], lahde, sha)
     if not tyokalut:

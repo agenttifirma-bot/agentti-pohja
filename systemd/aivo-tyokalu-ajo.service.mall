@@ -19,7 +19,7 @@ UMask=0077
 NoNewPrivileges=yes
 PrivateNetwork=yes
 IPAddressDeny=any
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=none
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -43,10 +43,13 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged
 CapabilityBoundingSet=
 AmbientCapabilities=
-# Kirjoitus vain ajon omaan kansioon. Kirjasto ja kuittaukset ovat ProtectSystem=strict-tilassa vain luku.
-ReadWritePaths=/var/lib/aivo-tyokaluajo
-# Toinen lukko tiedosto-oikeuksien lisaksi: avaimet, kulutiedostot, muisti ja muiden palveluiden kansiot eivat nay.
-InaccessiblePaths=-/var/lib/aivo-yksityinen -/var/lib/aivo -/var/lib/aivo-agentit -/var/lib/aivo-tyokalu -/var/lib/claude-jono -/etc/aivo -/etc/claudejono-pr -/etc/agentscope
+# Nakyma (S1): /var/lib ja /opt ovat tyhjia vain luku -tmpfs-kansioita, joten avaimet, kulutiedostot, muisti ja muiden
+# palveluiden kansiot eivat nay. Niihin liitetaan vain koodi ja kirjasto (vain luku), syote (vain luku) seka ajon
+# tyo- ja tuloskansio. Kuittaukset (/etc/aivo-tyokalu) ovat ProtectSystem=strict-tilassa vain luku.
+TemporaryFileSystem=/var/lib:ro /opt:ro
+BindReadOnlyPaths=/opt/agentti-pohja /var/lib/aivo-tyokalukirjasto /var/lib/aivo-tyokaluajo/syote.json
+BindPaths=/var/lib/aivo-tyokaluajo/tyo /var/lib/aivo-tyokaluajo/tulos
+InaccessiblePaths=-/etc/aivo -/etc/claudejono-pr -/etc/agentscope
 MemoryMax=256M
 CPUQuota=50%
 TasksMax=8
