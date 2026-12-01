@@ -323,7 +323,7 @@ class TaustaJaTiivistysTesti(Pohja):
         kw = {k: v for k, v in self.yhteiset(vastaus("{}")).items() if k != "avain_tiedosto"}
         kysy, _ = ty.tee_or_kysyja(UUSI, str(self.avain), paattely_max="1000", **kw)
         kysy("ohje", "data")
-        self.assertEqual(self.rungot[0]["reasoning"], {"max_tokens": 750, "exclude": True})   # 1 500 // 2
+        self.assertEqual(self.rungot[0]["reasoning"], {"max_tokens": 1_000, "exclude": True})   # asetus 1 000 < 2 000
         self.assertEqual(self.rungot[0]["max_tokens"], yo.TIIVISTYS_MAX_TOKENIA)
         self.rungot.clear()
         kysy, _ = ty.tee_or_kysyja(MAVERICK, str(self.avain), paattely_max=None, **{**kw, "avaa": self.avaa(vastaus("{}"))})
@@ -391,8 +391,16 @@ class KehoteLokiTesti(Pohja):
         with contextlib.redirect_stderr(self.err):
             yo.kysy_tiivistys("ohje", "salainen sisalto", malli=UUSI, **self.yhteiset(vastaus("{}")))
         loki = self.err.getvalue()
-        self.assertIn("vastaus enintaan 1500, paattely enintaan 750", loki)
+        self.assertIn("vastaus enintaan 8000, paattely enintaan 2000", loki)
         self.assertNotIn("salainen sisalto", loki)
+
+    def test_tiivistys_paattely_max_none_kayttaa_tiivistyksen_ylarajaa(self):
+        # suora kutsu paattely_max=None (ei asetusta): ei TypeErroria, paattely TIIVISTYS_PAATTELY_MAX
+        with contextlib.redirect_stderr(self.err):
+            yo.kysy_tiivistys("ohje", "data", malli=UUSI, paattely_max=None, **self.yhteiset(vastaus("{}")))
+        self.assertEqual(self.rungot[0]["reasoning"], {"max_tokens": yo.TIIVISTYS_PAATTELY_MAX, "exclude": True})
+        self.assertEqual(self.rungot[0]["max_tokens"], yo.TIIVISTYS_MAX_TOKENIA)
+        self.assertIn("paattely enintaan %d" % yo.TIIVISTYS_PAATTELY_MAX, self.err.getvalue())
 
 
 class LokiTesti(unittest.TestCase):
