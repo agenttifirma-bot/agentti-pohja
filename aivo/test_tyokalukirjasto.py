@@ -387,6 +387,19 @@ class Ajonaikainen(Pohja):
         koukku("open", ("data.csv", "r", 0))
         koukku("import", ("json.decoder",))
 
+    def test_avaus_ilman_proc_hakemistoa(self):
+        """macOS-polku: avattu kuvaaja verrataan tarkistettuun polkuun (laite ja i-solmu)."""
+        from unittest import mock
+        alkup = os.path.isdir
+        with mock.patch.object(tyokaluajo_lapsi.os.path, "isdir", lambda p: False if p == "/proc/self/fd" else alkup(p)):
+            avaa = tyokaluajo_lapsi._turva_builtins(str(self.tyokansio))["open"]
+        with avaa("data.csv") as f:
+            self.assertTrue(f.read().startswith("tuote"))
+        (self.tyokansio / "linkki.csv").symlink_to(self.ulkona)
+        for paha in ("linkki.csv", str(self.ulkona), "../ulkona.csv"):
+            with self.subTest(paha=paha), self.assertRaises(PermissionError):
+                avaa(paha)
+
     def test_istutettu_json_py_tyokansiossa_ei_lataudu(self):
         (self.tyokansio / "json.py").write_text("raise SystemExit(7)\n")
         tulos = self.aja_lahde("from json import dumps\ndef aja(syote, tyokansio):\n    return dumps([1])\n")

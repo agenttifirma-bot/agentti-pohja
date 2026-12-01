@@ -74,6 +74,7 @@ def _tee_sisalla(tyokansio, realpath=os.path.realpath, join=os.path.join, fspath
 
 
 def _koukku(tyokansio, exec_sallittu=1):
+    tyokansio = os.path.realpath(tyokansio)
     estetyt = tuple(ESTETYT_TAPAHTUMAT)
     sallitut = frozenset(SALLITUT_TUONNIT) | frozenset(KOKONAISET_MODUULIT)
     sisalla = _tee_sisalla(tyokansio)
@@ -125,6 +126,7 @@ def _rajat(aikaraja):
 
 
 def _turva_builtins(tyokansio):
+    tyokansio = os.path.realpath(tyokansio)
     turva = {k: v for k, v in vars(builtins).items() if k not in POISTETUT_BUILTINS}
     alkup_import = builtins.__import__
     alkup_open = builtins.open
@@ -132,7 +134,8 @@ def _turva_builtins(tyokansio):
     nimet = {m: frozenset(n) for m, n in SALLITUT_TUONNIT.items()}
     kokonaiset = frozenset(KOKONAISET_MODUULIT)
     moduulityyppi = type(sys)
-    realpath, readlink, sep = os.path.realpath, os.readlink, os.sep
+    realpath, readlink, sep, stat, fstat = os.path.realpath, os.readlink, os.sep, os.stat, os.fstat
+    proc_fd = os.path.isdir("/proc/self/fd")
 
     def tuo(nimi, globals=None, locals=None, fromlist=(), level=0):
         if level != 0 or (nimi not in kokonaiset and not (nimi in nimet and fromlist)):
@@ -156,12 +159,22 @@ def _turva_builtins(tyokansio):
         if isinstance(tiedosto, int) or not sisalla(tiedosto) or "opener" in k:
             raise Estetty("open")
         # O_NOFOLLOW: viimeinen osa ei saa olla symlinkki avaushetkella (vaihto tarkistuksen jalkeen).
-        f = alkup_open(join(tyokansio, fspath(tiedosto)), *a, opener=ei_symlinkkia, **k)
-        try:                              # avauksen jalkeen: kuvaajan todellinen polku
-            oikea = readlink("/proc/self/fd/%d" % f.fileno())
+        polku = join(tyokansio, fspath(tiedosto))
+        f = alkup_open(polku, *a, opener=ei_symlinkkia, **k)
+        # Avauksen jalkeen: kuvaajan todellinen polku (Linux /proc). Muualla (macOS) avattu tiedosto verrataan
+        # tarkistettuun realpathiin laitteen ja i-solmun perusteella.
+        try:
+            if proc_fd:
+                oikea = readlink("/proc/self/fd/%d" % f.fileno())
+                kelpaa = oikea == tyokansio or oikea.startswith(tyokansio + sep)
+            else:
+                oikea = realpath(polku)
+                a1, a2 = fstat(f.fileno()), stat(oikea)
+                kelpaa = (oikea == tyokansio or oikea.startswith(tyokansio + sep)) and \
+                    (a1.st_dev, a1.st_ino) == (a2.st_dev, a2.st_ino)
         except OSError:
-            oikea = ""
-        if not (oikea == tyokansio or oikea.startswith(tyokansio + sep)):
+            kelpaa = False
+        if not kelpaa:
             f.close()
             raise Estetty("open")
         return f
