@@ -1,0 +1,1 @@
+- tyokalukirjasto: uusi lataaja (aivo/tyokalukirjasto.py), joka hyväksyy kirjaston vain, jos sen HEAD-sha on kuitattu, tarkistaa työkalujen syntaksipuun ja ajaa työkalun erillisessä prosessissa työkansioon rajattuna; tulos kirjoitetaan JSON-tiedostoon. Lisäksi yksikön malli systemd/aivo-tyokalu-ajo.service.mall (ei asenneta). Miksi: työkalukirjasto v0:n osa 2 (A1175).
