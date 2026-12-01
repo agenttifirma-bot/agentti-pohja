@@ -37,6 +37,15 @@ class Polut(unittest.TestCase):
         self.assertEqual(sarjoitus.tehtavan_repot("kirjoita aanikirja"), [])
         self.assertEqual(sarjoitus.tehtavan_repot("mcp-model-router-npm"), [])   # nimen osa ei ole repo
 
+    def test_docs_polku_ei_ole_agentti_pohjaa(self):
+        self.assertEqual(sarjoitus.tehtavan_repot("kirjoita koulu/git-tiimityo-harjoitukset.md ja aanikirjat/matka/M1.md"), [])
+        self.assertEqual(sarjoitus.tehtavan_repot("uusi tiedosto claudejono/uusi_moduuli.py"), ["agentti-pohja"])
+
+    def test_docs_tehtava_ei_jaa_pr_rajaan(self):
+        viisi = avoimet(*[(n, ["x/%d.py" % n]) for n in range(1, 6)])
+        teksti = "Kirjoita koulu/git-tiimityo-harjoitukset.md: miten PR avataan ja katselmoidaan."
+        self.assertEqual(sarjoitus.tarkista(teksti, viisi), (None, ""))
+
     def test_pr_tehtava_vain_isoilla(self):
         self.assertTrue(sarjoitus.on_pr_tehtava("Yksi PR."))
         self.assertTrue(sarjoitus.on_pr_tehtava("avaa PR:n"))

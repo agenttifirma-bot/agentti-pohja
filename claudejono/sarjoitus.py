@@ -9,15 +9,18 @@ Saannot (tarkista()):
 2. Jos tehtavan mainitsema tiedosto on avoimessa PR:ssa, jota tehtava ei jatka: tehtava odottaa (jaa jonoon ilman tulosta).
 3. Jos repossa on RAJA_AVOIMIA tai enemman avoimia PR:ia eika tehtava jatka niista mitaan: tehtava odottaa.
 
-Kohde: tehtavassa nimetyt repot (pr_kutsu.REPOT); jos repoa ei nimeta mutta tehtava mainitsee koodipolkuja, OLETUS_REPO.
+Kohde: tehtavassa nimetyt repot (OLETUS_REPOT); jos repoa ei nimeta mutta tehtava mainitsee polun, jonka hakemisto on
+agentti-pohjassa, OLETUS_REPO. Muut (esim. docs-repon koulu/-polut) eivat kuulu sarjoitukseen.
 Sarjoitus koskee vain PR-tehtavia (teksti mainitsee PR:n) ja vain Claude-reittia (ajuri.aja).
 Lukuvirhe (verkko, raja, JSON) ei esta ajoa: sarjoitus on ruuhkan ehkaisy, ei turvaraja (PR-tyokalun omat rajat
 pysyvat). Virheesta kirjataan vain tyypin nimi.
 """
 import re
+from pathlib import Path
 
 RAJA_AVOIMIA = 5            # avoimia PR:ia per repo (A1174); vanha PR-jarru (silmukka.PR_JARRU_RAJA) koskee vain suunnittelua
 OLETUS_REPO = "agentti-pohja"
+REPO_JUURI = Path(__file__).resolve().parent.parent   # agentti-pohjan juuri, josta ajuri ajetaan
 OMISTAJA = "tonyweckstrom1987"
 OLETUS_REPOT = ("agentti-pohja", "mcp-model-router", "ai-pr-reviewer-action", "llm-stopcheck", "ideapankki", "evalkit",
                 "kauppatiimi", "mcp-doctor", "llm-cassette")
@@ -49,8 +52,19 @@ def tehtavan_polut(teksti):
     return tulos
 
 
-def tehtavan_repot(teksti, repot=OLETUS_REPOT):
-    """Nimetyt repot tekstin jarjestyksessa; jos ei yhtaan mutta koodipolkuja on, [OLETUS_REPO]; muuten []."""
+def _agentti_pohjan_polku(polku, juuri):
+    """Polun hakemisto on olemassa agentti-pohjassa (uusikin tiedosto olemassa olevaan hakemistoon kelpaa).
+    Docs-repon polut (esim. koulu/, aanikirjat/) eivat osu, joten docs-tehtava ei joudu agentti-pohjan PR-rajaan."""
+    if "/" not in polku:
+        return False
+    try:
+        return (Path(juuri) / polku).parent.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def tehtavan_repot(teksti, repot=OLETUS_REPOT, juuri=None):
+    """Nimetyt repot tekstin jarjestyksessa; jos ei yhtaan mutta agentti-pohjan koodipolkuja on, [OLETUS_REPO]; muuten []."""
     teksti = teksti or ""
     loydetyt = []
     for r in repot:
@@ -59,7 +73,8 @@ def tehtavan_repot(teksti, repot=OLETUS_REPOT):
             loydetyt.append((m.start(), r))
     if loydetyt:
         return [r for _, r in sorted(loydetyt)]
-    return [OLETUS_REPO] if tehtavan_polut(teksti) else []
+    juuri = REPO_JUURI if juuri is None else juuri
+    return [OLETUS_REPO] if any(_agentti_pohjan_polku(p, juuri) for p in tehtavan_polut(teksti)) else []
 
 
 def viitatut_prt(teksti):
@@ -71,12 +86,12 @@ def sama_tiedosto(tehtavan, pr_n):
     return pr_n == tehtavan or pr_n.endswith("/" + tehtavan)
 
 
-def tarkista(teksti, hae_avoimet, raja=RAJA_AVOIMIA, repot=OLETUS_REPOT):
+def tarkista(teksti, hae_avoimet, raja=RAJA_AVOIMIA, repot=OLETUS_REPOT, juuri=None):
     """(syy, huom): syy = miksi tehtava odottaa (None = saa alkaa); huom = lukuvirheen tyyppi tai "".
     hae_avoimet(repo) -> lista {"nro": int, "tiedostot": [polku, ...]} (voi nostaa poikkeuksen)."""
     if not on_pr_tehtava(teksti):
         return None, ""
-    kohteet = tehtavan_repot(teksti, repot)
+    kohteet = tehtavan_repot(teksti, repot, juuri)
     if not kohteet:
         return None, ""
     polut = tehtavan_polut(teksti)
