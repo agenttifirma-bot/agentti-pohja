@@ -297,6 +297,12 @@ class Syntaksipuu(unittest.TestCase):
             with self.subTest(lahde=lahde):
                 self.hylatty(lahde)
 
+    def test_nimet_tarkistetaan_kokonaan(self):
+        """Rivinvaihto nimen lopussa ei kelpaa (re.match + $ hyvaksyisi sen)."""
+        with self.assertRaises(tk.Hylatty):
+            tk.tarkista_maarittely("t", {"nimi": "t", "kuvaus": "x", "syotteet": {"a\n": {"tyyppi": "teksti"}}})
+        self.assertIsNone(tk.SHA.fullmatch("a" * 40 + "\n"))
+
     def test_aja_funktio_vaaditaan(self):
         with self.assertRaises(tk.Hylatty):
             tk.tarkista_lahde("t", "import json\n")

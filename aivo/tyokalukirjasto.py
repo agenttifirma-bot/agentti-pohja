@@ -75,9 +75,9 @@ KIELLETYT_ATTRIBUUTIT = frozenset(("os", "sys", "modules", "builtins", "codecs",
                                    "tb_frame", "tb_next", "func_globals", "subprocess", "socket", "gi_code", "cr_code",
                                    "ag_code", "f_code", "gi_yieldfrom", "cr_await", "ag_await", "operator", "enum",
                                    "bltns", "format", "format_map"))   # str.format lukee __-attribuutteja
-NIMI = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-SHA = re.compile(r"^[0-9a-f]{40}$")
-TYYPPI = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
+NIMI = re.compile(r"[a-z][a-z0-9_]{0,39}")
+SHA = re.compile(r"[0-9a-f]{40}")
+TYYPPI = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}")
 SYOTETYYPIT = ("polku", "teksti", "luku")
 LAPSI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tyokaluajo_lapsi.py")
 
@@ -132,7 +132,7 @@ def lue_kuittaukset(polku):
     kuitatut = set()
     for rivi in rivit:
         osat = rivi.split()
-        if len(osat) == 2 and osat[0].lower() in ("kylla", "kyll\u00e4") and SHA.match(osat[1].lower()):
+        if len(osat) == 2 and osat[0].lower() in ("kylla", "kyll\u00e4") and SHA.fullmatch(osat[1].lower()):
             kuitatut.add(osat[1].lower())
     return kuitatut
 
@@ -160,7 +160,7 @@ def _git(kirjasto, *argit, syote=None):
 
 def kirjaston_sha(kirjasto):
     sha = _git(kirjasto, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii", "replace").strip()
-    if not SHA.match(sha):
+    if not SHA.fullmatch(sha):
         raise Hylatty("kirjaston HEAD-sha ei kelpaa")
     return sha
 
@@ -177,7 +177,7 @@ def _objekti(kirjasto, tyyppi, oid, raja=MAX_LAHDE + MAX_MAARITTELY):
 
 def _commitin_puu(kirjasto, sha):
     otsake = _objekti(kirjasto, "commit", sha).split(b"\n", 1)[0]
-    m = re.match(rb"^tree ([0-9a-f]{40})$", otsake)
+    m = re.fullmatch(rb"tree ([0-9a-f]{40})", otsake)
     if not m:
         raise Hylatty("kirjaston commit ei kelpaa")
     return m.group(1).decode("ascii")
@@ -232,7 +232,7 @@ def tarkista_maarittely(nimi, data):
     if not isinstance(syotteet, dict):
         raise Hylatty("%s: tyokalu.json: syotteet ei ole olio" % nimi)
     for kentta, kuvaus in syotteet.items():
-        if not NIMI.match(str(kentta)) or not isinstance(kuvaus, dict):
+        if not NIMI.fullmatch(str(kentta)) or not isinstance(kuvaus, dict):
             raise Hylatty("%s: tyokalu.json: syotteen nimi tai kuvaus ei kelpaa" % nimi)
         if set(kuvaus) - {"tyyppi", "pakollinen", "kuvaus"} or kuvaus.get("tyyppi") not in SYOTETYYPIT:
             raise Hylatty("%s: tyokalu.json: syotteen %s tyyppi ei kelpaa" % (nimi, kentta))
@@ -288,7 +288,7 @@ def lataa(kirjasto=OLETUS_KIRJASTO, kuittaus=OLETUS_KUITTAUS):
         raise Hylatty("kirjastossa ei ole kansiota tyokalut/")
     tyokalut = {}
     for nimi, (tila, oid) in sorted(_puu(kirjasto, juuri["tyokalut"][1]).items()):
-        if tila != "40000" or not NIMI.match(nimi):
+        if tila != "40000" or not NIMI.fullmatch(nimi):
             raise Hylatty("tyokalut/: kelvoton merkinta")
         sisalto = _puu(kirjasto, oid)
         for tiedosto in ("tyokalu.json", "tyokalu.py"):
@@ -406,7 +406,7 @@ def aja(tyokalu, syote, tyokansio, tuloskansio, aikaraja=OLETUS_AIKARAJA):
         sisalto.update(tila="ok", tulos=vastaus.get("tulos"))
     else:
         tyyppi = vastaus.get("tyyppi")
-        sisalto.update(tila="virhe", tyyppi=tyyppi if isinstance(tyyppi, str) and TYYPPI.match(tyyppi) else "tuntematon")
+        sisalto.update(tila="virhe", tyyppi=tyyppi if isinstance(tyyppi, str) and TYYPPI.fullmatch(tyyppi) else "tuntematon")
     polku = _kirjoita_tulos(tuloskansio, tyokalu.nimi, tyokalu.sha, sisalto)
     loki.info("tyokalu=%s tila=%s tyyppi=%s", tyokalu.nimi, sisalto["tila"], sisalto.get("tyyppi", "-"))
     return sisalto["tila"], polku
