@@ -39,6 +39,9 @@ SYOTE_KIINTEA = ("SyoteVirhe: vakiot ja %d-luvut seka PolkuVirhe-/tyokaluvirhevi
 TAUSTA_KIINTEA = "TaustaVirhe ja aliluokat: vakiot, type(e).__name__ ja HakuVirhe-koodi (ks. HAKU_KOODI)"
 HTTP_KOODI = "vain HTTP-tilakoodi e.code (kokonaisluku), ei viestia eika vastauksen runkoa"
 SALLITUT = {
+    ("aivo/tyokalukirjasto.py", "main", "Hylatty", "prosentti"):
+        (1, OMA_VIRHE + "; lataajan hylkaysviesti: vakiot, sha[:8], type(e).__name__ seka NIMI-saannon (a-z0-9_) "
+            "tarkistamat tyokalu- ja kenttanimet ja kuitatun lahteen tuontinimet; ei tyokalun ajon dataa"),
     ("aivo/agentti/tyokalut.py", "suorita", "(PolkuVirhe, TyokaluVirhe)", "str"):
         (1, OMA_VIRHE + "; tyokalun tulos mallille, muut poikkeukset vain tyypin nimella"),
     ("aivo/chat.py", "tee_kasittelija.K.do_GET", "ChatVirhe", "str"): (1, OMA_VIRHE + "; HTTP 400 -vastaus"),
