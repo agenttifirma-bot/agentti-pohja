@@ -250,6 +250,18 @@ class PoistoTesti(Pohja):
         s, _, _ = self.poista(nyt, kid)                           # lukko vapaa: onnistuu
         self.assertEqual(s, 200)
 
+    def test_puuttuva_indeksikansio_antaa_virheen_eika_poista_mitaan(self):
+        kid = self.uusi("yksityinen", "Keksitty indeksiton asia")
+        nyt = self.uusi("yksityinen")
+        tee_tiivistelma(self.yks, kid, "Keksitty indeksiton asia")
+        shutil.rmtree(self.yks / "indeksi")
+        s, d, loki = self.poista(nyt, kid)
+        self.assertEqual((s, d), (500, {"virhe": "poisto ep\u00e4onnistui (PoistoVirhe)"}))
+        self.assertIn("keskustelun poisto epaonnistui (PoistoVirhe)", loki)
+        self.assertNotIn(kid, loki)
+        self.assertTrue((self.yks / "chat" / (kid + ".jsonl")).exists())
+        self.assertEqual(len(tiivistelma.luettele(self.yks / "tiivistelmat")), 1)
+
 
 class SivuTesti(unittest.TestCase):
     def test_sivulla_poistopainike_vahvistus_ja_kapea_naytto(self):
@@ -338,6 +350,105 @@ class YksikkoTesti(unittest.TestCase):
                 self.assertEqual(keskustelun_poisto.poista(ks, kid), 0)
             self.assertEqual(loki.read_text(), "{rikki\n")
             self.assertFalse((juuri / "chat" / (kid + ".jsonl")).exists())
+
+
+class OsittaispoistoTesti(unittest.TestCase):
+    """Tarkastajan loydos (#511, 2d5d3aa): jos tiivistelmakansio on olemassa mutta indeksikansiota ei loydy
+    turvallisesti, poisto ei saa poistaa tiivistelmia eika keskustelua (fail-closed)."""
+
+    def valmistele(self, tiiv_nimi="tiivistelmat"):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        juuri = Path(self.d.name) / "alue"
+        for k in ("chat", tiiv_nimi, "indeksi"):
+            (juuri / k).mkdir(mode=0o700, parents=True)
+        os.chmod(juuri, 0o700)
+        ks = chat.Keskustelut(juuri / "chat")
+        kid = ks.uusi()
+        ks.lisaa(kid, "tony", "Keksitty osittaispoistoasia")
+        viestit = tiivistelma.lue_keskustelu(juuri / "chat" / (kid + ".jsonl"))
+        kohta = {"id": 1, "tyyppi": "fakta", "tony_sanoi": ["Keksitty osittaispoistoasia"],
+                 "tulkinta": "Keksitty " + SANA, "viestit": [0], "tila": "ehdotus"}
+        tiivistelma.tallenna(juuri / tiiv_nimi, tiivista_yksityinen.rakenna(kid, 0, 0, viestit, [kohta], NYT), viestit)
+        return juuri, ks, kid
+
+    def assertMitaanEiPoistettu(self, juuri, ks, kid, tiiv_nimi="tiivistelmat"):
+        self.assertTrue((juuri / "chat" / (kid + ".jsonl")).exists())
+        self.assertEqual(len(tiivistelma.luettele(juuri / tiiv_nimi)), 1)
+
+    def test_indeksikansio_puuttuu(self):
+        juuri, ks, kid = self.valmistele()
+        os.rmdir(juuri / "indeksi")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(keskustelun_poisto.PoistoVirhe):
+                keskustelun_poisto.poista(ks, kid)
+        self.assertMitaanEiPoistettu(juuri, ks, kid)
+
+    def test_indeksi_on_linkki(self):
+        juuri, ks, kid = self.valmistele()
+        muualla = Path(self.d.name) / "muualla"
+        os.rename(juuri / "indeksi", muualla)
+        os.symlink(muualla, juuri / "indeksi")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(keskustelun_poisto.PoistoVirhe):
+                keskustelun_poisto.poista(ks, kid)
+        self.assertMitaanEiPoistettu(juuri, ks, kid)
+
+    def test_tiivistelmakansio_nimetty_toisin(self):
+        juuri, ks, kid = self.valmistele("muistot")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(keskustelun_poisto.PoistoVirhe):
+                keskustelun_poisto.poista(ks, kid, str(juuri / "muistot"))
+        self.assertMitaanEiPoistettu(juuri, ks, kid, "muistot")
+
+    def test_tiivistelmakansio_puuttuu_kokonaan_keskustelu_poistuu(self):
+        juuri, ks, kid = self.valmistele()
+        shutil.rmtree(juuri / "tiivistelmat")
+        shutil.rmtree(juuri / "indeksi")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(keskustelun_poisto.poista(ks, kid), 0)
+        self.assertFalse((juuri / "chat" / (kid + ".jsonl")).exists())
+        self.assertFalse(os.path.lexists(juuri / "indeksi"))      # puuttuvaa ei luoda
+
+    def test_tiivistelmakansio_linkki_hylataan_ennen_poistoa(self):
+        juuri, ks, kid = self.valmistele()
+        muualla = Path(self.d.name) / "tiiv-muualla"
+        os.rename(juuri / "tiivistelmat", muualla)
+        os.symlink(muualla, juuri / "tiivistelmat")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(keskustelun_poisto.PoistoVirhe):
+                keskustelun_poisto.poista(ks, kid)
+        self.assertTrue((juuri / "chat" / (kid + ".jsonl")).exists())
+        self.assertEqual(len(tiivistelma.luettele(muualla)), 1)
+
+
+class RakennusTesti(unittest.TestCase):
+    """Loydos L3: poiston uudelleenrakennus (Alue('poisto', ...)) tuottaa saman FTS-sisallon kuin tiivistysajon
+    alueen oma maarittely (yksityinen_alue / tyokalualue)."""
+
+    def test_poiston_rakennus_vastaa_tiivistysajon_rakennusta(self):
+        from aivo import tyokalualue
+        for nimi, tee_alue in (("yksityinen", yksityinen_alue.yksityinen_alue), ("tyokalu", tyokalualue.tyokalualue)):
+            with self.subTest(alue=nimi), tempfile.TemporaryDirectory() as d:
+                juuri = Path(d) / "alue"
+                a = tee_alue(juuri)
+                a.valmista()
+                ks = chat.Keskustelut(juuri / "chat")
+                kid = ks.uusi()
+                ks.lisaa(kid, "tony", "Keksitty rakennusasia")
+                tee_tiivistelma(juuri, kid, "Keksitty rakennusasia")
+
+                def sisalto():
+                    db = sqlite3.connect(str(juuri / "indeksi" / haku.INDEKSI_NIMI))
+                    try:
+                        return sorted(db.execute("select teksti, tunnus, nro from pala"))
+                    finally:
+                        db.close()
+                haku.rakenna(a)
+                odotettu = sisalto()
+                self.assertTrue(odotettu)
+                keskustelun_poisto._rakenna_haku(juuri / "tiivistelmat", juuri / "indeksi")
+                self.assertEqual(sisalto(), odotettu)
 
 
 if __name__ == "__main__":

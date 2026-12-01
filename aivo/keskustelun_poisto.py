@@ -7,7 +7,10 @@ Tony poistaa yhden keskustelun kerrallaan tietoisesti (vahvistus sivulla ja palv
       uudelleen jaljelle jaaneista tiivistelmista, aivo/haku.py),
   (c) tiivistyksen tilatiedoston (indeksi/tiivista-tila.json) yrityskerrat, joiden avain alkaa "kid:".
 
-Puuttuva osa (ei tiivistelmia, ei indeksia, ei tilatiedostoa) ei kaada poistoa. Muisti poistetaan ensin ja keskustelu
+Puuttuva osa (ei tiivistelmia, ei indeksia, ei tilatiedostoa) ei kaada poistoa. Poikkeus (fail-closed, #511
+tarkastus): jos tiivistelmakansio on olemassa mutta sen indeksikansiota ei loydy turvallisesti (kansion nimi ei ole
+`tiivistelmat`, `indeksi` puuttuu tai on linkki), mitaan ei poisteta ja kutsuja saa PoistoVirheen. Muuten
+tiivistelmat poistuisivat ilman lukkoa ja FTS-indeksiin jaisi poistettua tekstia. Muisti poistetaan ensin ja keskustelu
 viimeisena: jos jokin vaihe epaonnistuu, keskustelu jaa listaan ja poiston voi yrittaa uudelleen.
 
 Poisto pitaa tiivistyksen lukkoa (indeksi/tiivista.lukko, sama flock kuin aivo/tiivista_*.py), joten kaynnissa oleva
@@ -169,6 +172,12 @@ def poista(keskustelut, kid, tiivistelmat=None, odotus=None):
     meta = keskustelut._meta_polku(kid)
     tiiv = tiivistelmakansio(keskustelut.data, tiivistelmat)
     indeksi = _indeksikansio(tiiv)
+    if tiiv is not None and os.path.lexists(tiiv):
+        # Muistia on: poisto vaatii lukon ja indeksien siivouksen. Ilman niita ei poisteta mitaan (fail-closed).
+        if tiiv.is_symlink() or not tiiv.is_dir():
+            raise PoistoVirhe("tiivistelmakansio on linkki tai ei kansio")
+        if indeksi is None:
+            raise PoistoVirhe("tiivistelmien indeksikansiota ei loydy turvallisesti")
     odotus = LUKKO_ODOTUS_S if odotus is None else odotus
     fd = _lukitse(indeksi, odotus) if indeksi is not None else None
     try:
