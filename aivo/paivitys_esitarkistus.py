@@ -185,8 +185,34 @@ sys.stdout.write(json.dumps(_tulos))
 '''
 
 
+# LukuVirheen syyt kiintealla tekstilla. Tulosteeseen menee vain taman taulukon teksti, ei poikkeuksen
+# viestia (poikkeustekstivartija test/test_aivo_poikkeusteksti.py): polkuja, nimia tai arvoja ei nayteta.
+LUKUSYYT = {
+    "execstart": "ExecStart-rivia ei voitu jasentaa",
+    "show:Environment": "systemctl show -p Environment epaonnistui",
+    "show:EnvironmentFiles": "systemctl show -p EnvironmentFiles epaonnistui",
+    "show:ExecStart": "systemctl show -p ExecStart epaonnistui",
+    "environment": "Environment ei jasenny (lainausmerkit)",
+    "jatkorivi": "EnvironmentFilen AIVO_-rivi jatkuu seuraavalle riville (ei tuettu)",
+    "tiedostot": "EnvironmentFiles-rivia ei voitu jasentaa",
+    "puuttuu": "pakollinen EnvironmentFile puuttuu (systemctl show -p EnvironmentFiles)",
+    "oikeus": "EnvironmentFilea ei voitu lukea: PermissionError (aja rootina)",
+    "luku": "EnvironmentFilea ei voitu lukea: OSError (aja rootina)",
+}
+LUKUSYY_TUNTEMATON = "asetuksia ei voitu lukea"
+
+
 class LukuVirhe(Exception):
-    """Asetuksia ei voitu lukea. Viesti ei sisalla arvoja."""
+    """Asetuksia ei voitu lukea. koodi on LUKUSYYT-avain; tulosteeseen menee vain LUKUSYYT[koodi]."""
+
+    def __init__(self, koodi):
+        super().__init__(koodi)
+        self.koodi = koodi if koodi in LUKUSYYT else None
+
+
+def lukusyy(koodi):
+    """LukuVirheen koodi -> kiintea teksti LUKUSYYT-taulukosta."""
+    return LUKUSYYT.get(koodi, LUKUSYY_TUNTEMATON)
 
 
 def aja(komento):
@@ -421,7 +447,7 @@ def chat_argv(exec_start):
         try:
             tulos.append(shlex.split(m.group(1)))
         except ValueError:
-            raise LukuVirhe("ExecStart-rivia ei voitu jasentaa (ValueError)")
+            raise LukuVirhe("execstart")
     return tulos
 
 
@@ -471,7 +497,7 @@ def _show(yksikko, ominaisuus, ajuri):
 def _show_pakko(yksikko, ominaisuus, ajuri):
     ulos = _show(yksikko, ominaisuus, ajuri)
     if ulos is None:
-        raise LukuVirhe("systemctl show -p %s epaonnistui" % ominaisuus)
+        raise LukuVirhe("show:" + ominaisuus)
     return ulos
 
 
@@ -486,7 +512,7 @@ def jasenna_environment(teksti):
     try:
         osat = shlex.split(teksti or "")
     except ValueError:
-        raise LukuVirhe("Environment ei jasenny (lainausmerkit)")
+        raise LukuVirhe("environment")
     tulos = {}
     for osa in osat:
         nimi, sep, arvo = osa.partition("=")
@@ -507,7 +533,7 @@ def jasenna_aivo_rivit(rivit):
         if not m:
             continue
         if m.group(2).endswith("\\"):
-            raise LukuVirhe("EnvironmentFile: %s jatkuu seuraavalle riville (ei tuettu)" % m.group(1))
+            raise LukuVirhe("jatkorivi")
         tulos[m.group(1)] = _poista_lainaus(m.group(2).strip())
     return tulos
 
@@ -521,7 +547,7 @@ def ymparistotiedostot(teksti):
             continue
         m = TIEDOSTO_RE.fullmatch(rivi)
         if not m:
-            raise LukuVirhe("EnvironmentFiles-rivia ei voitu jasentaa")
+            raise LukuVirhe("tiedostot")
         tulos.append((m.group(1), m.group(2) == "yes"))
     return tulos
 
@@ -536,9 +562,11 @@ def lue_yksikko(yksikko, ajuri, lukija):
         except FileNotFoundError:
             if valinnainen:
                 continue
-            raise LukuVirhe("EnvironmentFile %s puuttuu" % polku)
-        except OSError as e:
-            raise LukuVirhe("EnvironmentFile %s: %s (aja rootina)" % (polku, type(e).__name__))
+            raise LukuVirhe("puuttuu")
+        except PermissionError:
+            raise LukuVirhe("oikeus")
+        except OSError:
+            raise LukuVirhe("luku")
         env.update(jasenna_aivo_rivit(rivit))
     return {"env": env, "argv": chat_argv(_show_pakko(yksikko, "ExecStart", ajuri))}
 
@@ -643,8 +671,8 @@ def ymparisto_tarkistukset(git, uusi, ajuri, lukija, lapsi, valitut=()):
     rivit, asennetut, asetukset, virheet = [], [], {}, {}
     try:
         tunnetut = chat_valitsimet(git.lahde(uusi, "aivo/chat.py") or "")
-    except ValueError as e:
-        rivit.append(("VIKA", "uuden chat.py:n valitsimet", "argparse-maarittelya ei voitu lukea (%s)" % e))
+    except ValueError:
+        rivit.append(("VIKA", "uuden chat.py:n valitsimet", "argparse-maarittelya ei voitu lukea"))
         return rivit, None
     env_valitsin = {v.ymparisto: s for s, v in tunnetut.items() if v.ymparisto and s.startswith("--")}
     tarkistukset, kuvaukset = [], {}
@@ -663,8 +691,9 @@ def ymparisto_tarkistukset(git, uusi, ajuri, lukija, lapsi, valitut=()):
         try:
             a = lue_yksikko(yksikko, ajuri, lukija)
         except LukuVirhe as e:
-            rivit.append(("VIKA", "ymparisto " + yksikko, str(e)))
-            virheet[yksikko] = str(e)
+            syy = lukusyy(e.koodi)
+            rivit.append(("VIKA", "ymparisto " + yksikko, syy))
+            virheet[yksikko] = syy
             continue
         a["val"] = {}
         if yksikko == CHAT:

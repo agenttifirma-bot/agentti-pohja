@@ -422,7 +422,7 @@ class Ymparistotiedosto(unittest.TestCase):
         rc, ulos = ajo(oikea(tiedostot=CHAT_ENV), UUSI,
                        tiedostot={"/etc/aivo/chat.env": PermissionError(13, KANARIA)})
         self.assertEqual(rc, 1)
-        self.assertIn("VIKA ymparisto aivo-chat.service: EnvironmentFile /etc/aivo/chat.env: PermissionError", ulos)
+        self.assertIn("VIKA ymparisto aivo-chat.service: EnvironmentFilea ei voitu lukea: PermissionError", ulos)
         self.assertIn("VIKA valmius paluupolut: asetuksia ei voitu lukea (aivo-chat.service)", ulos)
         self.assertNotIn(KANARIA, ulos)
 
@@ -431,13 +431,13 @@ class Ymparistotiedosto(unittest.TestCase):
         self.assertEqual(rc, 0, ulos)                 # valinnainen.env puuttuu: ei virhe
         rc, ulos = ajo(oikea(tiedostot=CHAT_ENV), UUSI)
         self.assertEqual(rc, 1)
-        self.assertIn("EnvironmentFile /etc/aivo/chat.env puuttuu", ulos)
+        self.assertIn("VIKA ymparisto aivo-chat.service: pakollinen EnvironmentFile puuttuu", ulos)
 
     def test_jatkorivi_on_vika(self):
         rc, ulos = ajo(oikea(tiedostot=CHAT_ENV), UUSI,
                        tiedostot={"/etc/aivo/chat.env": "AIVO_LISAPALAT=ky\\\nsy\n"})
         self.assertEqual(rc, 1)
-        self.assertIn("AIVO_LISAPALAT jatkuu seuraavalle riville", ulos)
+        self.assertIn("VIKA ymparisto aivo-chat.service: EnvironmentFilen AIVO_-rivi jatkuu seuraavalle riville", ulos)
 
     def test_oletuslukija_palauttaa_vain_aivo_rivit(self):
         with tempfile.TemporaryDirectory() as d:
@@ -486,7 +486,7 @@ class Valitsimet(unittest.TestCase):
         v.tiedostot[UUSI]["aivo/chat.py"] = "ap.add_argument('--a', choices=5)\n"
         rc, ulos = ajo(v, UUSI)
         self.assertEqual(rc, 1)
-        self.assertIn("VIKA uuden chat.py:n valitsimet: argparse-maarittelya ei voitu lukea (TypeError)", ulos)
+        self.assertIn("VIKA uuden chat.py:n valitsimet: argparse-maarittelya ei voitu lukea", ulos)
 
 
 class Lapsi(unittest.TestCase):
