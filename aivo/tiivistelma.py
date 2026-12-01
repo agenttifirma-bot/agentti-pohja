@@ -25,9 +25,14 @@ from pathlib import Path
 
 VERSIO = 1
 TYYPIT = ("ohje", "mieltymys", "avoin", "fakta")
+# Aihekohta (A1152): keskusteluosan aihe ja lopputulos. Vain yksityisen alueen tiivistys antaa tyypit=TYYPIT_YKSITYINEN;
+# oletus (tyokalualue, CLI) on TYYPIT, joten tyokalualueen tiivistys ei hyvaksy aihekohtaa eika muutu.
+AIHE = "aihe"
+TYYPIT_YKSITYINEN = TYYPIT + (AIHE,)
 TILAT = ("ehdotus", "voimassa", "vanhentunut", "tulkinta-vain")
 MAX_LAINAUS = 500
 MAX_TULKINTA = 300
+MAX_AIHE = 400               # aihekohdan tulkinta (mista puhuttiin, mihin paadyttiin, mika jai auki)
 MAX_KOHDAT = 20
 MAX_LAINAUKSIA = 10          # lainauksia per kohta
 MAX_VIESTEJA = 50            # viesti-indeksia per kohta
@@ -146,12 +151,14 @@ def _lainaus_ok(lainaus, viestit, indeksit):
     return any(viestit[i]["rooli"] == "tony" and lainaus in viestit[i]["teksti"] for i in indeksit)
 
 
-def jasenna_kohta(d, viestit, nimi="kohta"):
-    """Tarkistaa yhden kohdan. Palauttaa puhdistetun kopion; virheessa TiivistelmaVirhe."""
+def jasenna_kohta(d, viestit, nimi="kohta", tyypit=TYYPIT):
+    """Tarkistaa yhden kohdan. Palauttaa puhdistetun kopion; virheessa TiivistelmaVirhe.
+    `tyypit`: sallitut tyypit (oletus TYYPIT; yksityinen alue antaa TYYPIT_YKSITYINEN). Aihekohdan tulkinta saa olla
+    enintaan MAX_AIHE merkkia, muiden MAX_TULKINTA."""
     _tarkista_kentat(d, KOHTAKENTAT_PAKOLLISET, (), nimi)
     if not _on_int(d["id"]) or d["id"] < 1:
         raise TiivistelmaVirhe("%s: id pitaa olla positiivinen kokonaisluku" % nimi)
-    if d["tyyppi"] not in TYYPIT:
+    if d["tyyppi"] not in tyypit or d["tyyppi"] not in TYYPIT_YKSITYINEN:
         raise TiivistelmaVirhe("%s: tuntematon tyyppi" % nimi)
     if d["tila"] not in TILAT:
         raise TiivistelmaVirhe("%s: tuntematon tila" % nimi)
@@ -170,16 +177,18 @@ def jasenna_kohta(d, viestit, nimi="kohta"):
             raise TiivistelmaVirhe("%s: lainaus ei loydy sanasta sanaan Tonyn viestista" % nimi)
     if bool(lain) == (d["tila"] == "tulkinta-vain"):
         raise TiivistelmaVirhe("%s: tila tulkinta-vain kuuluu tasan kohdalle, jolla ei ole lainausta" % nimi)
+    raja = MAX_AIHE if d["tyyppi"] == AIHE else MAX_TULKINTA
     ulos = {"id": d["id"], "tyyppi": d["tyyppi"], "tony_sanoi": list(lain),
-            "tulkinta": puhdista_kehotteeseen(_teksti(d["tulkinta"], nimi + ".tulkinta", MAX_TULKINTA), MAX_TULKINTA),
+            "tulkinta": puhdista_kehotteeseen(_teksti(d["tulkinta"], nimi + ".tulkinta", raja), raja),
             "viestit": list(ind), "tila": d["tila"]}
     if not ulos["tulkinta"]:
         raise TiivistelmaVirhe("%s: tulkinta jai tyhjaksi puhdistuksessa" % nimi)
     return ulos
 
 
-def jasenna(raaka, viestit):
-    """Jasentaa tiivistelman (JSON-teksti tai dict) ja tarkistaa sen lahdeviesteja vasten. Palauttaa puhdistetun dictin."""
+def jasenna(raaka, viestit, tyypit=TYYPIT):
+    """Jasentaa tiivistelman (JSON-teksti tai dict) ja tarkistaa sen lahdeviesteja vasten. Palauttaa puhdistetun dictin.
+    `tyypit`: sallitut kohtatyypit (ks. jasenna_kohta)."""
     if isinstance(raaka, (str, bytes)):
         if len(raaka) > MAX_TIEDOSTO:
             raise TiivistelmaVirhe("tiivistelma on liian suuri")
@@ -208,7 +217,7 @@ def jasenna(raaka, viestit):
     kohdat = d["kohdat"]
     if not isinstance(kohdat, list) or len(kohdat) > MAX_KOHDAT:
         raise TiivistelmaVirhe("kohtia saa olla enintaan %d" % MAX_KOHDAT)
-    ulos_kohdat = [jasenna_kohta(k, viestit, "kohta %d" % (n + 1)) for n, k in enumerate(kohdat)]
+    ulos_kohdat = [jasenna_kohta(k, viestit, "kohta %d" % (n + 1), tyypit) for n, k in enumerate(kohdat)]
     if len({k["id"] for k in ulos_kohdat}) != len(ulos_kohdat):
         raise TiivistelmaVirhe("kohtien id:t eivat ole yksilollisia")
     for k in ulos_kohdat:
@@ -271,9 +280,15 @@ def _poistettu(kansio, tunnus):
         raise TiivistelmaVirhe("poistettujen loki on rikkinainen")
 
 
-def tallenna(kansio, raaka, viestit):
-    """Jasentaa ja tallentaa tiivistelman; palauttaa tunnuksen. Vaara tai poistettu tiivistelma hylataan."""
-    t = jasenna(raaka, viestit)
+def onko_tonyn_korjauksia(t):
+    """Tosi, jos jossakin kohdassa on Tonyn kirjoittama kentta (TONYN_KENTAT)."""
+    return any(isinstance(k, dict) and any(f in k for f in TONYN_KENTAT) for k in t.get("kohdat", []))
+
+
+def tallenna(kansio, raaka, viestit, tyypit=TYYPIT):
+    """Jasentaa ja tallentaa tiivistelman; palauttaa tunnuksen. Vaara tai poistettu tiivistelma hylataan.
+    Olemassa oleva tiivistelma korvataan vain, jos siina ei ole Tonyn korjauksia."""
+    t = jasenna(raaka, viestit, tyypit)
     tunnus = tunnus_tiivistelmalle(t)
     p = _kansio(kansio, luo=True)
     if _poistettu(p, tunnus):
@@ -284,7 +299,7 @@ def tallenna(kansio, raaka, viestit):
             vanha = lue(p, tunnus)
         except TiivistelmaVirhe:
             raise TiivistelmaVirhe("olemassa olevaa tiivistelmaa ei voi lukea, ei ylikirjoiteta")
-        if any(isinstance(k, dict) and any(f in k for f in TONYN_KENTAT) for k in vanha["kohdat"]):
+        if onko_tonyn_korjauksia(vanha):
             raise TiivistelmaVirhe("tiivistelmassa on Tonyn korjauksia, ei ylikirjoiteta")
     _kirjoita_600(polku, json.dumps(t, ensure_ascii=False, indent=1) + "\n")
     return tunnus

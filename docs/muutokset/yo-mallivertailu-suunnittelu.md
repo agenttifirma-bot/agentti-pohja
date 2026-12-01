@@ -1,0 +1,1 @@
+- aivo/mallivertailu: suunnittelusarja (6 avointa tehtävää), jonka Tony arvioi sokkona ilman mekaanista pisteytystä; --tehtavat komennoille aja, paketti ja taulukko, sarjan tarkistus ajokansiossa sekä mallien nimien peitto tuomarin syötteessä (A1155). Syy: aiempi vertailu mittasi oikeellisuutta, ei suunnittelun hyödyllisyyttä.
