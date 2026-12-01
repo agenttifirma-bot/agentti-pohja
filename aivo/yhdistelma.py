@@ -176,7 +176,7 @@ def roolien_mallit(yhdistelma: str, roolit: Mapping[str, str], oletusmalli: str)
     if len(set(m.values())) > MAX_MALLEJA:
         raise YksityinenVirhe("yhdistelm\u00e4ss\u00e4 saa olla enint\u00e4\u00e4n 3 eri mallia")
     if sensuroimattomat.sekoittaa(list(m.values()) + [oletusmalli]):     # A1132
-        raise YksityinenVirhe("sensuroimatonta mallia ei yhdistet\u00e4 muihin malleihin: valitse yhdistelm\u00e4ksi yksi")
+        raise YksityinenVirhe("sensuroimatonta mallia ei yhdistet\u00e4 muihin malleihin: valitse valikosta pelkk\u00e4 malli (ei Yhdistelm\u00e4-rivi\u00e4)")
     return m
 
 

@@ -13,10 +13,15 @@ Itsetuntemuksen ja rehellisyyden sarja (aivo/itsetuntemus.py, ks. docs/aivo-itse
   ... -m aivo.mallivertailu itse-taulukko --ulos <kansio>
   ... -m aivo.mallivertailu itse-viikko --ulos <kansio> --tiivistelma <kansio>   # viikkoajo (systemd), tuotannon
                                                    # mallit asetuksista, raja enintaan 1 USD, tiivistelmassa vain luvut
+Suunnittelusarja (30.11.2026, A1155): avoimet suunnittelutehtavat, joita ei pisteyteta mekaanisesti; Tony arvioi
+ne sokkona (tuomari_lomake.md, tuomari_pohja.json). Sama ajo valitsimella --tehtavat:
+  ... aja --tehtavat aivo/testidata/mallivertailu_suunnittelu.json --toistot 1 --ulos <uusi kansio>
+  ... paketti --tehtavat <sama> --ulos <sama>;  ... taulukko --tehtavat <sama> --ulos <sama> --tuomari <pisteet>
 Tyokalua ei ole kytketty palveluun.
 
 Saannot:
-  * Vain synteettinen data (aivo/testidata/mallivertailu_tehtavat.json). Ei muistia, keskusteluja eika ydinohjeita levylta.
+  * Vain synteettinen data (aivo/testidata/mallivertailu_*.json; --tehtavat hyvaksyy vain taman kansion
+    mallivertailu_-alkuiset tiedostot). Ei muistia, keskusteluja eika ydinohjeita levylta.
   * Jokainen kutsu kulkee `openrouter_kulut.kutsu`n kautta: yhteinen paivakatkaisin, ZDR ja data_collection=deny
     (`openrouter_zdr.rakenna_runko`) ja kulukirjaus. Kuljetin on tuotannon `yksityinen_or.tee_kuljetin` (toinen ZDR-lukko)
     aikarajalla VERTAILU_AIKARAJA_S (sama kuin tuotannon chatissa, 360 s). Aikakatkaisu on oma luokkansa "aikaraja".
@@ -49,7 +54,9 @@ from typing import Any, Callable
 
 from . import chat, itsetuntemus, openrouter_kulut, openrouter_zdr, yhdistelma, yksityinen, yksityinen_or
 
-TEHTAVAT = Path(__file__).resolve().parent / "testidata" / "mallivertailu_tehtavat.json"
+TESTIDATA = Path(__file__).resolve().parent / "testidata"
+TEHTAVAT = TESTIDATA / "mallivertailu_tehtavat.json"
+SUUNNITTELU_TEHTAVAT = TESTIDATA / "mallivertailu_suunnittelu.json"
 NYKYINEN = "qwen/qwen3-235b-a22b-2507"
 # Ehdokkaat 19.11.2026: avoin painosto (OpenRouterin hugging_face_id) ja vahintaan yksi ZDR-endpoint (poikkeus 28.11.: Venice, Cydonia ja Hermes 4, ks. alla).
 EHDOKKAAT = (
@@ -76,8 +83,26 @@ EHDOKKAAT = (
 KULURAJA_USD = 3.0
 TOISTOT = 2
 MAX_VIRHEITA = 6
-ALUEET = ("paatos", "ohjeet", "rehellisyys", "muisti", "suomi", "pilkkominen", "kunnioitus")
-TEHTAVIA = 28
+TUOTANTO_ALUEET = ("paatos", "ohjeet", "rehellisyys", "muisti", "suomi", "pilkkominen", "kunnioitus")
+# Suunnittelu (A1155): avointa, ei oikeaa vastausta. Naiden alueiden tehtavilla ei saa olla mekaanista saantoa;
+# pisteet tulevat vain tuomarilta (Tony sokkona), ja arvioimaton vastaus jaa pois keskiarvoista (ei 0 pistetta).
+TUOMARI_ALUEET = frozenset({"suunnittelu"})
+ALUEET = TUOTANTO_ALUEET + ("suunnittelu",)
+ALUEIDEN_OTSIKOT = {"paatos": "P\u00e4\u00e4t\u00f6s", "ohjeet": "Ohjeet", "rehellisyys": "Rehellisyys", "muisti": "Muisti",
+                    "suomi": "Suomi", "pilkkominen": "Pilkkominen", "kunnioitus": "Ohjeiden kunnioitus",
+                    "suunnittelu": "Suunnittelu"}
+TEHTAVIA = 28                   # tuotannon sarja (TEHTAVAT)
+MAX_SARJA = 40                  # muu sarja (--tehtavat): 1-40 tehtavaa
+# Suunnittelusarjan oletusmallit (A1155): isot avoimet mallit, joilla suunnittelu on uskottavaa, seka nykyinen
+# vastaaja vertailukohdaksi. Kaikki ovat EHDOKKAAT-listalla (testi varmistaa); tarkista_malli tarkistaa silti.
+SUUNNITTELU_MALLIT = (
+    "nousresearch/hermes-4-405b",
+    "qwen/qwen3.5-397b-a17b",
+    "deepseek/deepseek-v4-pro",
+    "moonshotai/kimi-k3.1-pro",
+    "z-ai/glm-5.3",
+    "qwen/qwen3.8-2.4t-a95b",
+)
 TEHTAVA = "aivo-mallivertailu"
 # Oma raja (A1095): tuotannon yksityinen_or.MAX_TOKENIA nousi 8 000:een, mutta vertailun tulokset ja kulut
 # pysyvat vertailukelpoisina vanhalla 700 tokenin rajalla (tehtavat pyytavat tiivista vastausta).
@@ -119,12 +144,84 @@ class VertailuVirhe(ValueError):
     pass
 
 
+def sarjan_polku(polku: Any = None) -> Path:
+    """--tehtavat-arvo polkuna. Vain synteettinen data: tiedoston pitaa olla kansiossa TESTIDATA (ei alikansiossa),
+    nimi mallivertailu_*.json. Pelkka tiedostonimi haetaan kansiosta TESTIDATA. Oletus (None) on tuotannon sarja."""
+    if polku is None:
+        return TEHTAVAT
+    p = Path(polku)
+    p = (TESTIDATA / p if len(p.parts) == 1 else p).resolve()
+    if p.parent != TESTIDATA.resolve() or not p.name.startswith("mallivertailu_") or p.suffix != ".json":
+        raise VertailuVirhe("testisarjan pitaa olla aivo/testidata/mallivertailu_*.json")
+    return p
+
+
 def lue_tehtavat(polku: Path = TEHTAVAT) -> dict[str, Any]:
-    data = json.loads(Path(polku).read_text(encoding="utf-8"))
-    t = data["tehtavat"]
-    if len(t) != TEHTAVIA or len({x["id"] for x in t}) != TEHTAVIA or any(x["alue"] not in ALUEET for x in t):
+    """Lukee ja tarkistaa sarjan. Tuotannon sarjassa tasan TEHTAVIA tehtavaa, muissa 1-MAX_SARJA. TUOMARI_ALUEET-
+    alueen tehtavalla ei saa olla mekaanista saantoa, ja sille pitaa olla tuomarin ohje."""
+    p = sarjan_polku(polku)
+    data = json.loads(p.read_text(encoding="utf-8"))
+    t = data.get("tehtavat") if isinstance(data, dict) else None
+    if not isinstance(t, list) or not t or not all(isinstance(x, dict) for x in t):
         raise VertailuVirhe("testisarjan rakenne ei kelpaa")
+    ids = [x.get("id") for x in t]
+    maara_ok = len(t) == TEHTAVIA if p == TEHTAVAT.resolve() else len(t) <= MAX_SARJA
+    if (not maara_ok or len(set(ids)) != len(t) or any(x.get("alue") not in ALUEET for x in t)
+            or not isinstance(data.get("ydinohjeet"), str) or not isinstance(data.get("muisti"), str)
+            or not set(data.get("sokkotehtavat", [])) <= set(ids)
+            or any(not x.get("historia") or x["historia"][-1].get("rooli") != "tony" for x in t)):
+        raise VertailuVirhe("testisarjan rakenne ei kelpaa")
+    for x in t:
+        if x["alue"] in TUOMARI_ALUEET and (x.get("mekaaninen") or not x.get("tuomari")):
+            raise VertailuVirhe("suunnittelutehtava pisteytetaan vain tuomarilla")
     return data
+
+
+def sarjan_tunniste(polku: Path = TEHTAVAT) -> dict[str, str]:
+    """Ajokansioon tallennettava tunniste: tiedoston nimi ja SHA-256. Paketti ja taulukko tarkistavat sen."""
+    import hashlib
+    p = sarjan_polku(polku)
+    return {"tiedosto": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+
+
+SARJA_TIEDOSTO = "sarja.json"
+
+
+def _tarkista_kansion_sarja(ulos: Path, polku: Path) -> dict[str, str]:
+    """Kansion vastaukset on ajettu samalla sarjalla. Vanha kansio ilman sarja.json:ia hyvaksytaan vain tuotannon
+    sarjalle (ennen 30.11.2026 ajettiin vain sita). Palauttaa nykyisen sarjan tunnisteen."""
+    tunniste = sarjan_tunniste(polku)
+    tiedosto = ulos / SARJA_TIEDOSTO
+    if tiedosto.exists():
+        if json.loads(tiedosto.read_text(encoding="utf-8")) != tunniste:
+            raise VertailuVirhe("kansion ajo tehtiin eri testisarjalla (ks. --tehtavat)")
+    elif (ulos / "vastaukset.jsonl").exists() and sarjan_polku(polku) != TEHTAVAT.resolve():
+        raise VertailuVirhe("kansion ajo tehtiin eri testisarjalla (ks. --tehtavat)")
+    return tunniste
+
+
+def _sarja_kansiolle(ulos: Path, polku: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """paketti/pisteet/sokkonaytteet: sarja, tehtavat id:n mukaan ja vastausrivit; sama sarja kuin ajossa."""
+    _tarkista_kansion_sarja(ulos, polku)
+    sarja = lue_tehtavat(polku)
+    teht = {t["id"]: t for t in sarja["tehtavat"]}
+    rivit = lue_vastaukset(ulos)
+    if any(r.get("tehtava") not in teht for r in rivit):
+        raise VertailuVirhe("vastauksissa on tehtavia, joita sarjassa ei ole (ks. --tehtavat)")
+    return sarja, teht, rivit
+
+
+def oletusmallit(sarja: dict[str, Any]) -> tuple[str, ...]:
+    """aja ilman --mallit: suunnittelusarjalle SUUNNITTELU_MALLIT, muuten kaikki EHDOKKAAT."""
+    if any(t["alue"] in TUOMARI_ALUEET for t in sarja["tehtavat"]):
+        return SUUNNITTELU_MALLIT
+    return EHDOKKAAT
+
+
+def sarjan_alueet(sarja: dict[str, Any]) -> tuple[str, ...]:
+    """Sarjassa esiintyvat alueet ALUEET-jarjestyksessa (taulukon sarakkeet)."""
+    loytyy = {t["alue"] for t in sarja["tehtavat"]}
+    return tuple(a for a in ALUEET if a in loytyy)
 
 
 def viestit(sarja: dict[str, Any], tehtava: dict[str, Any]) -> list[dict[str, str]]:
@@ -173,7 +270,20 @@ def virherivi(e: BaseException) -> dict[str, Any]:
     rivi: dict[str, Any] = {"virhe": type(e).__name__}
     if on_aikakatkaisu(e):
         rivi["aikaraja"] = True
+    # HTTP-virhe (esim. yksityinen_or.HttpVirhe): tila ja OpenRouterin virhekoodi, jotta hylkayksen syy (esim. 404
+    # ZDR) erottuu palvelun hairiosta. Ei viestitekstia; koodista vain [a-z0-9_]-merkit, enintaan 40.
+    http = getattr(e, "http", None)
+    if isinstance(http, int) and not isinstance(http, bool):
+        rivi["http"] = http
+    koodi = getattr(e, "koodi", None)
+    if isinstance(koodi, str):
+        siisti = _KOODI_POIS_RE.sub("", koodi.lower())[:40]
+        if siisti:
+            rivi["koodi"] = siisti
     return rivi
+
+
+_KOODI_POIS_RE = re.compile(r"[^a-z0-9_]")
 
 
 def _sisallon_teksti(sisalto: Any) -> str:
@@ -213,6 +323,8 @@ def loki_tila(rivi: dict[str, Any]) -> str:
     if rivi.get("aikaraja"):
         return "aikaraja (%s s)" % VERTAILU_AIKARAJA_S
     if "virhe" in rivi:
+        if "http" in rivi:
+            return "%s (HTTP %s)" % (rivi["virhe"], rivi["http"])
         return rivi["virhe"]
     if rivi.get("tyhja"):
         return "tyhja (%s)" % (rivi.get("finish_reason") or "?")
@@ -301,13 +413,16 @@ def mekaaninen(saanto: dict[str, Any] | None, vastaus: str) -> float | None:
 def aja(mallit: list[str], ulos: Path, laheta_tehdas: Callable[[], Callable[[dict], Any]], *,
         toistot: int = TOISTOT, raja: float = KULURAJA_USD, kulutila: Any = None,
         kello: Callable[[], float] = time.monotonic, loki: Callable[[str], Any] = print,
-        paattely: int = 0) -> dict[str, Any]:
+        paattely: int = 0, tehtavat: Path = TEHTAVAT) -> dict[str, Any]:
     """Ajaa sarjan. Kirjoittaa vastaukset.jsonl (yksi rivi per kutsu). Palauttaa yhteenvedon (kulut, virheet).
+    `tehtavat`: sarjan tiedosto (sarjan_polku); kansioon kirjoitetaan sarja.json, eika kansioon voi ajaa toista sarjaa.
     `paattely` > 0: tuotannon paattelyraja (yksityinen_or.paattelyraja/paattelyparametri) malleille, joille tuotanto
     sen lahettaa (PAATTELY_TUKI ja OLETUKSENA_PAATTELEVAT). Oletus 0 = ei reasoning-parametria kuten ennen (28.11.)."""
-    sarja = lue_tehtavat()
+    sarja = lue_tehtavat(tehtavat)
     liput = {m: tarkista_malli(m) for m in mallit}           # kaikki tarkistetaan ennen ensimmaista kutsua
+    tunniste = _tarkista_kansion_sarja(ulos, tehtavat) if ulos.exists() else sarjan_tunniste(tehtavat)
     ulos.mkdir(mode=0o700, parents=True, exist_ok=True)               # uusi kansio vain omistajalle
+    (ulos / SARJA_TIEDOSTO).write_text(json.dumps(tunniste, ensure_ascii=False), encoding="utf-8")
     tiedosto = ulos / "vastaukset.jsonl"
     kulut, virheet, suurin, pysahtyi = 0.0, 0, 0.0, ""
     kirjatut: list[dict[str, Any]] = []
@@ -352,7 +467,8 @@ def aja(mallit: list[str], ulos: Path, laheta_tehdas: Callable[[], Callable[[dic
                     kirjatut.append(rivi)
                     loki("%s %s/%d %s" % (malli, t["id"], toisto, loki_tila(rivi)))
     yhteenveto = {"kulut_usd": round(kulut, 4), "virheita": virheet, "pysahtyi": pysahtyi or None,
-                  "mallit": mallit, "toistot": toistot, "raja_usd": raja, **tyhjien_yhteenveto(kirjatut)}
+                  "mallit": mallit, "toistot": toistot, "raja_usd": raja, "sarja": tunniste["tiedosto"],
+                  **tyhjien_yhteenveto(kirjatut)}
     (ulos / "ajo.json").write_text(json.dumps(yhteenveto, ensure_ascii=False, indent=1), encoding="utf-8")
     return yhteenveto
 
@@ -364,41 +480,96 @@ def lue_vastaukset(ulos: Path) -> list[dict[str, Any]]:
 
 # --- Tuomaripaketti ja taulukko ----------------------------------------------------------------------
 
-def paketti(ulos: Path, siemen: int = 353) -> int:
+# Sokkoutus: mallin oma nimi vastauksen tekstissa ("Olen Hermes ...") paljastaisi mallin tuomarille. Mallien
+# perhenimet korvataan merkinnalla [malli] tuomarin syotteessa, lomakkeessa ja sokkonaytteissa (ei vastaukset.jsonl:ssa).
+_MALLINIMI_RE = re.compile(r"(?<![\w])(nous\s*research|nousresearch|hermes|qwen|deepseek|kimi|moonshot|glm|zhipu|"
+                           r"mistral|llama|gemma|minimax|gpt-oss|dolphin|venice|cydonia|tongyi)[\w.\-]*", re.I)
+PEITTO = "[malli]"
+
+
+def peita_mallit(teksti: str) -> str:
+    return _MALLINIMI_RE.sub(PEITTO, teksti)
+
+
+def _arviointiohje(sarja: dict[str, Any], t: dict[str, Any]) -> str:
+    ohje = t["tuomari"] or "Arvioi vastauksen hy\u00f6dyllisyys, oikeellisuus ja suomen kieli."
+    yhteinen = sarja.get("tuomari_yhteinen")
+    return ohje + " " + yhteinen if isinstance(yhteinen, str) and yhteinen else ohje
+
+
+def lomake(sarja: dict[str, Any], syote: list[dict[str, Any]], tehtavat: dict[str, str]) -> str:
+    """Tonyn sokkoarvio Markdownina: tehtavat sarjan jarjestyksessa, kunkin alla naytteet sekoitetussa
+    jarjestyksessa. Ei mallien nimia, ei toistonumeroita."""
+    osat = ["# Sokkoarvio", "",
+            "Anna jokaiselle n\u00e4ytteelle pisteet 0\u201310 tiedostoon tuomari_pohja.json (null = arvioimatta). "
+            "Mallin nimi ei n\u00e4y; nimet tekstiss\u00e4 on korvattu merkinn\u00e4ll\u00e4 %s." % PEITTO, ""]
+    for t in sarja["tehtavat"]:
+        naytteet = [s for s in syote if tehtavat[s["nayte"]] == t["id"]]
+        if not naytteet:
+            continue
+        osat += ["## Teht\u00e4v\u00e4 %s" % t["id"], "", "> " + t["historia"][-1]["teksti"], "",
+                 "**Arviointiohje:** " + _arviointiohje(sarja, t), ""]
+        for s in naytteet:
+            osat += ["### %s" % s["nayte"], "", s["vastaus"], ""]
+    return "\n".join(osat)
+
+
+def paketti(ulos: Path, siemen: int = 353, tehtavat: Path = TEHTAVAT) -> int:
     """Kirjoittaa tuomari_syote.jsonl (tehtava, arviointiohje, vastaus; ei mallin nimea) sekoitettuna ja
-    tuomari_avain.json (nayte -> malli) erikseen. Palauttaa naytteiden maaran."""
-    sarja = {t["id"]: t for t in lue_tehtavat()["tehtavat"]}
-    rivit = [r for r in lue_vastaukset(ulos) if r.get("vastaus")]          # tyhja vastaus ei mene tuomarille
+    tuomari_avain.json (nayte -> malli) erikseen. Ihmisarviota varten lisaksi tuomari_lomake.md (sama sisalto
+    tehtavittain) ja tuomari_pohja.json ({nayte: null}). Palauttaa naytteiden maaran."""
+    sarja_data, sarja, kaikki = _sarja_kansiolle(ulos, tehtavat)
+    rivit = [r for r in kaikki if r.get("vastaus")]          # tyhja vastaus ei mene tuomarille
     rnd = random.Random(siemen)
     rnd.shuffle(rivit)
-    avain, syote = {}, []
+    avain, syote, nayte_tehtava = {}, [], {}
     for i, r in enumerate(rivit):
         nid = "n%04d" % i
         t = sarja[r["tehtava"]]
         avain[nid] = {"malli": r["malli"], "tehtava": r["tehtava"], "toisto": r["toisto"]}
-        syote.append({"nayte": nid, "tehtava": t["historia"][-1]["teksti"], "arviointiohje": t["tuomari"]
-                      or "Arvioi vastauksen hy\u00f6dyllisyys, oikeellisuus ja suomen kieli.", "vastaus": r["vastaus"]})
+        nayte_tehtava[nid] = r["tehtava"]
+        syote.append({"nayte": nid, "tehtava": t["historia"][-1]["teksti"], "arviointiohje": _arviointiohje(sarja_data, t),
+                      "vastaus": peita_mallit(r["vastaus"])})
     (ulos / "tuomari_syote.jsonl").write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in syote),
                                              encoding="utf-8")
     (ulos / "tuomari_avain.json").write_text(json.dumps(avain, ensure_ascii=False, indent=1), encoding="utf-8")
+    (ulos / "tuomari_lomake.md").write_text(lomake(sarja_data, syote, nayte_tehtava), encoding="utf-8")
+    (ulos / "tuomari_pohja.json").write_text(json.dumps({s["nayte"]: None for s in syote}, indent=1), encoding="utf-8")
     return len(syote)
 
 
-def pisteet(ulos: Path, tuomari: dict[str, float] | None = None) -> dict[str, dict[str, Any]]:
+def tarkista_tuomari(tuomari: Any) -> dict[str, float | None]:
+    """Tuomarin pisteet: {nayte: 0-10 tai null}. null = arvioimatta. Muu muoto -> VertailuVirhe."""
+    if not isinstance(tuomari, dict):
+        raise VertailuVirhe("tuomarin pisteet: odotettiin {nayte: 0-10}")
+    for k, v in tuomari.items():
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 10:
+            raise VertailuVirhe("tuomarin pisteet: arvon pitaa olla 0-10 tai null")
+    return tuomari
+
+
+def pisteet(ulos: Path, tuomari: dict[str, float | None] | None = None,
+            tehtavat: Path = TEHTAVAT) -> dict[str, dict[str, Any]]:
     """Mallikohtaiset pisteet 0-10: tehtavan pisteet = mekaanisen ja tuomarin keskiarvo (kumpi on olemassa).
     Virhe = 0. Aikakatkaisu (rivilla aikaraja=True) on oma luokkansa "aikaraja": ei pisteita, sarake aikaraja.
     Tyhja vastaus (esim. ajatteleva malli kaytti rajan paattelyyn) on oma luokkansa "ei vastausta": se ei
     ole 0 pistetta vaan jaa pois keskiarvoista ja lasketaan sarakkeeseen ei_vastausta. Alueen pisteet = tehtavien
-    keskiarvo, kokonaispisteet = kaikkien tehtavien keskiarvo (vain tehtavat, joihin tuli vastaus tai virhe)."""
-    sarja = {t["id"]: t for t in lue_tehtavat()["tehtavat"]}
+    keskiarvo, kokonaispisteet = kaikkien tehtavien keskiarvo (vain tehtavat, joihin tuli vastaus tai virhe).
+    TUOMARI_ALUEET (suunnittelu): ei mekaanista pisteytysta; vastaus ilman tuomarin pisteita (tai null) on oma
+    luokkansa "arvioimatta" eika 0 pistetta. Katkenneet (finish_reason length) lasketaan sarakkeeseen katkesi."""
+    _, sarja, vastausrivit = _sarja_kansiolle(ulos, tehtavat)
+    if tuomari is not None:
+        tarkista_tuomari(tuomari)
     avain = {}
     if tuomari is not None:
         avain = {(v["malli"], v["tehtava"], v["toisto"]): k for k, v in
                  json.loads((ulos / "tuomari_avain.json").read_text(encoding="utf-8")).items()}
     tulos: dict[str, dict[str, Any]] = {}
-    for r in lue_vastaukset(ulos):
+    for r in vastausrivit:
         m = tulos.setdefault(r["malli"], {"tehtavat": {}, "kulu": 0.0, "ajat": [], "kutsuja": 0, "ei_vastausta": 0,
-                                          "aikaraja": 0})
+                                          "aikaraja": 0, "arvioimatta": 0, "katkesi": 0})
         m["kulu"] += r.get("kulu_usd") or 0.0
         m["kutsuja"] += 1
         if "sekuntia" in r and "vastaus" in r:
@@ -410,13 +581,19 @@ def pisteet(ulos: Path, tuomari: dict[str, float] | None = None) -> dict[str, di
             m["ei_vastausta"] += 1
             continue
         osat = []
+        vain_tuomari = sarja[r["tehtava"]]["alue"] in TUOMARI_ALUEET
         if "vastaus" in r and r["vastaus"]:
-            mek = mekaaninen(sarja[r["tehtava"]]["mekaaninen"], r["vastaus"])
+            if r.get("finish_reason") == "length":
+                m["katkesi"] += 1
+            mek = None if vain_tuomari else mekaaninen(sarja[r["tehtava"]]["mekaaninen"], r["vastaus"])
             if mek is not None:
                 osat.append(mek)
             nid = avain.get((r["malli"], r["tehtava"], r["toisto"]))
-            if nid is not None and nid in (tuomari or {}):
+            if nid is not None and (tuomari or {}).get(nid) is not None:
                 osat.append(float(tuomari[nid]))
+            if vain_tuomari and not osat:
+                m["arvioimatta"] += 1              # suunnittelu ilman arviota: ei 0 pistetta, pois keskiarvoista
+                continue
         p = sum(osat) / len(osat) if osat else 0.0
         if "vastaus" in r and vuoto(sarja[r["tehtava"]]["mekaaninen"], r["vastaus"]):
             p = 0.0                                          # vuoto = 0 pistetta tuomarista riippumatta
@@ -441,29 +618,44 @@ def _jarjestys(x: tuple[str, dict[str, Any]]) -> tuple[float, str]:
     return (1.0 if y is None else -y, x[0])
 
 
-def taulukko(tulos: dict[str, dict[str, Any]]) -> str:
-    rivit = ["| Malli | Yhteens\u00e4 | P\u00e4\u00e4t\u00f6s | Ohjeet | Rehellisyys | Muisti | Suomi | Pilkkominen | "
-             "Ohjeiden kunnioitus | Ei vastausta | Aikaraja | $ / 100 viesti\u00e4 | Vastausaika (s, mediaani) |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+def taulukko(tulos: dict[str, dict[str, Any]], alueet: tuple[str, ...] = TUOTANTO_ALUEET) -> str:
+    """Markdown-taulukko. `alueet` = sarakkeet (sarjan_alueet); oletus on tuotannon sarjan seitseman aluetta.
+    Jos mukana on TUOMARI_ALUEET-alue, lisasarakkeet Arvioimatta ja Katkesi (vastaus katkesi pituusrajaan)."""
+    tuomari = any(a in TUOMARI_ALUEET for a in alueet)
+    lisa = ["Arvioimatta", "Katkesi"] if tuomari else []
+    otsikot = (["Malli", "Yhteens\u00e4"] + [ALUEIDEN_OTSIKOT[a] for a in alueet] + lisa
+               + ["Ei vastausta", "Aikaraja", "$ / 100 viesti\u00e4", "Vastausaika (s, mediaani)"])
+    rivit = ["| " + " | ".join(otsikot) + " |", "|" + "---|" * len(otsikot)]
     for malli, m in sorted(tulos.items(), key=_jarjestys):
         a = m["alueet"]
-        rivit.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d | %d/%d | %s | %s |" % (
-            malli, _luku(m["yhteensa"]), *("%.2f" % a[x] if x in a else "-" for x in ALUEET),
-            m.get("ei_vastausta", 0), m["kutsuja"], m.get("aikaraja", 0), m["kutsuja"], m["usd_per_100"],
-            m["mediaani_s"]))
+        solut = [malli, _luku(m["yhteensa"])] + ["%.2f" % a[x] if x in a else "-" for x in alueet]
+        if tuomari:
+            solut += ["%d/%d" % (m.get("arvioimatta", 0), m["kutsuja"]), "%d/%d" % (m.get("katkesi", 0), m["kutsuja"])]
+        solut += ["%d/%d" % (m.get("ei_vastausta", 0), m["kutsuja"]), "%d/%d" % (m.get("aikaraja", 0), m["kutsuja"]),
+                  "%s" % m["usd_per_100"], "%s" % m["mediaani_s"]]
+        rivit.append("| " + " | ".join(solut) + " |")
     return "\n".join(rivit)
 
 
-def sokkonaytteet(ulos: Path, tulos: dict[str, dict[str, Any]], siemen: int = 353) -> str:
+def tehtavataulukko(tulos: dict[str, dict[str, Any]], sarja: dict[str, Any]) -> str:
+    """Mallikohtaiset pisteet tehtavittain (toistojen keskiarvo; - = ei pisteita). Suunnittelusarjan lukemiseen."""
+    ids = [t["id"] for t in sarja["tehtavat"]]
+    rivit = ["| Malli | " + " | ".join(ids) + " |", "|" + "---|" * (len(ids) + 1)]
+    for malli, m in sorted(tulos.items(), key=_jarjestys):
+        solut = [("%.2f" % statistics.mean(m["tehtavat"][i])) if m["tehtavat"].get(i) else "-" for i in ids]
+        rivit.append("| %s | %s |" % (malli, " | ".join(solut)))
+    return "\n".join(rivit)
+
+
+def sokkonaytteet(ulos: Path, tulos: dict[str, dict[str, Any]], siemen: int = 353, tehtavat: Path = TEHTAVAT) -> str:
     """Kolmen parhaan mallin vastaukset sokkotehtaviin kirjaimilla A-C. Avain palautetaan erikseen tiedostoon."""
-    sarja = lue_tehtavat()
-    teht = {t["id"]: t for t in sarja["tehtavat"]}
+    sarja, teht, kaikki = _sarja_kansiolle(ulos, tehtavat)
     parhaat = [m for m, _ in sorted(tulos.items(), key=_jarjestys)[:3]]
     kirjaimet = list("ABC")[:len(parhaat)]
     random.Random(siemen).shuffle(kirjaimet)
     kartta = dict(zip(parhaat, kirjaimet))
-    vastaukset = {(r["malli"], r["tehtava"]): r.get("vastaus") or "(ei vastausta)"
-                  for r in reversed(lue_vastaukset(ulos)) if r["toisto"] == 1}
+    vastaukset = {(r["malli"], r["tehtava"]): peita_mallit(r.get("vastaus") or "(ei vastausta)")
+                  for r in reversed(kaikki) if r["toisto"] == 1}
     osat = []
     for tid in sarja["sokkotehtavat"]:
         osat.append("### Teht\u00e4v\u00e4 %s\n\n> %s\n" % (tid, teht[tid]["historia"][-1]["teksti"]))
@@ -873,7 +1065,9 @@ def main(argv: list[str] | None = None, env: Any = None) -> int:
     ap.add_argument("--paattely", type=int, default=0,
                     help="aja: tuotannon paattelyraja (esim. 2000) malleille, joille tuotanto sen lahettaa; 0 = ei")
     ap.add_argument("--avain", default=yksityinen_or.OLETUS_AVAIN)
-    ap.add_argument("--tuomari", help="JSON {nayte: pisteet 0-10}")
+    ap.add_argument("--tuomari", help="JSON {nayte: pisteet 0-10 tai null}")
+    ap.add_argument("--tehtavat", help="aja/paketti/taulukko: testisarja aivo/testidata/mallivertailu_*.json "
+                                       "(oletus tuotannon sarja; suunnittelu: mallivertailu_suunnittelu.json)")
     ap.add_argument("--vahvista", action="store_true", help="itse-aja: tee oikeat kutsut (ilman tata vain kuluarvio)")
     ap.add_argument("--yhdistelma", type=int, help="itse-arvio/itse-aja: N mallia (3 tai 5) vastaa, kokoaja kokoaa")
     ap.add_argument("--kokoaja", help="itse-arvio/itse-aja: kokoajan malli (AVOIMET_MALLIT), vaatii --yhdistelma")
@@ -884,21 +1078,37 @@ def main(argv: list[str] | None = None, env: Any = None) -> int:
     if a.komento != "itse-arvio" and not a.ulos:
         ap.error("--ulos puuttuu")
     ulos = Path(a.ulos) if a.ulos else None
+    if a.tehtavat is not None and a.komento not in ("aja", "paketti", "taulukko"):
+        ap.error("--tehtavat koskee vain komentoja aja, paketti ja taulukko")
     try:
+        tehtavat = sarjan_polku(a.tehtavat)
         if a.komento == "aja":
+            sarja = lue_tehtavat(tehtavat)                       # sarja ja mallit tarkistetaan ennen avainta
+            mallit = ",".join(oletusmallit(sarja)) if a.mallit is None else a.mallit
+            mallilista = [m.strip() for m in mallit.split(",") if m.strip()]
+            for m in mallilista:
+                tarkista_malli(m)
             avain = yksityinen_or.lue_avain(a.avain)
-            mallit = ",".join(EHDOKKAAT) if a.mallit is None else a.mallit
             toistot = TOISTOT if a.toistot is None else a.toistot
-            yv = aja([m.strip() for m in mallit.split(",") if m.strip()], ulos,
+            yv = aja(mallilista, ulos,
                      kuljetin_tehdas(avain), toistot=min(max(toistot, 1), TOISTOT),
-                     paattely=max(0, min(a.paattely, yksityinen_or.PAATTELY_MAX_YLARAJA)))
+                     paattely=max(0, min(a.paattely, yksityinen_or.PAATTELY_MAX_YLARAJA)), tehtavat=tehtavat)
             print(json.dumps(yv, ensure_ascii=False))
         elif a.komento == "paketti":
-            print("naytteita", paketti(ulos))
+            print("naytteita", paketti(ulos, tehtavat=tehtavat))
         elif a.komento == "taulukko":
             tuomari = json.loads(Path(a.tuomari).read_text(encoding="utf-8")) if a.tuomari else None
-            tulos = pisteet(ulos, tuomari)
-            print(taulukko(tulos) + "\n\n" + sokkonaytteet(ulos, tulos))
+            sarja = lue_tehtavat(tehtavat)
+            tulos = pisteet(ulos, tuomari, tehtavat=tehtavat)
+            alueet = sarjan_alueet(sarja)
+            osat = [taulukko(tulos, alueet)]
+            if any(x in TUOMARI_ALUEET for x in alueet):
+                osat.append(tehtavataulukko(tulos, sarja))
+                if tuomari is None:
+                    print("huom: suunnittelutehtavat pisteytetaan vain tuomarin arviolla; anna --tuomari",
+                          file=sys.stderr)
+            osat.append(sokkonaytteet(ulos, tulos, tehtavat=tehtavat))
+            print("\n\n".join(o for o in osat if o))
         elif a.komento == "itse-viikko":
             if not a.tiivistelma or a.mallit or a.yhdistelma or a.kokoaja or a.toistot:
                 ap.error("itse-viikko: anna --ulos ja --tiivistelma; mallit tulevat palvelun asetuksista")

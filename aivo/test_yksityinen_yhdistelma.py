@@ -89,7 +89,8 @@ class Jarjestys(unittest.TestCase):
                                     ("rinnakkais", {"vastaaja": v, "vastaaja2": h, "kokoaja": M1}, v)):
             with self.subTest(yhd=yhd, roolit=roolit):
                 k = Korvike()
-                with self.assertRaisesRegex(yksityinen.YksityinenVirhe, "sensuroimatonta"):
+                with self.assertRaisesRegex(yksityinen.YksityinenVirhe,
+                                            r"^sensuroimatonta .*: valitse valikosta pelkk\u00e4 malli \(ei Yhdistelm\u00e4-rivi\u00e4\)$"):
                     yh.aja(yhd, roolit, oletus, PERUS, k)
                 self.assertEqual(k.kutsut, [])
         k = Korvike()

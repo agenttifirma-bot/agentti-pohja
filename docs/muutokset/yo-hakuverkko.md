@@ -1,0 +1,1 @@
+- aivo: verkkohaun turvaverkko. Jos Tonyn viesti pyytaa verkkohakua eika malli kirjoita hakumerkintaa, vastauksen alle tulee painike "Hae verkosta"; Tony kirjoittaa lausekkeen itse (POST /api/haku/manuaalinen), ja se kulkee saman vartijan ja jonon kautta kuin mallin haku.

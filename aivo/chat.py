@@ -46,7 +46,9 @@ Turvarajat (koodi on laki):
     ehdotuksen palvelimen laskemasta koontikehotteesta samaa vahvistusta varten; ehdotusta ei voi muokata.
   * Verkkohaku (aivo/hakukytkenta.py, valinnainen --haku-jono): mallin [[HAKU: lauseke]] tarkistetaan vartijalla.
     esta = ei hakua, kysy = valinnat "Hae silti (<sha8>)" / "Ala hae", turvallinen = haku taustaajon jonoon.
-    Chat ei itse avaa yhteytta hakuvalittajaan."""
+    Chat ei itse avaa yhteytta hakuvalittajaan. Turvaverkko: jos Tonyn viesti pyytaa hakua eika mallin vastauksessa
+    ole merkintaa, vastauksessa on hae_verkosta=true ja selain nayttaa painikkeen "Hae verkosta". Tony kirjoittaa
+    lausekkeen itse (POST /api/haku/manuaalinen), ja se kulkee saman vartijan ja jonon kautta."""
 import argparse
 import getpass
 import hashlib
@@ -150,6 +152,11 @@ HTML = """<!doctype html>
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
 header{padding:.6rem 1rem;border-bottom:1px solid var(--rk);display:flex;justify-content:space-between;align-items:center}
+header>span{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;justify-content:flex-end}
+#lista{max-height:50vh;overflow-y:auto;padding:.4rem 1rem;border-bottom:1px solid var(--rk);display:flex;flex-direction:column;gap:.3rem}
+#lista[hidden]{display:none}
+#lista button{display:block;width:100%;text-align:left;white-space:normal;word-wrap:break-word}
+#lista button.nyt{border:2px solid var(--fg)}
 #viestit{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}
 .v{max-width:92%;padding:.6rem .8rem;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}
 .tony{background:var(--tony);align-self:flex-end}.aivo{background:var(--aivo);align-self:flex-start}
@@ -165,6 +172,7 @@ textarea{resize:none;height:3.2rem}button{font:inherit;padding:.5rem .9rem;borde
 .palaute{margin-top:.4rem}.palaute button{display:inline-block;margin-right:.4rem}
 .korjaus{display:flex;flex-direction:column;gap:.3rem;margin:.4rem 0}.korjaus textarea{height:5rem}
 .mallinimi{display:block;margin-top:.3rem;font-size:.75rem;opacity:.6}
+.v.verkosta{border-left:2px solid #8a9ba8}
 .luonnos{white-space:pre-wrap;word-wrap:break-word;max-height:40vh;overflow:auto;font-size:.8rem;margin:.4rem 0;opacity:.8}
 .ehdotus pre{white-space:pre-wrap;word-wrap:break-word;max-height:40vh;overflow:auto;font-size:.8rem;margin:.4rem 0}
 #kulut.varoitus{color:#b45309;font-weight:bold;opacity:1}
@@ -184,11 +192,13 @@ textarea{resize:none;height:3.2rem}button{font:inherit;padding:.5rem .9rem;borde
 <option value="yksityinen" selected>{YKSITYINEN_TEKSTI}</option>
 <option value="tyokalu">Ty\u00f6kalu (Claude pilvess\u00e4)</option></select>
 <select id="malli" aria-label="Malli" hidden></select> <button id="uusi">Uusi keskustelu</button>
+<button id="keskustelut" aria-expanded="false" aria-controls="lista">Keskustelut</button>
 <a href="#" id="odottavat" class="pieni" hidden>Odottavat ehdotukset</a>
 <a href="#" id="luovutukset" class="pieni" hidden>Odottavat luovutukset</a>
 <a href="#" id="luovutetut" class="pieni" hidden>Luovutetut</a>
 <a href="#" id="saapuneet" class="pieni" hidden>Saapuneet</a>
 <a href="#" id="agenttilinkki" class="pieni" hidden>Agenttiteht\u00e4v\u00e4t</a></span></header>
+<div id="lista" hidden></div>
 <div id="viestit" aria-live="polite"></div>
 <div id="laskuri" class="pieni" aria-live="polite">0 / {VIESTI_YLARAJA_TEKSTI}</div>
 <form id="lomake"><textarea id="teksti" placeholder="Kirjoita Aivolle\u2026 (Enter l\u00e4hett\u00e4\u00e4, Shift+Enter rivinvaihto)" aria-describedby="laskuri" required></textarea><button>L\u00e4het\u00e4</button></form>
@@ -251,7 +261,8 @@ function kortti(idx){const s=tonyn[idx];if(typeof s!=='string')return;const d=do
 async function aloita(){const r=await fetch('/api/uusi',{method:'POST',headers:H,body:JSON.stringify(mallikentta({tila:document.getElementById('tila').value}))});
  if(r.status===401){location.href='/kirjaudu';return;}
  if(!r.ok){lisaa('aivo','Tilaa ei voi k\u00e4ytt\u00e4\u00e4 ('+r.status+')');return;}
- const j=await r.json();kid=j.id;nyt=j.tila;V.textContent='';
+ kayttoon(await r.json());}
+function kayttoon(j){kid=j.id;nyt=j.tila;V.textContent='';document.getElementById('lista').hidden=true;
  ['odottavat','luovutukset','luovutetut'].forEach(x=>{document.getElementById(x).hidden=(nyt!=='yksityinen');});
  document.getElementById('saapuneet').hidden=(nyt!=='tyokalu');
  document.getElementById('agenttilinkki').hidden=!(nyt==='yksityinen'&&j.agentit===true);
@@ -552,6 +563,30 @@ document.getElementById('agenttilinkki').onclick=e=>{e.preventDefault();agenttit
 document.getElementById('luovutukset').onclick=e=>{e.preventDefault();odottavatLuovutukset();};
 document.getElementById('luovutetut').onclick=e=>{e.preventDefault();luovutetut();};
 document.getElementById('saapuneet').onclick=e=>{e.preventDefault();saapuneet();};
+function pvm(a){const d=new Date(a);if(typeof a!=='string'||isNaN(d))return '';
+ return d.getDate()+'.'+(d.getMonth()+1)+'. '+d.getHours()+'.'+String(d.getMinutes()).padStart(2,'0');}
+function viestitNakyviin(j){(Array.isArray(j.viestit)?j.viestit:[]).forEach(v=>{if(!v||typeof v.teksti!=='string'||(v.rooli!=='tony'&&v.rooli!=='aivo'))return;
+  const d=lisaa(v.rooli,v.teksti);
+  if(v.rooli==='aivo'&&typeof v.malli==='string'){const mn=document.createElement('span');mn.className='mallinimi';mn.textContent='Malli: '+v.malli;d.appendChild(mn);}});
+ if(typeof j.malli_ei_kaytossa==='string')lisaa('jarjestelma','Keskustelun malli '+j.malli_ei_kaytossa+' ei ole en\u00e4\u00e4 listalla. Jatko k\u00e4ytt\u00e4\u00e4 mallia '+M.value+'.');
+ alas();}
+async function avaa(k){if(lahetyksessa||!kid)return;const x=await haeJson('/api/avaa?keskustelu='+q(kid)+'&avaa='+q(k));if(!x)return;
+ if(!x.r.ok||typeof x.j.id!=='string'){lisaa('jarjestelma','Keskustelua ei voi avata ('+((x.j&&x.j.virhe)||x.r.status)+')');return;}
+ kayttoon(x.j);viestitNakyviin(x.j);document.getElementById('keskustelut').setAttribute('aria-expanded','false');}
+async function keskustelut(){const L=document.getElementById('lista'),b=document.getElementById('keskustelut');
+ if(!L.hidden){L.hidden=true;b.setAttribute('aria-expanded','false');return;}
+ if(!kid)await aloita();if(!kid)return;
+ const x=await haeJson('/api/keskustelut?keskustelu='+q(kid));if(!x)return;L.textContent='';
+ if(!x.r.ok||!Array.isArray(x.j.keskustelut)){L.textContent='Listaa ei voi hakea ('+((x.j&&x.j.virhe)||x.r.status)+')';}
+ else if(!x.j.keskustelut.length){L.textContent='Ei aiempia keskusteluja t\u00e4ss\u00e4 tilassa.';}
+ else x.j.keskustelut.forEach(e=>{if(!e||typeof e.id!=='string')return;const i=document.createElement('button');
+  i.textContent=[pvm(e.aika),typeof e.malli==='string'?e.malli.split('/').pop():'',typeof e.alku==='string'?e.alku:''].filter(Boolean).join(' \u00b7 ');
+  if(e.id===kid){i.className='nyt';i.setAttribute('aria-current','true');}
+  i.onclick=()=>{if(e.id===kid){L.hidden=true;b.setAttribute('aria-expanded','false');return;}avaa(e.id);};L.appendChild(i);});
+ L.hidden=false;b.setAttribute('aria-expanded','true');}
+document.getElementById('keskustelut').onclick=()=>{keskustelut().catch(()=>{});};
+document.onkeydown=e=>{if(e.key!=='Escape')return;const L=document.getElementById('lista');
+ if(!L.hidden){L.hidden=true;document.getElementById('keskustelut').setAttribute('aria-expanded','false');}};
 document.getElementById('uusi').onclick=aloita;
 document.getElementById('tila').onchange=e=>{if(e.target.value==='tyokalu'&&!confirm('Ty\u00f6kalutilassa viestit kulkevat Clauden pilvipalveluun. Jatketaanko?')){e.target.value='yksityinen';return;}aloita();};
 let lahetyksessa=false;
@@ -614,11 +649,30 @@ async function laheta(s){if(pituus(s)>RAJA){lisaa('aivo',ylipitka(pituus(s)));re
    if(Array.isArray(j.agentit))j.agentit.forEach(t=>{if(typeof t==='string')agenttiKortti(t);});
    if(Number.isInteger(j.paatosehdotus))kortti(j.paatosehdotus);
    if(Array.isArray(j.ehdotukset))j.ehdotukset.forEach(t=>{if(typeof t==='string')ehdotus(t);});
-   if(Array.isArray(j.valinnat))valinnat(j.valinnat);alas();}
+   if(Array.isArray(j.valinnat))valinnat(j.valinnat);
+   if(r.ok&&nyt==='yksityinen'&&j.hae_verkosta===true)haeVerkosta(odota);alas();}
   catch(x){odota.textContent='Yhteysvirhe';alas();}}
  finally{lahetyksessa=false;kulut().catch(()=>{});paluut().catch(()=>{});}}
 document.getElementById('lomake').onsubmit=async e=>{e.preventDefault();if(lahetyksessa)return;const t=document.getElementById('teksti');
  const s=t.value.trim();if(!s)return;if(pituus(s)>RAJA){laskuri();t.focus();return;}t.value='';laskuri();await laheta(s);};
+// Turvaverkko: Tony pyysi hakua, mutta malli ei hakenut. Kentta on aina tyhja: Tonyn viestia ei kayteta lausekkeena.
+function haeVerkosta(d){const b=document.createElement('button');b.className='haeverkosta';b.textContent='Hae verkosta';
+ const g=document.createElement('div');g.className='pieni';g.hidden=true;
+ const i=document.createElement('input');i.value='';i.placeholder='Neutraali hakulauseke, esim. JavaScript latest stable version';
+ i.setAttribute('aria-label','Hakulauseke');i.maxLength=200;
+ const h=document.createElement('button');h.textContent='Hae';const ti=document.createElement('span');ti.className='pieni varoitus';
+ ti.textContent='Hakukone n\u00e4kee lausekkeen. \u00c4l\u00e4 laita siihen nimi\u00e4 tai muuta henkil\u00f6tietoa.';
+ b.onclick=()=>{g.hidden=false;b.disabled=true;i.focus();};
+ const hae=async()=>{const s=i.value.trim();if(!s||!kid)return;h.disabled=true;
+  try{const r=await fetch('/api/haku/manuaalinen',{method:'POST',headers:H,body:JSON.stringify({keskustelu:kid,lauseke:s})});
+   if(r.status===401){location.href='/kirjaudu';return;}let j={};try{j=await r.json();}catch(z){}
+   if(!r.ok){ti.textContent='Hakua ei tehty: '+(j.virhe||r.status);return;}
+   g.remove();b.remove();if(typeof j.vastaus==='string')lisaa('aivo',j.vastaus);
+   if(Array.isArray(j.valinnat))valinnat(j.valinnat);alas();}
+  catch(z){ti.textContent='Yhteysvirhe';}
+  finally{h.disabled=false;}};
+ h.onclick=hae;i.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();hae();}});
+ g.append(i,h,ti);d.append(b,g);}
 let syvKaytossa=false;
 function syvSyy(x){if(!x)return 'tila ei luettavissa';if(!x.r.ok)return (x.j&&x.j.virhe)||('tila ei luettavissa ('+x.r.status+')');return typeof x.j.este==='string'?x.j.este:'';}
 async function syvennaTila(){if(!syvKaytossa||!kid)return;const x=await haeJson('/api/syvenna/tila?keskustelu='+q(kid));const este=syvSyy(x);
@@ -659,7 +713,9 @@ async function tausta(){if(!kid||nyt!=='yksityinen')return;const k=kid;const uus
  if(!x||!x.r.ok||!Array.isArray(x.j.viestit))return;
  if(uusi){if(!taustaKohta.has(k)&&Number.isInteger(x.j.pituus)&&x.j.pituus>=0)taustaKohta.set(k,x.j.pituus);return;}
  if(k!==kid)return;
- x.j.viestit.forEach(v=>{if(v&&Number.isInteger(v.indeksi)&&v.indeksi>=taustaKohta.get(k)&&typeof v.teksti==='string'){lisaa('aivo',v.teksti);taustaKohta.set(k,v.indeksi+1);}});}
+ x.j.viestit.forEach(v=>{if(v&&Number.isInteger(v.indeksi)&&v.indeksi>=taustaKohta.get(k)&&typeof v.teksti==='string'){const d=lisaa('aivo',v.teksti);if(v.verkosta===true){d.className+=' verkosta';
+  const m=document.createElement('span');m.className='mallinimi';m.textContent='verkosta haettu';d.appendChild(m);}
+  taustaKohta.set(k,v.indeksi+1);}});}
 setInterval(()=>{tausta().catch(()=>{});},30000);
 haeMallit().finally(aloita);alas();
 </script></body></html>
@@ -880,7 +936,7 @@ def lue_muisti(kirjasto, ylaraja=None, tiedosto_raja=None, kysymys=None, tuoreet
             data = (juuri / nimi).read_bytes()[:tiedosto_raja].decode("utf-8", "replace")
         except OSError:
             continue
-        data = data.replace(RAJA, "").replace("\x00", "")
+        data = lahdeviite.neutraloi(data.replace(RAJA, "").replace("\x00", ""))   # ei osittain-merkintaa sisallosta
         koko = len(data) + (len(RAJA) + len(nimi) + 17 if laske_otsikot else 0)   # "\n### TIEDOSTO: " ja rivinvaihdot
         if yht + koko > ylaraja:
             continue
@@ -941,12 +997,14 @@ def erota_valinnat(vastaus):
 
 
 def tarkista_lahteet(vastaus, tiedostot):
-    """Merkitsee viitteet, joita vastaavaa muistitiedostoa ei ole. Palauttaa (teksti, tuntemattomat)."""
+    """Merkitsee viitteet, joita vastaavaa muistitiedostoa ei ole. Palauttaa (teksti, tuntemattomat).
+    Tarkenteellinen viite ([lahde: X, A1135]) kelpaa, jos X on muistissa (lahdeviite.erota_viite); tarkenteen
+    tunnisteet tarkistaa lahteiden_sisalto."""
     tunn = []
 
     def korvaa(m):
         nimi = m.group(1).strip()
-        if nimi in tiedostot:
+        if lahdeviite.erota_viite(nimi, tiedostot)[0] in tiedostot:
             return m.group(0)
         tunn.append(nimi)
         return "[l\u00e4hde: %s \u2013 EI L\u00d6YDY MUISTISTA]" % nimi
@@ -1051,6 +1109,8 @@ def kysy_claudelta(muisti, historia, suorita=subprocess.run, env=None):
 # --- Tallennus --------------------------------------------------------------------------------------
 
 ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$")
+LISTA_YLARAJA = 100          # keskustelulistan (GET /api/keskustelut) enimmaispituus, uusimmat ensin
+LISTA_ALKU_MERKIT = 60       # listan rivilla ensimmaisen Tonyn viestin alku enintaan nain monta merkkia
 
 
 class Keskustelut:
@@ -1122,6 +1182,41 @@ class Keskustelut:
         if not p.exists():
             raise ChatVirhe("keskustelua ei ole")
         return [json.loads(r) for r in p.read_text(encoding="utf-8").split("\n") if r.strip()]   # ei splitlines: U+2028/U+0085 viestissa
+
+    def lista(self, ylaraja=None):
+        """Keskustelulista selaimen valikkoon: viimeksi muuttunut ensin (tiedoston mtime, ei kellonaikaa selaimelta).
+        Kentat: id, aika (viimeisen viestin aika), malli (metasta, voi olla None) ja alku (ensimmaisen Tonyn viestin
+        alku, enintaan LISTA_ALKU_MERKIT merkkia). Keskustelut ilman Tonyn viestia ohitetaan (sivun lataus luo aina
+        uuden tyhjan), samoin rikkinaiset tiedostot. Vain luku; sisaltoa ei kirjoiteta lokiin."""
+        ylaraja = LISTA_YLARAJA if ylaraja is None else ylaraja
+        ehdokkaat = []
+        for p in self.data.glob("*.jsonl"):
+            kid = p.name[:-len(".jsonl")]
+            if not ID_RE.fullmatch(kid):
+                continue
+            try:
+                ehdokkaat.append((p.stat().st_mtime, kid))
+            except OSError:
+                continue
+        tulos = []
+        for _, kid in sorted(ehdokkaat, reverse=True):
+            try:
+                historia = self.lue(kid)
+            except (OSError, ValueError, ChatVirhe):
+                continue
+            eka = next((v["teksti"] for v in historia if isinstance(v, dict) and v.get("rooli") == "tony"
+                        and isinstance(v.get("teksti"), str) and v["teksti"].strip()), None)
+            if eka is None:
+                continue
+            alku = " ".join(eka.split())
+            if len(alku) > LISTA_ALKU_MERKIT:
+                alku = alku[:LISTA_ALKU_MERKIT - 1] + "\u2026"
+            viimeinen = historia[-1].get("aika") if isinstance(historia[-1], dict) else None
+            tulos.append({"id": kid, "aika": viimeinen if isinstance(viimeinen, str) else None,
+                          "malli": self.lue_malli(kid), "alku": alku})
+            if len(tulos) >= ylaraja:
+                break
+        return tulos
 
 
 # Ydinohjeen hyvaksynta chat-sivulta: vahvistus tasmalleen "kylla <sha8>" (a-kirjaimella, pienin kirjaimin), sitten
@@ -1853,6 +1948,10 @@ def tee_kasittelija(tila):
                         return self._agentti_tiedosto(kysely)
                     if osat.path == "/api/syvenna/tila":
                         return self._syvenna_tila(kysely)
+                    if osat.path == "/api/keskustelut":
+                        return self._keskustelulista(kysely)
+                    if osat.path == "/api/avaa":
+                        return self._avaa(kysely)
                 except ChatVirhe as e:
                     return self._json(400, {"virhe": str(e)})
             self._json(404, {"virhe": "ei loydy"})
@@ -1923,6 +2022,8 @@ def tee_kasittelija(tila):
                     return self._paketti_syvenna(d)
                 if polku == "/api/palaute":
                     return self._palaute(d)
+                if polku == "/api/haku/manuaalinen":
+                    return self._haku_manuaalinen(d)
             except ChatVirhe as e:
                 return self._json(400, {"virhe": str(e)})
             self._json(404, {"virhe": "ei loydy"})
@@ -2074,8 +2175,10 @@ def tee_kasittelija(tila):
                 vastaus, valinnat = erota_valinnat(vastaus)
                 haku = None
                 if tila.haku is not None:            # [[HAKU: ..]] vain mallin vastauksesta; vartija ennen jonoa
-                    vastaus, haku_valinnat, haku = tila.haku.kasittele(kid, vastaus)
+                    vastaus, haku_valinnat, haku = tila.haku.kasittele(kid, vastaus)   # poistaa myos jaljitelmat
                     valinnat = haku_valinnat or valinnat
+                else:                                # historiassa voi olla aiempia ilmoituksia, joita malli kopioi
+                    vastaus = hakukytkenta.poista_jaljitelmat(vastaus)
                 vastaus, ehdotus = erota_paatosehdotus(vastaus, historia)
                 vastaus, tunn = tarkista_lahteet(vastaus, tiedostot)
                 vastaus, lahdekorjaukset = lahteiden_sisalto(vastaus, muisti, tiedostot)
@@ -2122,6 +2225,10 @@ def tee_kasittelija(tila):
                     tulos[1]["syvenna_ehdotus"] = True
                 if haku is not None:           # vartijan tulos ja lauseke (sama teksti nakyy vastauksessa)
                     tulos[1]["haku"] = haku
+                elif tila.haku is not None and hakukytkenta.pyytaa_hakua(teksti):
+                    # turvaverkko: Tony pyysi hakua, mutta malli ei kirjoittanut merkintaa. Vain painike; lausekkeen
+                    # kirjoittaa Tony itse (POST /api/haku/manuaalinen), eika hakua tehda ilman sita.
+                    tulos[1]["hae_verkosta"] = True
                 if tallennetut:                # vain palvelimen itse tallentamat tunnukset; selain hakee ne erikseen
                     tulos[1]["ehdotukset"] = tallennetut
                 if ehdotus is not None:
@@ -2132,6 +2239,32 @@ def tee_kasittelija(tila):
                 tila.yks_vastauslukko.release()
                 if tulos is not None:      # vastaus lahtee vasta lukon vapautuksen jalkeen: seuraava viesti ei saa 429:aa
                     self._json(*tulos)
+
+        def _haku_manuaalinen(self, d):
+            """Turvaverkko: Tonyn itse kirjoittama hakulauseke. Vain yksityisessa tilassa ja kun verkkohaku on
+            kaytossa. Sama vartija ja jono kuin mallin [[HAKU]]-merkinnalla (hakukytkenta.manuaalinen)."""
+            kid, lauseke = d.get("keskustelu"), d.get("lauseke")
+            if tila.haku is None:
+                return self._json(400, {"virhe": "verkkohaku ei ole kaytossa"})
+            if not isinstance(lauseke, str) or not lauseke.strip():
+                return self._json(400, {"virhe": "hakulauseke puuttuu"})
+            valittu, ks = tila.tila_ja_kasittelija(kid)
+            if valittu != "yksityinen":
+                return self._json(400, {"virhe": "manuaalinen haku vain yksityisess\u00e4 tilassa"})
+            ks.lue(kid)       # tarkistaa tunnisteen
+            if not tila.yks_vastauslukko.acquire(blocking=False):
+                return self._json(429, {"virhe": "edellinen vastaus on kesken"})
+            tulos = None
+            try:
+                vastaus, valinnat, haku = tila.haku.manuaalinen(kid, lauseke)
+                idx = len(tila.yks.lue(kid))
+                tila.yks.lisaa(kid, "aivo", vastaus, [])   # vain palvelimen ilmoitus; esto ei tallenna lauseketta
+                tulos = {"vastaus": vastaus, "haku": haku, "tila": "yksityinen", "vastaus_indeksi": idx}
+                if valinnat:
+                    tulos["valinnat"] = valinnat
+            finally:
+                tila.yks_vastauslukko.release()
+            return self._json(200, tulos)
 
         def _viesti(self, d):
             kid, teksti = d.get("keskustelu"), d.get("teksti")
@@ -2233,10 +2366,49 @@ def tee_kasittelija(tila):
             if not isinstance(alkaen, str) or not alkaen.isdigit() or len(alkaen) > 6:
                 return self._json(400, {"virhe": "virheellinen alkaen"})
             historia = tila.yks.lue(d.get("keskustelu"))
-            viestit = [{"indeksi": i, "teksti": v.get("teksti", "")} for i, v in enumerate(historia)
+            # Naytolle ilman DATA-kehyksen rivia (taustaajo.nayttomuoto); tallennettu teksti ja mallin historia ennallaan.
+            viestit = [dict(taustaajo.nayttomuoto(v["teksti"]), indeksi=i) for i, v in enumerate(historia)
                        if i >= int(alkaen) and v.get("rooli") == "aivo" and isinstance(v.get("tausta"), str)
                        and isinstance(v.get("teksti"), str)]
             return self._json(200, {"viestit": viestit, "pituus": len(historia)})
+
+        # Keskustelulista ja vanhan keskustelun avaus. Tila paatellaan palvelimella siita, kummassa kansiossa selaimen
+        # nykyinen keskustelu on (tila_ja_kasittelija), ei kyselyn kentasta: tyokalutila ei nae yksityisia keskusteluja
+        # eika paivastoin. Jatkaminen kayttaa tavallista /api/viesti-reittia avatun keskustelun tunnisteella.
+        def _keskustelulista(self, d):
+            kid = d.get("keskustelu")
+            valittu, ks = tila.tila_ja_kasittelija(kid)
+            ks.lue(kid)                             # tunniste ja olemassaolo (ChatVirhe -> 400)
+            return self._json(200, {"tila": valittu, "keskustelut": ks.lista()})
+
+        def _avaa(self, d):
+            nykyinen, avattava = d.get("keskustelu"), d.get("avaa")
+            valittu, ks = tila.tila_ja_kasittelija(nykyinen)
+            ks.lue(nykyinen)                        # nykyinen keskustelu ratkaisee tilan (ChatVirhe -> 400)
+            ks._polku(avattava)                     # virheellinen tunniste -> 400
+            kohteen_tila, _ = tila.tila_ja_kasittelija(avattava)
+            if kohteen_tila != valittu or not ks._polku(avattava).exists():
+                return self._json(404, {"virhe": "ei loydy"})   # toisen tilan keskustelu nakyy samoin kuin puuttuva
+            historia = ks.lue(avattava)
+            viestit = []
+            for i, v in enumerate(historia):
+                if not isinstance(v, dict) or v.get("rooli") not in ("tony", "aivo") or not isinstance(v.get("teksti"), str):
+                    continue
+                rivi = {"indeksi": i, "rooli": v["rooli"], "teksti": v["teksti"]}
+                if isinstance(v.get("malli"), str):
+                    rivi["malli"] = v["malli"]
+                viestit.append(rivi)
+            vastaus = {"id": avattava, "tila": valittu, "viestit": viestit}
+            if valittu == "yksityinen":
+                vastaus.update(agentit=tila.agentit is not None, syvenna=tila.tausta_jono is not None)
+                tallennettu = ks.lue_malli(avattava)
+                if tila.or_mallit and tallennettu:
+                    # jatko samalla mallilla ja yhdistelmalla kuin ennen (A1132: valinta ei muutu avatessa)
+                    vastaus["malli"] = tila.keskustelun_malli(avattava)
+                    vastaus["yhdistelma"] = tila.keskustelun_yhdistelma(avattava)
+                    if tallennettu != vastaus["malli"]:
+                        vastaus["malli_ei_kaytossa"] = tallennettu
+            return self._json(200, vastaus)
 
         def _viimeisin(self, d):
             """Keskustelun viimeisin Tonyn viesti ja sen jalkeinen Aivon vastaus (ei taustaviestia) seka tieto, onko
@@ -2852,10 +3024,27 @@ def tee_kasittelija(tila):
     return K
 
 
+class AivoPalvelin(ThreadingHTTPServer):
+    """ThreadingHTTPServer, joka ei kirjoita kasittelijan poikkeusta journaliin.
+
+    socketserver.BaseServer.handle_error tulostaa oletuksena koko jaljityksen viesteineen
+    ja asiakkaan osoitteen stderriin (systemd: journal). Viestissa voi olla salaisuuksia,
+    joten tulostetaan vain poikkeuksen tyypin nimi.
+    """
+
+    def handle_error(self, request, client_address):
+        tyyppi = sys.exc_info()[0]
+        nimi = tyyppi.__name__ if tyyppi is not None else "tuntematon"
+        try:
+            print("chat: kasittelijavirhe %s" % nimi, file=sys.stderr, flush=True)
+        except Exception:                   # lokin kirjoitusvirhe ei saa kaataa palvelinsaietta
+            pass
+
+
 def kaynnista(osoite, portti, tila):
     if not sallittu_osoite(osoite):
         raise ChatVirhe("osoite ei ole loopback eika Tailscale; kieltaydyn kuuntelemasta")
-    palvelin = ThreadingHTTPServer((osoite, portti), tee_kasittelija(tila))
+    palvelin = AivoPalvelin((osoite, portti), tee_kasittelija(tila))
     return palvelin
 
 

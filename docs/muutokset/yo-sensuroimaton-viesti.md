@@ -1,0 +1,1 @@
+- aivo: sensuroimattoman mallin virheilmoitus ohjaa valitsemaan valikosta pelkän mallin (ei Yhdistelmä-riviä), koska valikossa ei ole vaihtoehtoa "yksi".

@@ -1,0 +1,1 @@
+- aivo/mallivertailu: virheriville HTTP-tila (http) ja OpenRouterin virhekoodi (koodi, vain [a-z0-9_], enintään 40 merkkiä) sekä journaliin "(HTTP n)", jotta ZDR-hylkäys (404) erottuu palvelun häiriöstä ilman uusintaa. Viestitekstiä ei tallenneta; pisteytys ja pysähtymissäännöt ennallaan.
