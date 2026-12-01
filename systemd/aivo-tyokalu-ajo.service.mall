@@ -1,7 +1,7 @@
 # Tyokalukirjaston tyokalun ajo (kontti 122). MALLI: ei asenneta tassa PR:ssa, Tony paattaa asennuksen.
 # Kopioi: /etc/systemd/system/aivo-tyokalu-ajo.service. Koodi: aivo/tyokalukirjasto.py (saannot S1-S4, S10).
 # Ennen kayttoa (root): useradd --system --no-create-home --shell /usr/sbin/nologin aivo-tyokaluajo
-#   install -d -o root -g root -m 0755 /etc/aivo-tyokalu; kuittaukset: rivi "kyllä <sha>", omistaja root, 0644
+#   install -d -o root -g root -m 0755 /etc/aivo-tyokalu; kuittaukset: rivi "kylla <sha>" (myos a-umlautilla), omistaja root, 0644
 #   kirjaston klooni /var/lib/aivo-tyokalukirjasto: omistaja root, ajokayttaja vain lukee
 #   install -d -o aivo-tyokaluajo -g aivo-tyokaluajo -m 0700 /var/lib/aivo-tyokaluajo/{tyo,tulos}
 # Syote kirjoitetaan tiedostoon /var/lib/aivo-tyokaluajo/syote.json ennen kaynnistysta.

@@ -104,7 +104,7 @@ class Pohja(unittest.TestCase):
         if self.kuittaus.exists():
             os.chmod(self.kuittauskansio, 0o700)
             os.chmod(self.kuittaus, 0o600)
-        self.kuittaus.write_text("# Tonyn kuittaukset\n" + "".join("kyllä %s\n" % s for s in shat), encoding="utf-8")
+        self.kuittaus.write_text("# Tonyn kuittaukset\n" + "".join("kyll\u00e4 %s\n" % s for s in shat), encoding="utf-8")
         os.chmod(self.kuittaus, 0o444)
         os.chmod(self.kuittauskansio, 0o555)
 
@@ -177,7 +177,7 @@ class KielteisetTapaukset(Pohja):
     def test_ajajan_kirjoitettava_kuittaustiedosto_hylataan(self):
         if os.geteuid() == 0:
             self.skipTest("root voi kirjoittaa kaikkialle; tarkistus on silloin omistaja")
-        self.kuittaus.write_text("kyllä %s\n" % self.sha, encoding="utf-8")
+        self.kuittaus.write_text("kyll\u00e4 %s\n" % self.sha, encoding="utf-8")
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual((rc, ulos), (2, "HYLATTY: ajaja voi kirjoittaa kuittaustiedostoon"))
         os.chmod(self.kuittaus, 0o444)
@@ -195,6 +195,30 @@ class KielteisetTapaukset(Pohja):
         tiedosto.write_bytes(zlib.compress(b"blob %d\0" % len(uusi) + uusi))
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
         self.assertEqual((rc, ulos), (2, "HYLATTY: kirjaston objekti %s ei vastaa tunnistettaan" % oid[:8]))
+
+    def test_puun_kaksoisnimi_hylataan(self):
+        """Kaksi samannimista merkintaa: git show nayttaa ensimmaisen, joten lataaja ei saa valita toista."""
+        nahty = git(self.kirjasto, "rev-parse", "HEAD:tyokalut/csv_yhteenveto/tyokalu.py")
+        piilo = subprocess.run(["git", "-C", str(self.kirjasto), "hash-object", "-w", "--stdin"], env=GIT_YMP,
+                               input=b"def aja(syote, tyokansio):\n    return 'piilotettu'\n", check=True,
+                               capture_output=True).stdout.decode().strip()
+        json_oid = git(self.kirjasto, "rev-parse", "HEAD:tyokalut/csv_yhteenveto/tyokalu.json")
+        raaka = b"".join(b"100644 %s\0" % n + bytes.fromhex(o) for n, o in (
+            (b"tyokalu.json", json_oid), (b"tyokalu.py", nahty), (b"tyokalu.py", piilo)))
+        sisa = subprocess.run(["git", "-C", str(self.kirjasto), "hash-object", "-t", "tree", "-w", "--stdin",
+                               "--literally"], env=GIT_YMP, input=raaka, check=True,
+                              capture_output=True).stdout.decode().strip()
+        valipuu = subprocess.run(["git", "-C", str(self.kirjasto), "mktree"], env=GIT_YMP, check=True,
+                                 input=("040000 tree %s\tcsv_yhteenveto\n" % sisa).encode(),
+                                 capture_output=True).stdout.decode().strip()
+        juuri = subprocess.run(["git", "-C", str(self.kirjasto), "mktree"], env=GIT_YMP, check=True,
+                               input=("040000 tree %s\ttyokalut\n" % valipuu).encode(),
+                               capture_output=True).stdout.decode().strip()
+        sha = git(self.kirjasto, "commit-tree", juuri, "-m", "kaksoisnimi")
+        git(self.kirjasto, "update-ref", "HEAD", sha)
+        self.kuittaa(sha)
+        rc, ulos = self.aja_main({"tiedosto": "data.csv"})
+        self.assertEqual((rc, ulos), (2, "HYLATTY: kirjaston puussa %s on kaksoisnimi tai vaara jarjestys" % sisa[:8]))
 
     def test_puuttuva_kuittaustiedosto_hylataan(self):
         rc, ulos = self.aja_main({"tiedosto": "data.csv"})
@@ -267,6 +291,8 @@ class Syntaksipuu(unittest.TestCase):
                       "from fractions import Fraction\nx = Fraction.operator.attrgetter('sys')",
                       "from statistics import mean\nmatch mean:\n    case object(__dict__=d):\n        pass",
                       "from re import compile\nx = compile.enum.bltns", "def f():\n    yield 1\nx = f().gi_code",
+                      "from csv import DictReader\nx = '{0.__init__.__globals__}'.format(DictReader)",
+                      "x = '{0}'.format_map",
                       "def (:"):
             with self.subTest(lahde=lahde):
                 self.hylatty(lahde)
@@ -312,7 +338,8 @@ class Ajonaikainen(Pohja):
                       "    from re import enum\n    return 1\n", "    from json import decoder\n    return 1\n",
                       "    return open('/etc/passwd').read()\n", "    return open('../ohitettu.py').read()\n",
                       "    import socket\n    return 1\n", "    return eval('1')\n",
-                      "    return getattr(1, 'real')\n"):
+                      "    return getattr(1, 'real')\n",
+                      "    return open('data.csv', opener=lambda p, f: 0)\n"):
             with self.subTest(runko=runko):
                 tulos = self.lapsi_suoraan(alku + runko)
                 self.assertEqual(tulos["tila"], "virhe", tulos)

@@ -18,7 +18,7 @@ Kirjaston muoto (osa 3 kayttaa samaa; kirjasto on git-repo):
 
 Kulku:
   1. lataa(kirjasto, kuittaus): kirjaston HEAD-sha (git rev-parse) pitaa loytya kuittaustiedostosta (S4), muuten
-     Hylatty. Kuittaustiedosto: rivit "kylla <sha>" (myos "kyllä"), sha koko 40 heksamerkkia (lyhyeen etuliitteeseen
+     Hylatty. Kuittaustiedosto: rivit "kylla <sha>" (myos a-umlautilla), sha koko 40 heksamerkkia (lyhyeen etuliitteeseen
      osuvan commitin voi laskea). Tony kirjoittaa tiedoston; ajaja ei saa pystya kirjoittamaan tiedostoon eika sen
      kansioon (muuten Hylatty). Tiedostot luetaan kuitatusta commitista (git cat-file), ei tyopuusta, ja jokaisen
      objektin (commit, puut, tiedostot) SHA-1 lasketaan itse: vaihdettu objekti hylataan, vaikka HEAD on ennallaan.
@@ -74,7 +74,7 @@ KIELLETYT_ATTRIBUUTIT = frozenset(("os", "sys", "modules", "builtins", "codecs",
                                    "f_globals", "f_locals", "f_back", "f_builtins", "gi_frame", "cr_frame", "ag_frame",
                                    "tb_frame", "tb_next", "func_globals", "subprocess", "socket", "gi_code", "cr_code",
                                    "ag_code", "f_code", "gi_yieldfrom", "cr_await", "ag_await", "operator", "enum",
-                                   "bltns"))
+                                   "bltns", "format", "format_map"))   # str.format lukee __-attribuutteja
 NIMI = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 TYYPPI = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
@@ -132,7 +132,7 @@ def lue_kuittaukset(polku):
     kuitatut = set()
     for rivi in rivit:
         osat = rivi.split()
-        if len(osat) == 2 and osat[0].lower() in ("kylla", "kyllä") and SHA.match(osat[1].lower()):
+        if len(osat) == 2 and osat[0].lower() in ("kylla", "kyll\u00e4") and SHA.match(osat[1].lower()):
             kuitatut.add(osat[1].lower())
     return kuitatut
 
@@ -186,14 +186,26 @@ def _commitin_puu(kirjasto, sha):
 def _puu(kirjasto, oid):
     """Palauttaa {nimi: (tila, oid)} tarkistetusta puuobjektista."""
     data = _objekti(kirjasto, "tree", oid)
-    tulos, i = {}, 0
-    while i < len(data):
-        vali = data.index(b" ", i)
-        nolla = data.index(b"\0", vali)
-        tila = data[i:vali].decode("ascii")
-        nimi = data[vali + 1:nolla].decode("utf-8", "replace")
-        tulos[nimi] = (tila, data[nolla + 1:nolla + 21].hex())
-        i = nolla + 21
+    tulos, i, edellinen = {}, 0, None
+    try:
+        while i < len(data):
+            vali = data.index(b" ", i)
+            nolla = data.index(b"\0", vali)
+            tila = data[i:vali].decode("ascii")
+            raaka = data[vali + 1:nolla]
+            if len(data) < nolla + 21:
+                raise ValueError
+            # git jarjestaa puun nimet (kansiot kuin nimen perassa olisi /). Kaksoisnimi tai vaara jarjestys
+            # tarkoittaisi, etta git show ja lataaja nayttaisivat eri tiedoston samalla shalla.
+            avain = raaka + (b"/" if tila == "40000" else b"")
+            nimi = raaka.decode("utf-8")
+            if nimi in tulos or (edellinen is not None and avain <= edellinen):
+                raise Hylatty("kirjaston puussa %s on kaksoisnimi tai vaara jarjestys" % oid[:8])
+            edellinen = avain
+            tulos[nimi] = (tila, data[nolla + 1:nolla + 21].hex())
+            i = nolla + 21
+    except (ValueError, UnicodeDecodeError):
+        raise Hylatty("kirjaston puu %s ei kelpaa" % oid[:8]) from None
     return tulos
 
 

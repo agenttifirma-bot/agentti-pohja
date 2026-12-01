@@ -146,11 +146,18 @@ def _turva_builtins(tyokansio):
                 raise Estetty("import")
         return moduuli
 
+    join, fspath, kuvaaja_auki = os.path.join, os.fspath, os.open
+    ei_seuraa = getattr(os, "O_NOFOLLOW", 0)
+
+    def ei_symlinkkia(polku, liput):
+        return kuvaaja_auki(polku, liput | ei_seuraa, 0o600)
+
     def avaa(tiedosto, *a, **k):
-        if isinstance(tiedosto, int) or not sisalla(tiedosto):
+        if isinstance(tiedosto, int) or not sisalla(tiedosto) or "opener" in k:
             raise Estetty("open")
-        f = alkup_open(os.path.join(tyokansio, os.fspath(tiedosto)), *a, **k)
-        try:                              # avauksen jalkeen: kuvaajan todellinen polku (symlinkin vaihto kesken)
+        # O_NOFOLLOW: viimeinen osa ei saa olla symlinkki avaushetkella (vaihto tarkistuksen jalkeen).
+        f = alkup_open(join(tyokansio, fspath(tiedosto)), *a, opener=ei_symlinkkia, **k)
+        try:                              # avauksen jalkeen: kuvaajan todellinen polku
             oikea = readlink("/proc/self/fd/%d" % f.fileno())
         except OSError:
             oikea = ""
