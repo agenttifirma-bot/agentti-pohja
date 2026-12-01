@@ -46,7 +46,9 @@ Turvarajat (koodi on laki):
     ehdotuksen palvelimen laskemasta koontikehotteesta samaa vahvistusta varten; ehdotusta ei voi muokata.
   * Verkkohaku (aivo/hakukytkenta.py, valinnainen --haku-jono): mallin [[HAKU: lauseke]] tarkistetaan vartijalla.
     esta = ei hakua, kysy = valinnat "Hae silti (<sha8>)" / "Ala hae", turvallinen = haku taustaajon jonoon.
-    Chat ei itse avaa yhteytta hakuvalittajaan."""
+    Chat ei itse avaa yhteytta hakuvalittajaan. Turvaverkko: jos Tonyn viesti pyytaa hakua eika mallin vastauksessa
+    ole merkintaa, vastauksessa on hae_verkosta=true ja selain nayttaa painikkeen "Hae verkosta". Tony kirjoittaa
+    lausekkeen itse (POST /api/haku/manuaalinen), ja se kulkee saman vartijan ja jonon kautta."""
 import argparse
 import getpass
 import hashlib
@@ -647,11 +649,30 @@ async function laheta(s){if(pituus(s)>RAJA){lisaa('aivo',ylipitka(pituus(s)));re
    if(Array.isArray(j.agentit))j.agentit.forEach(t=>{if(typeof t==='string')agenttiKortti(t);});
    if(Number.isInteger(j.paatosehdotus))kortti(j.paatosehdotus);
    if(Array.isArray(j.ehdotukset))j.ehdotukset.forEach(t=>{if(typeof t==='string')ehdotus(t);});
-   if(Array.isArray(j.valinnat))valinnat(j.valinnat);alas();}
+   if(Array.isArray(j.valinnat))valinnat(j.valinnat);
+   if(r.ok&&nyt==='yksityinen'&&j.hae_verkosta===true)haeVerkosta(odota);alas();}
   catch(x){odota.textContent='Yhteysvirhe';alas();}}
  finally{lahetyksessa=false;kulut().catch(()=>{});paluut().catch(()=>{});}}
 document.getElementById('lomake').onsubmit=async e=>{e.preventDefault();if(lahetyksessa)return;const t=document.getElementById('teksti');
  const s=t.value.trim();if(!s)return;if(pituus(s)>RAJA){laskuri();t.focus();return;}t.value='';laskuri();await laheta(s);};
+// Turvaverkko: Tony pyysi hakua, mutta malli ei hakenut. Kentta on aina tyhja: Tonyn viestia ei kayteta lausekkeena.
+function haeVerkosta(d){const b=document.createElement('button');b.className='haeverkosta';b.textContent='Hae verkosta';
+ const g=document.createElement('div');g.className='pieni';g.hidden=true;
+ const i=document.createElement('input');i.value='';i.placeholder='Neutraali hakulauseke, esim. JavaScript latest stable version';
+ i.setAttribute('aria-label','Hakulauseke');i.maxLength=200;
+ const h=document.createElement('button');h.textContent='Hae';const ti=document.createElement('span');ti.className='pieni varoitus';
+ ti.textContent='Hakukone n\u00e4kee lausekkeen. \u00c4l\u00e4 laita siihen nimi\u00e4 tai muuta henkil\u00f6tietoa.';
+ b.onclick=()=>{g.hidden=false;b.disabled=true;i.focus();};
+ const hae=async()=>{const s=i.value.trim();if(!s||!kid)return;h.disabled=true;
+  try{const r=await fetch('/api/haku/manuaalinen',{method:'POST',headers:H,body:JSON.stringify({keskustelu:kid,lauseke:s})});
+   if(r.status===401){location.href='/kirjaudu';return;}let j={};try{j=await r.json();}catch(z){}
+   if(!r.ok){ti.textContent='Hakua ei tehty: '+(j.virhe||r.status);return;}
+   g.remove();b.remove();if(typeof j.vastaus==='string')lisaa('aivo',j.vastaus);
+   if(Array.isArray(j.valinnat))valinnat(j.valinnat);alas();}
+  catch(z){ti.textContent='Yhteysvirhe';}
+  finally{h.disabled=false;}};
+ h.onclick=hae;i.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();hae();}});
+ g.append(i,h,ti);d.append(b,g);}
 let syvKaytossa=false;
 function syvSyy(x){if(!x)return 'tila ei luettavissa';if(!x.r.ok)return (x.j&&x.j.virhe)||('tila ei luettavissa ('+x.r.status+')');return typeof x.j.este==='string'?x.j.este:'';}
 async function syvennaTila(){if(!syvKaytossa||!kid)return;const x=await haeJson('/api/syvenna/tila?keskustelu='+q(kid));const este=syvSyy(x);
@@ -2001,6 +2022,8 @@ def tee_kasittelija(tila):
                     return self._paketti_syvenna(d)
                 if polku == "/api/palaute":
                     return self._palaute(d)
+                if polku == "/api/haku/manuaalinen":
+                    return self._haku_manuaalinen(d)
             except ChatVirhe as e:
                 return self._json(400, {"virhe": str(e)})
             self._json(404, {"virhe": "ei loydy"})
@@ -2202,6 +2225,10 @@ def tee_kasittelija(tila):
                     tulos[1]["syvenna_ehdotus"] = True
                 if haku is not None:           # vartijan tulos ja lauseke (sama teksti nakyy vastauksessa)
                     tulos[1]["haku"] = haku
+                elif tila.haku is not None and hakukytkenta.pyytaa_hakua(teksti):
+                    # turvaverkko: Tony pyysi hakua, mutta malli ei kirjoittanut merkintaa. Vain painike; lausekkeen
+                    # kirjoittaa Tony itse (POST /api/haku/manuaalinen), eika hakua tehda ilman sita.
+                    tulos[1]["hae_verkosta"] = True
                 if tallennetut:                # vain palvelimen itse tallentamat tunnukset; selain hakee ne erikseen
                     tulos[1]["ehdotukset"] = tallennetut
                 if ehdotus is not None:
@@ -2212,6 +2239,32 @@ def tee_kasittelija(tila):
                 tila.yks_vastauslukko.release()
                 if tulos is not None:      # vastaus lahtee vasta lukon vapautuksen jalkeen: seuraava viesti ei saa 429:aa
                     self._json(*tulos)
+
+        def _haku_manuaalinen(self, d):
+            """Turvaverkko: Tonyn itse kirjoittama hakulauseke. Vain yksityisessa tilassa ja kun verkkohaku on
+            kaytossa. Sama vartija ja jono kuin mallin [[HAKU]]-merkinnalla (hakukytkenta.manuaalinen)."""
+            kid, lauseke = d.get("keskustelu"), d.get("lauseke")
+            if tila.haku is None:
+                return self._json(400, {"virhe": "verkkohaku ei ole kaytossa"})
+            if not isinstance(lauseke, str) or not lauseke.strip():
+                return self._json(400, {"virhe": "hakulauseke puuttuu"})
+            valittu, ks = tila.tila_ja_kasittelija(kid)
+            if valittu != "yksityinen":
+                return self._json(400, {"virhe": "manuaalinen haku vain yksityisess\u00e4 tilassa"})
+            ks.lue(kid)       # tarkistaa tunnisteen
+            if not tila.yks_vastauslukko.acquire(blocking=False):
+                return self._json(429, {"virhe": "edellinen vastaus on kesken"})
+            tulos = None
+            try:
+                vastaus, valinnat, haku = tila.haku.manuaalinen(kid, lauseke)
+                idx = len(tila.yks.lue(kid))
+                tila.yks.lisaa(kid, "aivo", vastaus, [])   # vain palvelimen ilmoitus; esto ei tallenna lauseketta
+                tulos = {"vastaus": vastaus, "haku": haku, "tila": "yksityinen", "vastaus_indeksi": idx}
+                if valinnat:
+                    tulos["valinnat"] = valinnat
+            finally:
+                tila.yks_vastauslukko.release()
+            return self._json(200, tulos)
 
         def _viesti(self, d):
             kid, teksti = d.get("keskustelu"), d.get("teksti")
