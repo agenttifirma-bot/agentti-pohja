@@ -1,0 +1,1 @@
+- claudejono: PR-sarjoitus (A1174). Ajuri ei aloita PR-tehtavaa, jos sen mainitsema tiedosto on jo avoimessa PR:ssa tai repossa on vahintaan 5 avointa PR:aa; tehtava jaa jonoon odottamaan. PR-numeroon (#N) viittaava tehtava jatkaa samaa PR:aa. Syy: rinnakkaiset PR:t samaan tiedostoon eivat yhdistyneet (1.12.).

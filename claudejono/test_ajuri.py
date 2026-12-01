@@ -31,6 +31,10 @@ class Pohja(unittest.TestCase):
         vanha_prt = ajuri.AVOIMET_PRT
         ajuri.AVOIMET_PRT = lambda: (0, "")
         self.addCleanup(setattr, ajuri, "AVOIMET_PRT", vanha_prt)
+        # PR-sarjoitus (A1174) ei saa kayttaa verkkoa testeissa: ei avoimia PR:ia = ei odotusta.
+        vanha_sarj = ajuri.SARJOITUS_AVOIMET
+        ajuri.SARJOITUS_AVOIMET = lambda repo: []
+        self.addCleanup(setattr, ajuri, "SARJOITUS_AVOIMET", vanha_sarj)
         self.tmp = Path(tempfile.mkdtemp())
         self.origin = self.tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)

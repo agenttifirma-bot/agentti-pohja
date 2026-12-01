@@ -1,0 +1,186 @@
+"""PR-sarjoitus (A1174): saannot yksikkotesteina ja kytkenta ajuri.aja():n kautta (oikea git-repo, ei verkkoa)."""
+import io
+import json
+import subprocess
+import unittest
+import urllib.error
+from contextlib import redirect_stderr
+
+from claudejono import ajuri, sarjoitus
+from claudejono.test_ajuri import KELVOLLINEN, Pohja
+
+TAVOITE = "Tavoite: yllapito\n"
+
+
+def avoimet(*prt):
+    """prt: (nro, [tiedostot]) -> hae_avoimet-korvike."""
+    lista = [{"nro": n, "tiedostot": list(t)} for n, t in prt]
+    return lambda repo: lista
+
+
+class Polut(unittest.TestCase):
+    def test_polut_ja_nimet(self):
+        p = sarjoitus.tehtavan_polut("Muuta `claudejono/ajuri.py` ja agentti/pr_kutsu.py. Myos `kehote.md`.")
+        self.assertEqual(p, {"claudejono/ajuri.py", "agentti/pr_kutsu.py", "kehote.md"})
+
+    def test_url_absoluuttinen_ja_docs_ulos_ohitetaan(self):
+        p = sarjoitus.tehtavan_polut("Katso https://github.com/x/y/blob/main/a/b.py, /opt/agentscope/tyo/x.md ja "
+                                     "docs-ulos/claude-jono/koulu/a.md seka docs/muutokset/yo-x.md")
+        self.assertEqual(p, set())
+
+    def test_pisteella_loppuva_lause(self):
+        self.assertEqual(sarjoitus.tehtavan_polut("Korjaa aivo/agentit/vartija.py."), {"aivo/agentit/vartija.py"})
+
+    def test_repot(self):
+        self.assertEqual(sarjoitus.tehtavan_repot("mcp-model-router: korjaa src/a.ts"), ["mcp-model-router"])
+        self.assertEqual(sarjoitus.tehtavan_repot("korjaa claudejono/ajuri.py"), ["agentti-pohja"])
+        self.assertEqual(sarjoitus.tehtavan_repot("kirjoita aanikirja"), [])
+        self.assertEqual(sarjoitus.tehtavan_repot("mcp-model-router-npm"), [])   # nimen osa ei ole repo
+
+    def test_pr_tehtava_vain_isoilla(self):
+        self.assertTrue(sarjoitus.on_pr_tehtava("Yksi PR."))
+        self.assertTrue(sarjoitus.on_pr_tehtava("avaa PR:n"))
+        self.assertFalse(sarjoitus.on_pr_tehtava("pr_kutsu.py ja pr-tila"))
+
+    def test_viitteet(self):
+        self.assertEqual(sarjoitus.viitatut_prt("jatka PR #505, PR:n 506 ja https://github.com/a/b/pull/511"), {505, 506, 511})
+
+    def test_sama_tiedosto_kokonaisina_osina(self):
+        self.assertTrue(sarjoitus.sama_tiedosto("ajuri.py", "claudejono/ajuri.py"))
+        self.assertTrue(sarjoitus.sama_tiedosto("claudejono/ajuri.py", "claudejono/ajuri.py"))
+        self.assertFalse(sarjoitus.sama_tiedosto("ajuri.py", "claudejono/test_ajuri.py"))
+        self.assertFalse(sarjoitus.sama_tiedosto("claudejono/ajuri.py", "yojono/ajuri.py"))
+
+
+class Saannot(unittest.TestCase):
+    T = "Korjaa `claudejono/ajuri.py`. Yksi PR."
+
+    def test_sama_tiedosto_avoimessa_pr_odottaa(self):
+        syy, _ = sarjoitus.tarkista(self.T, avoimet((505, ["claudejono/ajuri.py"])))
+        self.assertIn("agentti-pohja#505", syy)
+        self.assertIn("claudejono/ajuri.py", syy)
+
+    def test_jatkaa_samaa_pr_sallitaan(self):
+        syy, _ = sarjoitus.tarkista(self.T + " Jatka PR #505.", avoimet((505, ["claudejono/ajuri.py"])))
+        self.assertIsNone(syy)
+
+    def test_viittaus_suljettuun_ei_auta(self):
+        syy, _ = sarjoitus.tarkista(self.T + " Jatka PR #400.", avoimet((505, ["claudejono/ajuri.py"])))
+        self.assertIn("#505", syy)
+
+    def test_eri_tiedosto_sallitaan(self):
+        syy, _ = sarjoitus.tarkista(self.T, avoimet((505, ["claudejono/silmukka.py"])))
+        self.assertIsNone(syy)
+
+    def test_raja_viisi(self):
+        nelja = avoimet(*[(n, ["x/%d.py" % n]) for n in range(1, 5)])
+        viisi = avoimet(*[(n, ["x/%d.py" % n]) for n in range(1, 6)])
+        self.assertIsNone(sarjoitus.tarkista(self.T, nelja)[0])
+        syy, _ = sarjoitus.tarkista(self.T, viisi)
+        self.assertIn("5 avointa PR:aa (raja 5)", syy)
+        self.assertEqual(sarjoitus.RAJA_AVOIMIA, 5)
+
+    def test_raja_ei_koske_jatkoa(self):
+        viisi = avoimet(*[(n, ["x/%d.py" % n]) for n in range(1, 6)])
+        self.assertIsNone(sarjoitus.tarkista(self.T + " PR #3", viisi)[0])
+
+    def test_ei_pr_tehtavaa_ei_tarkisteta(self):
+        def ei_saa(repo):
+            raise AssertionError("ei lukua")
+        self.assertEqual(sarjoitus.tarkista("Kirjoita aanikirja docs-ulos/claude-jono/a.md", ei_saa), (None, ""))
+        self.assertEqual(sarjoitus.tarkista("Kirjoita aanikirja. Ei PR:aa repoon.", ei_saa), (None, ""))
+
+    def test_lukuvirhe_ei_esta_ja_kirjaa_vain_tyypin(self):
+        def virhe(repo):
+            raise urllib.error.URLError("salainen-osoite.example")
+        syy, huom = sarjoitus.tarkista(self.T, virhe)
+        self.assertIsNone(syy)
+        self.assertEqual(huom, "agentti-pohja: URLError")
+
+    def test_toinen_repo_tarkistetaan_omana(self):
+        nahdyt = []
+
+        def hae(repo):
+            nahdyt.append(repo)
+            return [{"nro": 9, "tiedostot": ["src/a.ts"]}] if repo == "mcp-model-router" else []
+        syy, _ = sarjoitus.tarkista("mcp-model-router: korjaa `src/a.ts`. PR.", hae)
+        self.assertEqual(nahdyt, ["mcp-model-router"])
+        self.assertIn("mcp-model-router#9", syy)
+
+
+class Haku(unittest.TestCase):
+    def test_hae_avoimet_lukee_tiedostot_ja_vanhat_nimet(self):
+        vastaukset = {
+            "https://api.github.com/repos/o/r/pulls?state=open&per_page=100": [{"number": 7}, {"number": "x"}],
+            "https://api.github.com/repos/o/r/pulls/7/files?per_page=100": [{"filename": "a/uusi.py", "previous_filename": "a/vanha.py"}],
+        }
+        tulos = sarjoitus.hae_avoimet("r", omistaja="o", hae=vastaukset.__getitem__)
+        self.assertEqual(tulos, [{"nro": 7, "tiedostot": ["a/uusi.py", "a/vanha.py"]}])
+
+    def test_ei_lista_nostaa(self):
+        with self.assertRaises(ValueError):
+            sarjoitus.hae_avoimet("r", omistaja="o", hae=lambda url: {"message": "Not Found"})
+
+
+class AjuriKytkenta(Pohja):
+    """Kytkenta ajuri.aja():n kautta: sama polku kuin main() -> aja() tuotannossa."""
+
+    def suorita(self):
+        kutsut = []
+
+        def f(kom, **kw):
+            kutsut.append(kom)
+            return subprocess.CompletedProcess(kom, 0, json.dumps({"subtype": "success", "result": "r\nTodennettu kaytossa: t"}), "")
+        return f, kutsut
+
+    def aseta(self, korvike):
+        ajuri.SARJOITUS_AVOIMET = korvike   # Pohja palauttaa alkuperaisen addCleanupilla
+
+    def test_tehtava_odottaa_eika_saa_tulosta(self):
+        self.lisaa_tehtava("2026-12-01-01-a.md", TAVOITE + "Korjaa `claudejono/ajuri.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
+        self.aseta(avoimet((505, ["claudejono/ajuri.py"])))
+        f, kutsut = self.suorita()
+        viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "1"}, suorita=f)
+        self.assertTrue(viesti.startswith("jono odottaa (sarjoitus)"))
+        self.assertIn("2026-12-01-01-a.md ODOTTAA", viesti)
+        self.assertIn("agentti-pohja#505", viesti)
+        self.assertEqual(kutsut, [])                                   # malli ei kaynnistynyt eika suunnittelu
+        self.assertFalse((self.repo / ajuri.JONO / "tulokset" / "2026-12-01-01-a.md").exists())
+        self.assertIsNotNone(ajuri.seuraava_tehtava(self.repo))       # jaa jonoon seuraavaa kierrosta varten
+
+    def test_seuraava_tehtava_ajetaan_odottavan_ohi(self):
+        self.lisaa_tehtava("2026-12-01-01-a.md", TAVOITE + "Korjaa `claudejono/ajuri.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
+        self.lisaa_tehtava("2026-12-01-02-b.md", TAVOITE + "Korjaa `claudejono/silmukka.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
+        self.aseta(avoimet((505, ["claudejono/ajuri.py"])))
+        f, kutsut = self.suorita()
+        viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0"}, suorita=f)
+        self.assertIn("2026-12-01-01-a.md ODOTTAA", viesti)
+        self.assertIn("2026-12-01-02-b.md VALMIS", viesti)
+        self.assertEqual(len(kutsut), 1)
+
+    def test_luku_kerran_per_repo_ja_virhe_ei_esta(self):
+        self.lisaa_tehtava("2026-12-01-01-a.md", TAVOITE + "Korjaa `claudejono/ajuri.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
+        lukuja = []
+
+        def rikki(repo):
+            lukuja.append(repo)
+            raise urllib.error.HTTPError("u", 502, "x", {}, None)
+        self.aseta(rikki)
+        f, kutsut = self.suorita()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0"}, suorita=f)
+        self.assertIn("VALMIS", viesti)
+        self.assertEqual(lukuja, ["agentti-pohja"])
+        self.assertIn("sarjoitus ohitti luvun (agentti-pohja: HTTPError)", err.getvalue())
+
+    def test_poiskytkin(self):
+        self.lisaa_tehtava("2026-12-01-01-a.md", TAVOITE + "Korjaa `claudejono/ajuri.py`. Yksi PR.\n" + KELVOLLINEN, raaka=True)
+        self.aseta(avoimet((505, ["claudejono/ajuri.py"])))
+        f, kutsut = self.suorita()
+        viesti = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0", "CLAUDEJONO_SARJOITUS": "0"}, suorita=f)
+        self.assertIn("VALMIS", viesti)
+
+
+if __name__ == "__main__":
+    unittest.main()
