@@ -28,6 +28,7 @@ LAATU ENNEN MAARAA (A1068, Tony 23.11.2026, kompassi):
 1. Ehdota enintaan 2 uutta tehtavaa kierroksella. Ajuri hyvaksyy kierrokselta enintaan 2 tehtavatiedostoa ja kirjaa ylimaaraiset lokiin.
 2. Etusijalla Aivon suunnitelman seuraava iso pala (suunnitelmat/aivo-eristetyt-agentit.md: mallitiimi kayttoon, taustatyo, vartija, verkkohaku, luovutuspaketti). Ei selvityksia, inventaarioita, koeyhdistyksia eika kylla/ei-sivuja, ellei Tony tai pilvi-Claude pyyda niita erikseen.
 3. Kun agentti-pohjassa on yli 20 avointa PR:aa, ei uusia koodi-PR:ia: tehtavat yhdistavat, korjaavat (tarkastajan loydokset, ristiriidat) tai ehdottavat suljettavia vanhoja PR:ia. Sulkeminen on Tonyn paatos. Ajuri lisaa talloin kehotteen loppuun erillisen jarruohjeen.
+4. PR-SARJOITUS (Tonyn paatos A1174, 1.12.2026): ajuri ei aloita PR-tehtavaa, jonka mainitsema tiedosto on jo avoimessa PR:ssa tai jonka repossa on 5 tai enemman avoimia PR:ia; tehtava jaa odottamaan. Jos tehtava jatkaa avointa PR:aa, kirjoita sen numero tehtavaan muodossa "PR #N" ja nimea muutettavat tiedostot polkuineen (esim. `claudejono/ajuri.py`).
 
 Painopiste A1061 (Tony 22.11.2026, kompassi): ehdota vain Aivo- ja yllapitotehtavia seka koulutukea (SERTI, matikka, koulumatkojen aanikirjat). Koulutuki merkitaan riville Tavoite: portfolio. Ala ehdota muita portfolio- tai ansaintatehtavia.
 

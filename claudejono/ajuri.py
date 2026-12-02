@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from claudejono import silmukka
-from . import aivo_arvio, kulutus, litellm_ajo, nykytila, tavoite, varaus, virheopit
+from . import aivo_arvio, kulutus, litellm_ajo, nykytila, sarjoitus, tavoite, varaus, virheopit
 from . import malli as mallit
 
 # Isot kirjaimet kelpaavat (8.11.2026): KIIRE-tehtava ohitettiin hiljaa nelja kertaa 7.-8.11., koska kaava salli vain pienet.
@@ -1389,6 +1389,7 @@ def hylatyt_kehote(hylatyt):
     return "\n\nRIIPPUMATTOMAN TARKASTAJAN HYLKAAMAT PR:T (ajurin lokista, katso ohje edelta):\n" + rivit
 
 
+SARJOITUS_AVOIMET = sarjoitus.hae_avoimet   # PR-sarjoitus (A1174); testit korvaavat taman, jotta verkkoa ei kayteta
 AVOIMET_PRT = silmukka.avoimet_prt   # PR-jarrun luku (A1068); testit korvaavat taman, jotta verkkoa ei kayteta
 
 
@@ -1686,6 +1687,20 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
     ohitettu = []
 
     tarkastus_hylatyt = {}   # nimi -> puutteet; tehtavatarkastus ennen mallin kutsua, hylatty tehtava ei saa varausta
+    sarjoitetut = []         # (nimi, syy): PR-sarjoitus (A1174), tehtava jaa jonoon ilman tulosta
+    _avoimet = {}
+
+    def hae_avoimet(repo_nimi):
+        """Yksi luku per repo tama ajon aikana (virhekin muistetaan, jotta sama virhe ei toistu joka tehtavalla)."""
+        if repo_nimi not in _avoimet:
+            try:
+                _avoimet[repo_nimi] = (SARJOITUS_AVOIMET(repo_nimi), None)
+            except Exception as virhe:
+                _avoimet[repo_nimi] = (None, virhe)
+        tulos, virhe = _avoimet[repo_nimi]
+        if virhe is not None:
+            raise virhe
+        return tulos
 
     def ohita(p):
         puutteet = tarkista_tehtava(p.name, _lue_teksti(p))
@@ -1696,6 +1711,13 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
         if (m.reitti == "claude" and estetty) or (m.reitti == "openrouter" and not litellm_kunnossa):
             ohitettu.append(p.name)
             return True
+        if m.reitti == "claude" and env.get("CLAUDEJONO_SARJOITUS", "1") != "0":
+            syy, huom = sarjoitus.tarkista(_lue_teksti(p), hae_avoimet)
+            if huom:
+                print(f"claude-jono: sarjoitus ohitti luvun ({huom})", file=sys.stderr)
+            if syy:
+                sarjoitetut.append((p.name, syy))
+                return True
         return False
 
     # Valinta + varaus yhden lyhyen git-lukon sisalla: pull, tulosten tarkistus ja atominen varaus eivat lomitu toisen kaistan kanssa.
@@ -1721,6 +1743,9 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
             hylkaysviestit.append(f"claude-jono: {nimi} HYLATTY ({'; '.join(puutteet)})")
             # Julkaisu tehdaan _hylkayksen_julkaisu:ssa taman git-lukon sisalla (sama polku kuin tavoiteportin hylkaykset).
             hylatyt.append(kirjoita_hylkays(repo, nimi, puutteet))
+        # Odottavat PR-tehtavat (A1174) eivat pysayta muuta jonoa: rivit journaliin, ja muu kulku (myos suunnittelu) jatkuu.
+        for nimi, syy in sarjoitetut:
+            print(f"claude-jono: {nimi} ODOTTAA (sarjoitus A1174: {syy})", file=sys.stderr)
         suunnittelu = False
         if t is None:
             if hylkaysviestit and not ohitettu:
