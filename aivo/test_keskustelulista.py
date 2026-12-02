@@ -180,8 +180,55 @@ class KeskustelulistaTesti(test_chat.ChatPalveluPohja):
         self.assertIn("#lista[hidden]{display:none}", html)
         self.assertIn("e.key!=='Escape'", html)
 
+    def test_tyhjat_eivat_nay_ja_ensimmainen_viesti_tuo_listaan(self):
+        """Sivun lataus, tilan vaihto ja Uusi-painike luovat kukin tyhjan keskustelun. Niita ei listata; ensimmainen
+        viesti tuo keskustelun listaan, ja avaus seka poisto (#511) toimivat tyhjasta nykyisesta keskustelusta."""
+        ev = self.kirjaudu()
+        for tila in ("yksityinen", "tyokalu"):
+            with self.subTest(tila=tila):
+                type(self).vastaus = "Keksitty vastaus."
+                tyhjat = [self.uusi(ev, tila) for _ in range(5)]
+                for kid in tyhjat:
+                    self.assertEqual((self.kansio(tila) / (kid + ".jsonl")).stat().st_size, 0)
+                nyt = tyhjat[-1]
+                s, d = self.hae(ev, "/api/keskustelut", keskustelu=nyt)
+                self.assertEqual((s, d["tila"]), (200, tila))
+                idt = [k["id"] for k in d["keskustelut"]]
+                self.assertFalse(set(tyhjat) & set(idt))
+                eka = tyhjat[0]
+                s, _ = self.api(ev, "/api/viesti", {"keskustelu": eka, "teksti": "Ensimm\u00e4inen keksitty " + tila})
+                self.assertEqual(s, 200)
+                s, d = self.hae(ev, "/api/keskustelut", keskustelu=nyt)
+                self.assertEqual(s, 200)
+                self.assertEqual([k["id"] for k in d["keskustelut"]][0], eka)
+                self.assertEqual(d["keskustelut"][0]["alku"], "Ensimm\u00e4inen keksitty " + tila)
+                self.assertFalse(set(tyhjat[1:]) & {k["id"] for k in d["keskustelut"]})
+                s, d = self.hae(ev, "/api/avaa", keskustelu=nyt, avaa=eka)
+                self.assertEqual((s, d["id"], d["tila"]), (200, eka, tila))
+                self.assertEqual([v["rooli"] for v in d["viestit"]], ["tony", "aivo"])
+                s, d = self.api(ev, "/api/poista", {"keskustelu": nyt, "poista": eka, "vahvistus": chat.POISTO_VAHVISTUS})
+                self.assertEqual((s, d["poistettu"], d["nykyinen"]), (200, eka, False))
+                s, d = self.hae(ev, "/api/keskustelut", keskustelu=nyt)
+                self.assertNotIn(eka, [k["id"] for k in d["keskustelut"]])
+                self.assertTrue((self.kansio(tila) / (nyt + ".jsonl")).exists())   # tyhjia ei poisteta
+
 
 class ListaYksikkoTesti(unittest.TestCase):
+    def test_tyhjia_ei_avata_listattaessa(self):
+        """Tyhjat (0 tavua) keskustelut ohitetaan jo tiedostotiedoista: lue() kutsutaan vain viestillisille, joten
+        lista ei hidastu sivulatausten kertyessa. Tiedostot jaavat paikalleen (tila_ja_kasittelija tarvitsee ne)."""
+        with tempfile.TemporaryDirectory() as d:
+            ks = chat.Keskustelut(d)
+            tyhjat = [ks.uusi() for _ in range(20)]
+            hyva = ks.uusi()
+            ks.lisaa(hyva, "tony", "Keksitty")
+            luetut = []
+            alkup = ks.lue
+            ks.lue = lambda kid: (luetut.append(kid), alkup(kid))[1]
+            self.assertEqual([k["id"] for k in ks.lista()], [hyva])
+            self.assertEqual(luetut, [hyva])
+            self.assertEqual(len(list(Path(d).glob("*.jsonl"))), len(tyhjat) + 1)
+
     def test_rikkinainen_ja_vieras_tiedosto_ohitetaan(self):
         with tempfile.TemporaryDirectory() as d:
             ks = chat.Keskustelut(d)

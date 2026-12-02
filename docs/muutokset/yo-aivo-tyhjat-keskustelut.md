@@ -1,0 +1,1 @@
+- aivo: keskustelulista ohittaa tyhjät (0 tavua) keskustelutiedostot jo tiedostotietojen perusteella avaamatta niitä, joten lista ei hidastu sivulatausten tyhjien tiedostojen kertyessä (5000 tyhjää: noin 200 ms -> 50 ms); testit tyhjien keskustelujen piilotuksesta, ensimmäisen viestin jälkeisestä näkymisestä sekä avauksesta ja poistosta molemmissa tiloissa.
