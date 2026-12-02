@@ -289,7 +289,7 @@ class TestSkripti(Pohja):
         self.vastaus({"result": "# Koodikatselmointi: r\n\n" + "x " * 120, "total_cost_usd": 0.1})
         self.katselmoi()
         argit = (self.perus / "claude-argit").read_text()
-        self.assertIn("ensimmäiseksi viestiksi ennen yhtään työkalukutsua raportin runko", argit)
+        self.assertIn("ensimm\u00e4iseksi viestiksi ennen yht\u00e4\u00e4n ty\u00f6kalukutsua raportin runko", argit)
         self.assertIn('"- Syy: kesken"', argit)
 
     def test_rajausyhteenveto_ei_riita_otsikoksi(self):
