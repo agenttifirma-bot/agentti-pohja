@@ -5,9 +5,10 @@ palvelun omissa kansioissa; OpenRouterille lahtee jokaisella viestilla koko keho
 keskusteluhistoria) ja ZDR on pakotettu.
 
 Saannot (koodi on laki):
-  * Yksi yhteinen kulukirjanpito ja yksi paivakatto: ei omaa kulutilaa. Oletus on `openrouter_kulut.OLETUS_TILA`,
-    joten yksityisen tilan kutsut kuluttavat samaa 10 EUR/vrk kattoa kuin ajurin kutsut (A963, #309). `kulutila`-parametri
-    on vain testeja varten eika sita voi asettaa palvelun asetuksista.
+  * Ei omaa kulutilaa: oletus on `openrouter_kulut.OLETUS_TILA`, ja paivakatto on sama 10 EUR/vrk (A963, #309).
+    Kirjanpito on sen koneen tai kontin oma kansio, jossa koodi ajetaan: Aivon kirjanpito kontissa 122 ja ajurin
+    kirjanpito kontissa 115 ovat erilliset, joten katto ei nae toisen kulutusta. `kulutila`-parametri on vain testeja
+    varten eika sita voi asettaa palvelun asetuksista.
   * Pyynto rakennetaan aina lipulla `yksityinen_chat=True` (A984): saantomoduuli hyvaksyy sen vain avoimella mallilla.
   * Kaikki kutsut kulkevat `openrouter_kulut.kutsu`n kautta: paivakatkaisin (10 EUR/vrk) tarkistetaan ennen kutsua,
     pyynto rakennetaan `openrouter_zdr.rakenna_runko`lla (ZDR ja data_collection=deny) ja kulu kirjataan.
@@ -56,7 +57,28 @@ Saannot (koodi on laki):
     pienimman mukana olevan mallin konteksti, ja roolisyotteelle varataan YHDISTELMA_LISAVARAUS. Kehotteen arvioitu
     ylin hinta pidetaan enintaan kiintean varauksen (openrouter_kulut.VARAUS_USD) suuruisena. Jokaisesta kutsusta
     stderriin (journal) kehotteen koko merkkeina ja tokeneina, arvioitu hinta ja toteutuneet tokenit (ei sisaltoa).
-    Paikallisen taustapaan rajat (yksityinen.MUISTI_YLARAJA ym.) eivat muutu."""
+    Paikallisen taustapaan rajat (yksityinen.MUISTI_YLARAJA ym.) eivat muutu.
+  * Muistin enimmaiskoko (A1123): muistiosio on enintaan MUISTI_MAX_OLETUS (40 000) merkkia tai asetuksen
+    AIVO_YKSITYINEN_MUISTI_MAX arvo (MUISTI_MAX_ALARAJA-MUISTI_MAX_YLARAJA). muistin_merkkiraja = min(kontekstiraja,
+    asetus), joten asetus voi vain pienentaa kehotetta. Tarkastajan lahteet rajataan samaan kokoon (tarkastajan_lahderaja).
+    Toteutuneen kutsun lokiin kirjataan myos usage.prompt_tokens_details.cached_tokens (tarjoajan valimuisti).
+  * Paattelyn ylaraja (PAATTELY_MAX_OLETUS 2 000, asetus AIVO_YKSITYINEN_PAATTELY_MAX 0-6 000): _kysy_viestit lisaa
+    kutsuun reasoning.max_tokens (ja exclude), jos malli on taulukossa PAATTELY_TUKI. Raja on aina pienempi kuin
+    max_tokens, joten vastaukselle jaa tilaa. Muut mallit kutsutaan ilman parametria. Sama raja koskee chattia,
+    yhdistelman osakutsuja, vartijaa seka itsetarkistuksen tarkastajaa ja korjausta. Yhden mallin chat tekee enintaan
+    yhden uusinnan ilman paattelya tai pienemmalla tasolla (uusinnan_parametri), jos vastaus katkeaa silti ennen
+    tekstia. Effort-tason uusinta tehdaan vain, jos taso on pienempi kuin ensimmaisen kutsun todennakoinen taso
+    (todennakoinen_taso); muuten se olisi sama pyynto. Uusinta kulkee saman
+    openrouter_kulut.kutsu-reitin kautta (paivakatto) ja lasketaan kutsurajaan (Vastausteksti.kutsuja ->
+    itsetarkistuksen `kaytetyt`). Taustaajo (kysy_taustatyo) ja tiivistys (kysy_tiivistys) saavat saman rajan ilman
+    uusintaa. Raja lahetetaan vain malleille, jotka paattelevat oletuksena (OLETUKSENA_PAATTELEVAT, yhteinen
+    mallivertailun kanssa); valinnaisen paattelyn malleilla parametri kytkisi paattelyn paalle. Toteutuneen kutsun
+    lokiin kirjataan usage.completion_tokens_details.reasoning_tokens, jos OpenRouter ilmoittaa sen.
+  * Epaonnistunut kutsu (_kysy_viestit): stderriin (journal) yksi rivi `yksityinen_or: virhe tehtava .., malli ..,
+    luokka .., http .., koodi .., kesto .. s` (loki_virhe). Virheen vapaata tekstia ei kirjata, koska se voi sisaltaa
+    kehotteen osia; OpenRouterin error.code tai -type kirjataan vain siistittyna lyhyena tunnisteena. Virheluokat
+    (HttpVirhe, YhteysVirhe, PalveluVirhe, TyhjaVastaus, Aikakatkaisu, VastausKatkesi) ovat YksityinenVirheen
+    aliluokkia, ja niiden viestit ovat samat kuin ennen."""
 from __future__ import annotations
 
 import json
@@ -64,6 +86,7 @@ import os
 import re
 import stat
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -109,10 +132,117 @@ YHDISTELMA_LISAVARAUS = 2 * yhdistelma.VASTAUS_MAX_MERKKIA + 1_000
 VARAUS_USD_ARVIO = float(openrouter_kulut.VARAUS_USD)
 _VARAUS_USD = VARAUS_USD_ARVIO
 
+# Yksityisen tilan muistiosion enimmaiskoko merkkeina (Tonyn paatos A1123). Kontekstiraja (A1106) taytti ison mallin
+# kehotteen noin 210 000 merkkiin (noin 0,18 USD viestilta); muistihaku (#449) liittaa kysymykseen osuvat kohdat erikseen,
+# joten koko muistia ei tarvitse lahettaa joka viestissa. Asetus (AIVO_YKSITYINEN_MUISTI_MAX) voi vain pienentaa
+# kehotetta: muistin_merkkiraja palauttaa min(kontekstiraja, asetus). Sama raja koskee tarkastajan lahteita.
+MUISTI_MAX_OLETUS = 40_000
+MUISTI_MAX_ALARAJA = 4_000
+MUISTI_MAX_YLARAJA = 1_000_000
+
+# Paattelyn ylaraja (reasoning). Ajatteleva malli jakaa max_tokens-rajan paattelyn ja vastauksen kesken; kontin 122
+# loki 26.11.2026: qwen3.8-2.4t-a95b kaytti koko 8 000 tokenin rajan paattelyyn (completion_tokens=8000,
+# cost=0.0834 USD), eika vastausta tullut. Siksi kutsuun lisataan reasoning.max_tokens (asetus
+# AIVO_YKSITYINEN_PAATTELY_MAX, oletus 2 000, sallittu 0-6 000; 0 = reasoning-parametria ei laheteta).
+# Raja on aina pienempi kuin max_tokens: vastaukselle jaa vahintaan min(PAATTELY_VASTAUSVARA, max_tokens // 2) tokenia.
+PAATTELY_MAX_OLETUS = 2_000
+PAATTELY_MAX_YLARAJA = 6_000
+PAATTELY_VASTAUSVARA = 2_000
+# Oletuksena paattelevat mallit (yhteinen lahde: mallivertailu.AJATTELEVAT_MALLIT on sama joukko). Lahde: OpenRouter,
+# docs/use-cases/reasoning-tokens, luettu 25.11.2026; ajo 25.11.: qwen3.5-397b-a17b sai 800 tokenin rajalla 33/33
+# tyhjaa vastausta. Mukana paattelymallit (r1, thinking, gpt-oss) ja Qwen3-hybridiperheet, jotka ajattelevat
+# oletuksena. Taman joukon ulkopuolinen malli ei saa reasoning-kenttaa, vaikka se tukisi parametria: OpenRouter
+# paattelee enabled-tilan kentista, joten valinnaisen paattelyn mallilla (esim. deepseek/deepseek-chat-v3.1,
+# mistralai/mistral-small-2603) reasoning.max_tokens kytkisi paattelyn paalle ja kasvattaisi kuluja.
+OLETUKSENA_PAATTELEVAT = frozenset({
+    "qwen/qwen3.5-397b-a17b",
+    "qwen/qwen3-235b-a22b-thinking-2507",
+    "deepseek/deepseek-r1-0528",
+    "qwen/qwen3.8-2.4t-a95b",
+    "qwen/qwen3.8-27b",
+    "qwen/qwen3.6-27b",
+    "qwen/qwen3.6-35b-a3b",
+    "qwen/qwen3.5-122b-a10b",
+    "qwen/qwen3.5-27b",
+    "qwen/qwen3.5-35b-a3b",
+    "qwen/qwen3.5-9b",
+    "qwen/qwen3-14b",
+    "qwen/qwen3-32b",
+    "qwen/qwen3-30b-a3b",
+    "openai/gpt-oss-120b",
+    "minimax/minimax-m3",
+})
+# Lahde: OpenRouter, docs/use-cases/reasoning-tokens ja mallilista GET /api/v1/models (kentat
+# supported_parameters ja reasoning), luettu 26.11.2026. Mukana vain AVOIMET_MALLIT, joiden supported_parameters
+# sisaltaa "reasoning" JA jotka ovat joukossa OLETUKSENA_PAATTELEVAT (raja saa vain pienentaa paattelya, ei kytkea
+# sita paalle). Arvo: (pakollinen, tuetut effort-tasot tai None = mallitieto ei kerro tasoja).
+#   * Dokumentaation mukaan malli, joka tukee vain effort-tasoja, muuntaa reasoning.max_tokens-arvon tasoksi
+#     (osuus max_tokens-rajasta; low noin 20 %, medium 50 %, xhigh 95 %). Naille malleille raja on siis vain
+#     taso, ei tarkka tokenmaara. qwen3.8-2.4t-a95b:n oletus on xhigh.
+#   * Qwen-malleille reasoning.max_tokens valitetaan thinking_budget-arvona "joillakin malleilla". Etta jokainen
+#     listan Qwen-malli noudattaa rajaa, on ARVAUS; uusinta (alla) kattaa tapauksen, jossa raja ei pida.
+#   * Listan ulkopuolinen malli (esim. meta-llama/llama-4-maverick, ei "reasoning"-parametria, tai valinnaisen
+#     paattelyn deepseek-chat-v3.1 ja mistral-small-2603) kutsutaan ilman reasoning-parametria eika sille tehda uusintaa.
+PAATTELY_TUKI: dict[str, tuple[bool, tuple[str, ...] | None]] = {
+    "deepseek/deepseek-r1-0528": (True, None),
+    "qwen/qwen3-14b": (False, None),
+    "qwen/qwen3-235b-a22b-thinking-2507": (True, None),
+    "qwen/qwen3-30b-a3b": (False, None),
+    "qwen/qwen3-32b": (False, None),
+    "qwen/qwen3.5-122b-a10b": (False, None),
+    "qwen/qwen3.5-27b": (False, None),
+    "qwen/qwen3.5-35b-a3b": (False, None),
+    "qwen/qwen3.5-397b-a17b": (False, None),
+    "qwen/qwen3.5-9b": (False, None),
+    "qwen/qwen3.6-27b": (False, None),
+    "qwen/qwen3.6-35b-a3b": (False, None),
+    "qwen/qwen3.8-2.4t-a95b": (True, ("xhigh", "medium", "low")),
+    "qwen/qwen3.8-27b": (False, ("xhigh", "medium", "low", "none")),
+}
+
+
+# Effort-tason osuus max_tokens-rajasta. Lahde: OpenRouter, docs/use-cases/reasoning-tokens (osio Reasoning Effort
+# Level), luettu 27.11.2026: max ja xhigh noin 95 %, high 80 %, medium 50 %, low 20 %, minimal 10 %, none = ei paattelya.
+# Sama sivu: "For models that only support reasoning.effort, the reasoning.max_tokens value will be used to determine
+# the effort level" ja tukemattomasta tasosta "map your requested effort to the nearest supported level". Tarkkaa
+# muunnossaantoa max_tokens -> taso sivu ei kerro; todennakoinen_taso arvioi sen lahimpana osuutena.
+EFFORT_OSUUS: dict[str, float] = {"max": 0.95, "xhigh": 0.95, "high": 0.8, "medium": 0.5, "low": 0.2,
+                                  "minimal": 0.1, "none": 0.0}
+
+
+def todennakoinen_taso(malli: str, max_tokens: int, raja: int) -> str | None:
+    """Effort-tasoja kayttavan mallin todennakoinen taso, kun kutsu lahettaa reasoning.max_tokens = `raja` ja
+    max_tokens = `max_tokens`: mallin tuetuista tasoista se, jonka osuus (EFFORT_OSUUS) on lahinna raja/max_tokens;
+    tasapelissa pienempi taso. "none" ei ole ehdokas (raja > 0 pyytaa paattelya). None = malli ei kerro tasoja,
+    tai raja on 0. Arvio, ei OpenRouterin dokumentoima saanto (ks. EFFORT_OSUUS)."""
+    if not _paattelee_ja_tukee(malli) or raja < 1 or max_tokens < 1:
+        return None
+    tasot = [t for t in (PAATTELY_TUKI[malli][1] or ()) if t in EFFORT_OSUUS and t != "none"]
+    if not tasot:
+        return None
+    osuus = raja / max_tokens
+    return min(tasot, key=lambda t: (abs(EFFORT_OSUUS[t] - osuus), EFFORT_OSUUS[t]))
+
+
+def _paattelee_ja_tukee(malli: str) -> bool:
+    """reasoning-kentta vain mallille, joka paattelee oletuksena ja tukee parametria (molemmat ehdot)."""
+    return malli in PAATTELY_TUKI and malli in OLETUKSENA_PAATTELEVAT
+
+
 TIIVISTYS_TEHTAVA = "aivo-yksityinen-tiivistys"
-# Tiivistys palauttaa JSON:n (enintaan tiivistelma.MAX_KOHDAT kohtaa, tulkinta enintaan 300 merkkia). 700 tokenia
-# (paikallisen mallin raja) katkaisee pitkan vastauksen kesken; 1 500 riittaa ja maksaa avoimella mallilla senttien osia.
-TIIVISTYS_MAX_TOKENIA = 1_500
+# Tiivistys palauttaa JSON:n: enintaan tiivistelma.MAX_KOHDAT (20) kohtaa, tulkinta enintaan 300 merkkia, aihekohta
+# enintaan 400 merkkia (A1152). Kontin 122 loki 30.11.2026: 1 500 tokenin rajalla (paattely enintaan 750) vastaus
+# katkesi 3 581 merkkiin (finish_reason length). Laskelma suurimmalle vastaukselle:
+#   aihe 400 + 19 x 300 tulkintaa = 6 100 merkkia, lainaukset noin 19 x 150 = 2 850, JSON-rakenne noin 20 x 90 = 1 800
+#   -> noin 10 800 merkkia. Suomi ja JSON tokenisoituvat huonosti: varovaisesti 2,5 merkkia/token -> noin 4 300 tokenia.
+# TIIVISTYS_VASTAUSVARA 6 000 tokenia jattaa sille noin 40 % varan. Paattely rajataan tiivistyksessa enintaan
+# TIIVISTYS_PAATTELY_MAX (2 000, sama kuin chatin oletus), joten TIIVISTYS_MAX_TOKENIA = 6 000 + 2 000 = 8 000 (sama
+# ylaraja kuin taustatyossa). Effort-tasoja kayttava malli: 2 000 / 8 000 = 25 % -> taso low (noin 1 600 tokenia).
+# Kulu: enintaan 8 000 tokenia ulos, esim. 6 USD/M -> noin 0,05 USD kutsulta; PAIVAKATTO (10 kutsua/vrk) ja
+# 10 EUR/vrk katto ovat ennallaan.
+TIIVISTYS_VASTAUSVARA = 6_000
+TIIVISTYS_PAATTELY_MAX = 2_000
+TIIVISTYS_MAX_TOKENIA = TIIVISTYS_VASTAUSVARA + TIIVISTYS_PAATTELY_MAX
 
 TAUSTA_TEHTAVA = "aivo-yksityinen-tausta"
 
@@ -134,12 +264,71 @@ avoin_malli = openrouter_kulut.avoin_malli
 
 class VastausKatkesi(YksityinenVirhe):
     """Vastaus katkesi pituusrajaan ennen yhtaan vastaustekstia (finish_reason "length", tyhja content)."""
+    syy = "vastaus katkesi pituusrajaan"
 
 
 class Aikakatkaisu(YksityinenVirhe):
     """Mallipalvelu ei vastannut kuljettimen aikarajassa (TimeoutError, myos URLError(reason=TimeoutError) yhteyden
     avauksessa). Aliluokka, jotta mallivertailu erottaa aikakatkaisun muista virheista; muut kutsujat nakevat sen
     YksityinenVirheena kuten ennen (sama viesti)."""
+    syy = "aikaraja: mallipalvelu ei vastannut ajoissa"
+
+
+# Virheen luokittelu journaliin ja itsetarkistuksen merkintaan. Aliluokkien viestit ovat samat kuin ennen, joten
+# kutsujat, jotka nayttavat str(e):n, eivat muutu. Attribuutit: `syy` (lyhyt teksti, ei sisaltoa), `http`
+# (HTTP-tila tai None), `koodi` (OpenRouterin error.code tai -type, siistitty, tai None) ja `tilapainen`
+# (uusintayritys voi auttaa: HTTP 408/429/5xx, katkennut yhteys tai palvelun virhe vastauksen rungossa).
+_KOODI_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")
+
+
+def _siisti_koodi(arvo: Any) -> str | None:
+    if isinstance(arvo, bool):
+        return None
+    if isinstance(arvo, int):
+        return str(arvo)
+    if isinstance(arvo, str) and _KOODI_RE.fullmatch(arvo):
+        return arvo
+    return None
+
+
+def _virheen_koodi(data: Any) -> str | None:
+    """OpenRouterin virherungon {"error": {"code": .., "type": ..}} koodi tai tyyppi. Ei viestia eika metadataa."""
+    virhe = data.get("error") if isinstance(data, Mapping) else None
+    if not isinstance(virhe, Mapping):
+        return None
+    return _siisti_koodi(virhe.get("code")) or _siisti_koodi(virhe.get("type"))
+
+
+class HttpVirhe(YksityinenVirhe):
+    """Mallipalvelu vastasi HTTP-virheella. Viesti on sama kuin ennen ("mallipalvelu hylkasi pyynnon (HTTP n)")."""
+
+    def __init__(self, http: int, koodi: str | None = None) -> None:
+        super().__init__("mallipalvelu hylkasi pyynnon (HTTP %s)" % http)
+        self.http = http
+        self.koodi = koodi
+        self.tilapainen = http in (408, 429) or http >= 500
+        self.syy = "palvelu ei vastannut (HTTP %s)" % http if self.tilapainen else "palvelu hylk\u00e4si pyynn\u00f6n (HTTP %s)" % http
+
+
+class YhteysVirhe(YksityinenVirhe):
+    """Yhteys katkesi tai vastaus ei ollut JSONia (muu OSError tai ValueError kuin aikakatkaisu)."""
+    tilapainen = True
+    syy = "yhteys mallipalveluun katkesi"
+
+
+class PalveluVirhe(YksityinenVirhe):
+    """HTTP 200, mutta rungossa on virhe eika vastausta (OpenRouter: palveluntarjoaja epaonnistui vastauksen aikana)."""
+    tilapainen = True
+
+    def __init__(self, viesti: str, koodi: str | None = None) -> None:
+        super().__init__(viesti)
+        self.koodi = koodi
+        self.syy = "palvelu palautti virheen" + (" (koodi %s)" % koodi if koodi else "")
+
+
+class TyhjaVastaus(YksityinenVirhe):
+    """Vastauksessa ei ollut tekstia (tyhja tai puuttuva content ilman pituusrajaa)."""
+    syy = "vastaus oli tyhj\u00e4"
 
 
 def vastauksen_teksti(data: Any) -> str:
@@ -150,13 +339,27 @@ def vastauksen_teksti(data: Any) -> str:
     except (KeyError, IndexError, TypeError):
         teksti = None
         if not katkesi_pituusrajaan(data):
-            raise YksityinenVirhe("OpenRouterin vastauksessa ei ollut tekstia") from None
+            koodi = _virheen_koodi(data)
+            if koodi is not None or (isinstance(data, Mapping) and isinstance(data.get("error"), Mapping)):
+                raise PalveluVirhe("OpenRouterin vastauksessa ei ollut tekstia", koodi) from None
+            raise TyhjaVastaus("OpenRouterin vastauksessa ei ollut tekstia") from None
     if teksti is None or (isinstance(teksti, str) and not teksti.strip()):
         if katkesi_pituusrajaan(data):
             raise VastausKatkesi(KATKESI_TYHJANA)
+        valinta = _valinta(data)
+        if isinstance(valinta.get("error"), Mapping):
+            raise PalveluVirhe("OpenRouter antoi tyhjan vastauksen", _virheen_koodi(valinta))
     if not isinstance(teksti, str) or not teksti.strip():
-        raise YksityinenVirhe("OpenRouter antoi tyhjan vastauksen")
+        raise TyhjaVastaus("OpenRouter antoi tyhjan vastauksen")
     return teksti.strip()
+
+
+def _valinta(data: Any) -> Mapping[str, Any]:
+    try:
+        v = data["choices"][0]
+    except (KeyError, IndexError, TypeError):
+        return {}
+    return v if isinstance(v, Mapping) else {}
 
 
 def tarkista_malli(malli: Any) -> str:
@@ -218,6 +421,14 @@ def _zdr_kunnossa(runko: Any) -> bool:
     return isinstance(prov, Mapping) and prov.get("zdr") is True and prov.get("data_collection") == "deny"
 
 
+def _http_virheen_koodi(e: Any) -> str | None:
+    """HTTP-virherungon error.code tai -type (enintaan 64 kt luetaan). Viestia ei lueta talteen."""
+    try:
+        return _virheen_koodi(json.loads(e.read(65_536)))
+    except Exception:  # noqa: BLE001 - runko puuttuu tai ei ole JSONia: koodia ei ole
+        return None
+
+
 def tee_kuljetin(avain: str, avaa: Callable[..., Any] | None = None,
                  aikaraja_s: float | None = None,
                  ylaraja_s: float = VASTAUS_AIKARAJA_S) -> Callable[[dict[str, Any]], Mapping[str, Any]]:
@@ -238,12 +449,13 @@ def tee_kuljetin(avain: str, avaa: Callable[..., Any] | None = None,
             with avaa(pyynto, timeout=aikaraja) as r:
                 data = json.loads(r.read(MAX_VASTAUS_TAVUA))
         except urllib.error.HTTPError as e:
+            koodi = _http_virheen_koodi(e)
             e.close()                               # vapauttaa virhevastauksen socketin
-            raise YksityinenVirhe("mallipalvelu hylkasi pyynnon (HTTP %s)" % e.code) from None
+            raise HttpVirhe(e.code, koodi) from None
         except (OSError, ValueError) as e:
             if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
                 raise Aikakatkaisu("mallipalvelu ei vastannut (%s)" % type(e).__name__) from None
-            raise YksityinenVirhe("mallipalvelu ei vastannut (%s)" % type(e).__name__) from None
+            raise YhteysVirhe("mallipalvelu ei vastannut (%s)" % type(e).__name__) from None
         if not isinstance(data, Mapping):
             raise YksityinenVirhe("OpenRouter antoi odottamattoman vastauksen")
         return data
@@ -264,31 +476,76 @@ def _kysy_viestit(
     ylaraja_s: float = VASTAUS_AIKARAJA_S,
     huomauta_katkeamisesta: bool = False,
     tehtava: str = TEHTAVA,
+    paattely_max: int = PAATTELY_MAX_OLETUS,
+    uusinta: Callable[[], bool] | None = None,
     **lisa: Any,
 ) -> str:
     """Yksi kutsu valmiilla viestilistalla. Ainoa reitti, jota kysy_openrouterilta ja yhdistelmat kayttavat.
     `huomauta_katkeamisesta`: vain yhden mallin chat (kysy_openrouterilta). Yhdistelman osakutsujen (reititin,
-    luokittelu) vastauksia jasennetaan, joten niihin ei lisata huomautusta."""
+    luokittelu) vastauksia jasennetaan, joten niihin ei lisata huomautusta.
+    `paattely_max`: paattelyn ylaraja (paattelyraja, paattelyparametri); koskee kaikkia taman funktion kutsuja.
+    `uusinta`: jos vastaus katkeaa paattelyyn ennen tekstia, yksi uusintakutsu uusinnan_parametri-asetuksella, mutta
+    vain jos `uusinta()` palauttaa True (kutsija laskee kutsurajan). Uusinta kulkee saman openrouter_kulut.kutsu-reitin
+    kautta, joten paivakatto tarkistetaan ennen sita. None = ei uusintaa."""
     tarkista_malli(malli)
     avain = lue_avain(avain_tiedosto)                     # ennen varausta: puuttuva avain ei jata varausta
     laheta = tee_kuljetin(avain, avaa, aikaraja_s, ylaraja_s=ylaraja_s)
     tokenit = MAX_TOKENIA if max_tokens is None else max(1, min(int(max_tokens), MAX_TOKENIA))
     tokenit = min(tokenit, kontekstiraja.vastausvaraus(malli, MAX_TOKENIA))   # pieni konteksti: vastaus ei vie kaikkea
-    loki_kehote(malli, viestit, tokenit)
+    paattely = paattelyparametri(malli, paattelyraja(malli, tokenit, paattely_max))
+    loki_kehote(malli, viestit, tokenit, paattely["max_tokens"] if paattely else 0)
+    alku = time.monotonic()
+
+    def kutsu(reasoning: dict[str, Any] | None) -> Mapping[str, Any]:
+        try:
+            vastaus = openrouter_kulut.kutsu(
+                malli, viestit, laheta, tehtava=tehtava, nyt=nyt, tila=kulutila, ilmoita=ilmoita,
+                max_tokens=tokenit, temperature=0.3, stream=False, usage={"include": True},
+                **{**lisa, **({"reasoning": reasoning} if reasoning else {}), "yksityinen_chat": True})
+        except openrouter_kulut.KutsuEstetty:
+            raise yhdistelma.Katkaisu("OpenRouterin p\u00e4iv\u00e4katto on t\u00e4ynn\u00e4 tai kulukirjanpito ei kelpaa; kutsua ei tehty") from None
+        except openrouter_kulut.ZdrVirhe:
+            raise YksityinenVirhe("ZDR-s\u00e4\u00e4nt\u00f6 est\u00e4\u00e4 pyynn\u00f6n; kutsua ei tehty") from None
+        loki_toteutunut(malli, vastaus)
+        return vastaus
+
     try:
-        data = openrouter_kulut.kutsu(
-            malli, viestit, laheta, tehtava=tehtava, nyt=nyt, tila=kulutila, ilmoita=ilmoita,
-            max_tokens=tokenit, temperature=0.3, stream=False, usage={"include": True},
-            **{**lisa, "yksityinen_chat": True})
-    except openrouter_kulut.KutsuEstetty:
-        raise yhdistelma.Katkaisu("OpenRouterin p\u00e4iv\u00e4katto on t\u00e4ynn\u00e4 tai kulukirjanpito ei kelpaa; kutsua ei tehty") from None
-    except openrouter_kulut.ZdrVirhe:
-        raise YksityinenVirhe("ZDR-s\u00e4\u00e4nt\u00f6 est\u00e4\u00e4 pyynn\u00f6n; kutsua ei tehty") from None
-    loki_toteutunut(malli, data)
-    try:
-        teksti = vastauksen_teksti(data)
-    except VastausKatkesi:
-        print("yksityinen_or: vastaus katkesi pituusrajaan ennen tekstia (max_tokens=%d)" % tokenit, file=sys.stderr)
+        data = kutsu(paattely)
+        try:
+            teksti = vastauksen_teksti(data)
+        except VastausKatkesi:
+            print("yksityinen_or: vastaus katkesi pituusrajaan ennen tekstia (max_tokens=%d, paattely enintaan %d)"
+                  % (tokenit, paattely["max_tokens"] if paattely else 0), file=sys.stderr)
+            uusi = uusinnan_parametri(malli) if paattely else None
+            if uusi is None or uusinta is None:
+                raise
+            # Effort-tason uusinta vain, jos sen taso on pienempi kuin ensimmaisen kutsun todennakoinen taso. Muuten
+            # uusinta olisi kaytannossa sama pyynto ja maksaisi toisen kerran (katselmointi 27.11.2026; EFFORT_OSUUS).
+            ensin = todennakoinen_taso(malli, tokenit, paattely["max_tokens"])
+            taso = uusi.get("effort")
+            if ensin is not None and taso not in (None, "none") and EFFORT_OSUUS[taso] >= EFFORT_OSUUS[ensin]:
+                print("yksityinen_or: uusintaa ei tehty: ensimmainen kutsu oli todennakoisesti jo tasolla %s "
+                      "(paattely %d / %d tokenia), uusinta tasolla %s olisi sama pyynto, malli %s"
+                      % (ensin, paattely["max_tokens"], tokenit, taso, str(malli)[:100]), file=sys.stderr)
+                raise
+            if not uusinta():
+                print("yksityinen_or: uusintaa ei tehty (kutsuraja)", file=sys.stderr)
+                raise
+            kuvaus = ",".join("%s=%s" % kv for kv in sorted(uusi.items()) if kv[0] != "exclude")
+            if taso in (None, "none"):                         # effort none tai enabled False: paattely pois
+                print("yksityinen_or: uusinta kerran ilman paattelya (reasoning %s), malli %s"
+                      % (kuvaus, str(malli)[:100]), file=sys.stderr)
+            else:                                              # pakollinen paattely: vain pienempi taso
+                print("yksityinen_or: uusinta kerran pienemmalla paattelytasolla (reasoning %s; ensimmainen "
+                      "todennakoisesti %s), malli %s" % (kuvaus, ensin or "tuntematon", str(malli)[:100]), file=sys.stderr)
+            data = kutsu(uusi)
+            try:
+                teksti = vastauksen_teksti(data)
+            except VastausKatkesi:
+                print("yksityinen_or: uusintakin katkesi pituusrajaan ennen tekstia", file=sys.stderr)
+                raise
+    except YksityinenVirhe as e:
+        loki_virhe(tehtava, malli, e, time.monotonic() - alku)
         raise
     if huomauta_katkeamisesta and katkesi_pituusrajaan(data):
         print("yksityinen_or: vastaus katkesi pituusrajaan (max_tokens=%d)" % tokenit, file=sys.stderr)
@@ -296,17 +553,30 @@ def _kysy_viestit(
     return teksti
 
 
-def loki_kehote(malli: str, viestit: list[dict[str, Any]], max_tokens: int) -> dict[str, Any]:
-    """Kirjaa stderriin (journal) kehotteen koon ja arvioidun hinnan ennen kutsua. Ei sisaltoa: vain luvut ja malli."""
+def loki_kehote(malli: str, viestit: list[dict[str, Any]], max_tokens: int, paattely: int = 0) -> dict[str, Any]:
+    """Kirjaa stderriin (journal) kehotteen koon ja arvioidun hinnan ennen kutsua. Ei sisaltoa: vain luvut ja malli.
+    `paattely`: kutsun reasoning.max_tokens (0 = reasoning-parametria ei lahetetty)."""
     merkit = kontekstiraja.viestien_merkit(viestit)
     tiedot = {"merkit": merkit, "tokenit_arvio": kontekstiraja.arvioi_tokenit(merkit),
               "syoteraja_tokenit": kontekstiraja.syote_tokenit(malli, MAX_TOKENIA, _VARAUS_USD),
-              "konteksti": kontekstiraja.konteksti(malli), "max_tokens": int(max_tokens)}
+              "konteksti": kontekstiraja.konteksti(malli), "max_tokens": int(max_tokens), "paattely": int(paattely)}
     tiedot["usd_arvio"] = kontekstiraja.arvioi_usd(malli, tiedot["tokenit_arvio"], tiedot["max_tokens"])
     print("yksityinen_or: kehote %(merkit)d merkkia, arvio %(tokenit_arvio)d tokenia (syoteraja %(syoteraja_tokenit)d, "
-          "konteksti %(konteksti)d, vastaus enintaan %(max_tokens)d), arvioitu hinta enintaan %(usd_arvio).4f USD"
-          % tiedot + ", malli " + str(malli)[:100], file=sys.stderr)
+          "konteksti %(konteksti)d, vastaus enintaan %(max_tokens)d, paattely enintaan %(paattely)d), arvioitu hinta "
+          "enintaan %(usd_arvio).4f USD" % tiedot + ", malli " + str(malli)[:100], file=sys.stderr)
     return tiedot
+
+
+def loki_virhe(tehtava: str, malli: str, e: BaseException, kesto_s: float) -> None:
+    """Kirjaa stderriin (journal) yhden rivin epaonnistuneesta mallikutsusta: tehtava, malli, poikkeuksen luokka,
+    HTTP-tila ja OpenRouterin virhekoodi (jos saatavilla) seka kesto. Ei virheen tekstia, koska se voi sisaltaa
+    kehotteen osia."""
+    http = getattr(e, "http", None)
+    koodi = _siisti_koodi(getattr(e, "koodi", None))
+    print("yksityinen_or: virhe tehtava %s, malli %s, luokka %s, http %s, koodi %s, kesto %.1f s"
+          % (str(tehtava)[:60], str(malli)[:100], type(e).__name__,
+             http if isinstance(http, int) and not isinstance(http, bool) else "-", koodi or "-",
+             max(0.0, float(kesto_s))), file=sys.stderr)
 
 
 def loki_toteutunut(malli: str, data: Any) -> None:
@@ -318,6 +588,20 @@ def loki_toteutunut(malli: str, data: Any) -> None:
     for avain in ("prompt_tokens", "completion_tokens"):
         if isinstance(u.get(avain), int) and not isinstance(u.get(avain), bool):
             osat.append("%s=%d" % (avain, u[avain]))
+    # tarjoajan valimuisti (prompt caching): OpenRouter ilmoittaa valimuistista luetut syotetokenit kentassa
+    # usage.prompt_tokens_details.cached_tokens (ja kirjoitetut kentassa cache_write_tokens, jos tarjoaja kertoo ne)
+    tiedot = u.get("prompt_tokens_details")
+    if isinstance(tiedot, Mapping):
+        for avain in ("cached_tokens", "cache_write_tokens"):
+            arvo = tiedot.get(avain)
+            if isinstance(arvo, int) and not isinstance(arvo, bool):
+                osat.append("%s=%d" % (avain, arvo))
+    # paattelytokenit (usage.completion_tokens_details.reasoning_tokens): osa completion_tokens-maarasta; vain luku
+    tiedot = u.get("completion_tokens_details")
+    if isinstance(tiedot, Mapping):
+        arvo = tiedot.get("reasoning_tokens")
+        if isinstance(arvo, int) and not isinstance(arvo, bool):
+            osat.append("reasoning_tokens=%d" % arvo)
     if isinstance(u.get("cost"), (int, float)) and not isinstance(u.get("cost"), bool):
         osat.append("cost=%.4f USD" % u["cost"])
     if osat:
@@ -336,9 +620,92 @@ def historian_merkkiraja(mallit: Any, muisti: str, ohjeet: str, historia: list[d
                - viesteja * per_viesti)
 
 
-def muistin_merkkiraja(mallit: Any, ohjeet: str, historia: list[dict[str, Any]], lisavaraus_merkit: int = 0) -> int:
-    """Muistiosion merkkiraja (kirjasto, agenttidata ja tiivistelmat yhteensa) OpenRouter-taustapaalla. Historialle
-    jaa aina vahintaan kontekstiraja.HISTORIA_VAHIMMAISOSUUS jaljella olevasta tilasta."""
+def tarkista_muisti_max(arvo: Any) -> int:
+    """AIVO_YKSITYINEN_MUISTI_MAX: puuttuva tai tyhja -> MUISTI_MAX_OLETUS. Kokonaisluku valilla
+    MUISTI_MAX_ALARAJA-MUISTI_MAX_YLARAJA; muu arvo nostaa YksityinenVirhe (palvelu ei kaynnisty)."""
+    if arvo is None or (isinstance(arvo, str) and not arvo.strip()):
+        return MUISTI_MAX_OLETUS
+    if isinstance(arvo, bool):
+        raise YksityinenVirhe("yksityisen tilan muistin enimm\u00e4iskoko ei ole kokonaisluku")
+    try:
+        n = int(str(arvo).strip())
+    except ValueError:
+        raise YksityinenVirhe("yksityisen tilan muistin enimm\u00e4iskoko ei ole kokonaisluku") from None
+    if not MUISTI_MAX_ALARAJA <= n <= MUISTI_MAX_YLARAJA:
+        raise YksityinenVirhe("yksityisen tilan muistin enimm\u00e4iskoko pit\u00e4\u00e4 olla %d-%d merkki\u00e4"
+                              % (MUISTI_MAX_ALARAJA, MUISTI_MAX_YLARAJA))
+    return n
+
+
+def tarkista_paattely_max(arvo: Any) -> int:
+    """AIVO_YKSITYINEN_PAATTELY_MAX: puuttuva tai tyhja -> PAATTELY_MAX_OLETUS. Kokonaisluku 0-PAATTELY_MAX_YLARAJA
+    (0 = reasoning-parametria ei laheteta); muu arvo nostaa YksityinenVirhe (palvelu ei kaynnisty)."""
+    if arvo is None or (isinstance(arvo, str) and not arvo.strip()):
+        return PAATTELY_MAX_OLETUS
+    if isinstance(arvo, bool):
+        raise YksityinenVirhe("yksityisen tilan p\u00e4\u00e4ttelyn yl\u00e4raja ei ole kokonaisluku")
+    try:
+        n = int(str(arvo).strip())
+    except ValueError:
+        raise YksityinenVirhe("yksityisen tilan p\u00e4\u00e4ttelyn yl\u00e4raja ei ole kokonaisluku") from None
+    if not 0 <= n <= PAATTELY_MAX_YLARAJA:
+        raise YksityinenVirhe("yksityisen tilan p\u00e4\u00e4ttelyn yl\u00e4raja pit\u00e4\u00e4 olla 0-%d tokenia"
+                              % PAATTELY_MAX_YLARAJA)
+    return n
+
+
+def paattelyraja(malli: str, max_tokens: int, paattely_max: int = PAATTELY_MAX_OLETUS) -> int:
+    """Paattelyn tokenraja kutsulle: 0, jos asetus on 0 tai malli ei paattele oletuksena ja tue reasoning-parametria
+    (PAATTELY_TUKI ja OLETUKSENA_PAATTELEVAT).
+    Muuten min(asetus, max_tokens - vastausvara), jossa vastausvara = max(1, min(PAATTELY_VASTAUSVARA, max_tokens // 2)).
+    Tulos on aina pienempi kuin max_tokens."""
+    asetus = max(0, min(int(paattely_max), PAATTELY_MAX_YLARAJA))
+    if asetus == 0 or not _paattelee_ja_tukee(malli):
+        return 0
+    tokenit = max(0, int(max_tokens))
+    vara = max(1, min(PAATTELY_VASTAUSVARA, tokenit // 2))
+    return max(0, min(asetus, tokenit - vara))
+
+
+def paattelyparametri(malli: str, raja: int) -> dict[str, Any] | None:
+    """reasoning-kentta: {"max_tokens": raja, "exclude": True} tai None (raja 0 tai malli ei tue parametria).
+    exclude: paattelyn tekstia ei palauteta (Chat Completions; sita ei kayteta, eika se kuulu vastaukseen)."""
+    if raja < 1 or not _paattelee_ja_tukee(malli):
+        return None
+    return {"max_tokens": int(raja), "exclude": True}
+
+
+def uusinnan_parametri(malli: str) -> dict[str, Any] | None:
+    """Uusintakutsun reasoning-kentta, kun vastaus katkesi paattelyyn: paattely pois, jos malli sallii
+    (effort "none" tai enabled False), pakollisella mallilla effort "low", jos malli kertoo tukevansa sita.
+    None = uusinnasta ei olisi apua (malli ei tue parametria, tai paattely on pakollinen ilman tasoja).
+    _kysy_viestit ohittaa lisaksi effort-tason uusinnan, jos ensimmainen kutsu oli todennakoisesti jo samalla tai
+    pienemmalla tasolla (todennakoinen_taso)."""
+    if not _paattelee_ja_tukee(malli):
+        return None
+    pakollinen, tasot = PAATTELY_TUKI[malli]
+    if not pakollinen:
+        if tasot is not None and "none" in tasot:
+            return {"effort": "none", "exclude": True}
+        return {"enabled": False}
+    if tasot is not None and "low" in tasot:
+        return {"effort": "low", "exclude": True}
+    return None
+
+
+class Vastausteksti(str):
+    """Chatin vastaus (str) ja taman viestin mallikutsujen maara (`kutsuja`, uusinta mukaan lukien). Chat antaa
+    maaran itsetarkistukselle, jotta kutsuraja yhdistelma.MAX_KUTSUT_VIESTI koskee summaa."""
+    kutsuja: int = 1
+
+    def __new__(cls, teksti: str, kutsuja: int = 1) -> "Vastausteksti":
+        olio = super().__new__(cls, teksti)
+        olio.kutsuja = int(kutsuja)
+        return olio
+
+
+def muistin_kontekstiraja(mallit: Any, ohjeet: str, historia: list[dict[str, Any]], lisavaraus_merkit: int = 0) -> int:
+    """Muistiosion merkkiraja mallin kontekstin mukaan (A1106) ilman muistin enimmaiskokoa."""
     viimeiset = historia[-HISTORIA_YLARAJA:]
     per_viesti = kontekstiraja.VIESTI_LISA + len(yksityinen.LYHENNETTY % 10 ** 7)     # sama kuin historian_merkkiraja
     tarve = sum(len(str(v.get("teksti", ""))) + per_viesti for v in viimeiset)
@@ -348,6 +715,14 @@ def muistin_merkkiraja(mallit: Any, ohjeet: str, historia: list[dict[str, Any]],
     suojattu += (tony[-1] if tony else 0) * per_viesti      # vanhemmista jaa ainakin rakenne ja lyhennysmerkinta
     kiintea = len(KEHOTE) + len(ohjeet or "(ei ydinohjeita)\n")
     return kontekstiraja.muistiraja(mallit, MAX_TOKENIA, kiintea, tarve, lisavaraus_merkit, _VARAUS_USD, suojattu)
+
+
+def muistin_merkkiraja(mallit: Any, ohjeet: str, historia: list[dict[str, Any]], lisavaraus_merkit: int = 0,
+                       muisti_max: int = MUISTI_MAX_OLETUS) -> int:
+    """Muistiosion merkkiraja (kirjasto, agenttidata, korjaukset, hakuosumat ja tiivistelmat yhteensa)
+    OpenRouter-taustapaalla: min(kontekstiraja, muisti_max). Historialle jaa aina vahintaan
+    kontekstiraja.HISTORIA_VAHIMMAISOSUUS jaljella olevasta tilasta. Asetus voi vain pienentaa rajaa."""
+    return min(muistin_kontekstiraja(mallit, ohjeet, historia, lisavaraus_merkit), max(0, int(muisti_max)))
 
 
 def yhdistelman_mallit(malli: str, roolit: Mapping[str, str] | None) -> list[str]:
@@ -377,14 +752,26 @@ def kysy_openrouterilta(
     avaa: Callable[..., Any] | None = None,
     nyt: Callable[[], datetime] | None = None,
     ilmoita: Callable[[str], Any] | None = None,
+    paattely_max: int = PAATTELY_MAX_OLETUS,
     **lisa: Any,
-) -> str:
-    """Yksityisen tilan vastaus OpenRouterin avoimelta mallilta. Nostaa aina YksityinenVirhe (turvallinen viesti)."""
+) -> "Vastausteksti":
+    """Yksityisen tilan vastaus OpenRouterin avoimelta mallilta. Nostaa aina YksityinenVirhe (turvallinen viesti).
+    Jos vastaus katkeaa paattelyyn ennen tekstia, tehdaan enintaan yksi uusinta (_kysy_viestit), kun kutsuraja
+    yhdistelma.MAX_KUTSUT_VIESTI sallii. Paluuarvon `kutsuja` kertoo tehtyjen kutsujen maaran (itsetarkistukselle)."""
     tarkista_malli(malli)
     viestit = yksityinen.muodosta_viestit(muisti, historia, ohjeet, KEHOTE, HISTORIA_YLARAJA,
                                          historian_merkkiraja(malli, muisti, ohjeet, historia))
-    return _kysy_viestit(malli, viestit, avain_tiedosto=avain_tiedosto, kulutila=kulutila, avaa=avaa, nyt=nyt,
-                         ilmoita=ilmoita, ylaraja_s=CHAT_AIKARAJA_S, huomauta_katkeamisesta=True, **lisa)
+    kutsuja = [1]
+
+    def uusinta() -> bool:
+        if kutsuja[0] >= 2 or kutsuja[0] + 1 > yhdistelma.MAX_KUTSUT_VIESTI:     # kerran ja vain kerran
+            return False
+        kutsuja[0] += 1
+        return True
+    teksti = _kysy_viestit(malli, viestit, avain_tiedosto=avain_tiedosto, kulutila=kulutila, avaa=avaa, nyt=nyt,
+                           ilmoita=ilmoita, ylaraja_s=CHAT_AIKARAJA_S, huomauta_katkeamisesta=True,
+                           paattely_max=paattely_max, uusinta=uusinta, **lisa)
+    return Vastausteksti(teksti, kutsuja[0])
 
 
 def kysy_yhdistelmalla(
@@ -431,24 +818,49 @@ def kysy_tiivistys(
     kulutila: str | None = None,
     avaa: Callable[..., Any] | None = None,
     nyt: Callable[[], datetime] | None = None,
+    paattely_max: int = PAATTELY_MAX_OLETUS,
+    tiedot: dict[str, Any] | None = None,
 ) -> str:
     """Yksityisen alueen keskusteluosan tiivistys OpenRouterin avoimella mallilla (ZDR pakotettu).
     `ohje` on jarjestelmaviesti ja `data` keskusteluosa. Virheet: YksityinenVirhe (viestissa ei sisaltoa eika avainta);
-    katon tayttyminen: PaivakattoTaynna."""
+    katon tayttyminen: PaivakattoTaynna.
+    `paattely_max`: sama paattelyn ylaraja kuin chatissa (paattelyraja), mutta tiivistyksessa enintaan
+    TIIVISTYS_PAATTELY_MAX (None = ei asetusta -> TIIVISTYS_PAATTELY_MAX), jotta JSON-vastaukselle jaa aina vahintaan TIIVISTYS_VASTAUSVARA tokenia
+    (TIIVISTYS_MAX_TOKENIA 8 000). Ei uusintaa: tiivistys ajetaan uudelleen seuraavalla ajolla.
+    `tiedot` (valinnainen sanakirja): tahan kirjataan vastauksen finish_reason (avain "finish_reason"), jos OpenRouter
+    ilmoitti sen ja se on lyhyt pienaakkoskoodi (FINISH_REASON_RE). Ei vastauksen sisaltoa; virhelokia varten."""
     tarkista_malli(malli)
     avain = lue_avain(avain_tiedosto)                     # ennen varausta: puuttuva avain ei jata varausta
     laheta = tee_kuljetin(avain, avaa)
     viestit = [{"role": "system", "content": ohje}, {"role": "user", "content": data}]
+    # None = ei asetusta -> TIIVISTYS_PAATTELY_MAX (tee_or_kysyja muuntaa Nonen jo itse; suora kutsu ei saa kaatua)
+    asetus = TIIVISTYS_PAATTELY_MAX if paattely_max is None else min(int(paattely_max), TIIVISTYS_PAATTELY_MAX)
+    paattely = paattelyparametri(malli, paattelyraja(malli, TIIVISTYS_MAX_TOKENIA, asetus))
+    loki_kehote(malli, viestit, TIIVISTYS_MAX_TOKENIA, paattely["max_tokens"] if paattely else 0)
     try:
         vastaus = openrouter_kulut.kutsu(
             malli, viestit, laheta, tehtava=TIIVISTYS_TEHTAVA, nyt=nyt, tila=kulutila,
             max_tokens=TIIVISTYS_MAX_TOKENIA, temperature=0.2, stream=False, usage={"include": True},
-            yksityinen_chat=True)
+            yksityinen_chat=True, **({"reasoning": paattely} if paattely else {}))
     except openrouter_kulut.KutsuEstetty:
         raise PaivakattoTaynna("OpenRouterin p\u00e4iv\u00e4katto on t\u00e4ynn\u00e4 tai kulukirjanpito ei kelpaa; kutsua ei tehty") from None
     except openrouter_kulut.ZdrVirhe:
         raise YksityinenVirhe("ZDR-s\u00e4\u00e4nt\u00f6 est\u00e4\u00e4 pyynn\u00f6n; kutsua ei tehty") from None
+    if tiedot is not None:
+        syy = finish_reason(vastaus)
+        if syy is not None:
+            tiedot["finish_reason"] = syy
     return vastauksen_teksti(vastaus)
+
+
+FINISH_REASON_RE = re.compile(r"[a-z_]{1,32}")
+
+
+def finish_reason(data: Any) -> str | None:
+    """Ensimmaisen valinnan finish_reason, jos se on lyhyt pienaakkoskoodi (esim. stop, length); muuten None.
+    Tarkistus estaa vieraan tekstin paasyn lokiin."""
+    syy = _valinta(data).get("finish_reason")
+    return syy if isinstance(syy, str) and FINISH_REASON_RE.fullmatch(syy) else None
 
 
 def kysy_taustatyo(
@@ -460,18 +872,23 @@ def kysy_taustatyo(
     kulutila: str | None = None,
     avaa: Callable[..., Any] | None = None,
     nyt: Callable[[], datetime] | None = None,
+    paattely_max: int = PAATTELY_MAX_OLETUS,
 ) -> str:
     """Taustaajon yksi mallikutsu (ajattelija tai keskustelija) OpenRouterin avoimella mallilla, ZDR pakotettu.
     `aikaraja_s` voi vain lyhentaa TAUSTA_AIKARAJA_S:aa. Virheet: YksityinenVirhe (viestissa ei sisaltoa eika avainta);
-    katon tayttyminen: PaivakattoTaynna."""
+    katon tayttyminen: PaivakattoTaynna.
+    `paattely_max`: sama paattelyn ylaraja kuin chatissa (AIVO_YKSITYINEN_PAATTELY_MAX, taustaajo.main lukee sen);
+    reasoning-kentta vain oletuksena paattelevalle mallille. Ei uusintaa: taustaajolla on oma paivaraja."""
     tarkista_malli(malli)
     avain = lue_avain(avain_tiedosto)                     # ennen varausta: puuttuva avain ei jata varausta
     laheta = tee_kuljetin(avain, avaa, aikaraja_s, ylaraja_s=TAUSTA_AIKARAJA_S)
+    paattely = paattelyparametri(malli, paattelyraja(malli, MAX_TOKENIA, paattely_max))
+    loki_kehote(malli, viestit, MAX_TOKENIA, paattely["max_tokens"] if paattely else 0)
     try:
         vastaus = openrouter_kulut.kutsu(
             malli, viestit, laheta, tehtava=TAUSTA_TEHTAVA, nyt=nyt, tila=kulutila,
             max_tokens=MAX_TOKENIA, temperature=0.3, stream=False, usage={"include": True},
-            yksityinen_chat=True)
+            yksityinen_chat=True, **({"reasoning": paattely} if paattely else {}))
     except openrouter_kulut.KutsuEstetty:
         raise PaivakattoTaynna("OpenRouterin p\u00e4iv\u00e4katto on t\u00e4ynn\u00e4 tai kulukirjanpito ei kelpaa; kutsua ei tehty") from None
     except openrouter_kulut.ZdrVirhe:
@@ -482,13 +899,26 @@ def kysy_taustatyo(
         return teksti + "\n\n" + TAUSTA_KATKENNUT_HUOMAUTUS
     return teksti
 
-def tarkastajan_lahderaja(tarkastaja: str) -> int:
+# Tarkastajan lahteiden kiintea osa muistin lisaksi: keskustelun viimeiset viestit (itsetarkistus.lahteet), otsikot
+# ja rajamerkit. Kehotteen alku (KEHOTE ja ydinohjeet) lisataan kutsussa ohjeiden todellisen pituuden mukaan.
+LAHTEET_KESKUSTELU_MAX = (itsetarkistus.VIIMEINEN_VIESTI_MAX_MERKKIA
+                          + (itsetarkistus.HISTORIA_VIESTEJA - 1) * (itsetarkistus.HISTORIA_VIESTI_MAX_MERKKIA + 8)
+                          + 2_000)
+
+
+def tarkastajan_lahderaja(tarkastaja: str, muisti_max: int | None = None, ohjeet: str = "") -> int:
     """Tarkastajan lahteiden merkkiraja: tarkastajamallin syoteraja (kontekstiraja.syote_merkit, vastaukselle
-    itsetarkistus.TARKISTUS_MAX_TOKENIA, sama kiintea varaus kuin chatissa) - tarkastajan ohje, vastaus ja rakenne."""
+    itsetarkistus.TARKISTUS_MAX_TOKENIA, sama kiintea varaus kuin chatissa) - tarkastajan ohje, vastaus ja rakenne.
+    `muisti_max` (A1123) rajaa lahteet samaan muistin enimmaiskokoon: muisti + kehotteen alku + keskustelun
+    viimeiset viestit. Asetus voi vain pienentaa rajaa."""
     syote = kontekstiraja.syote_merkit(tarkastaja, itsetarkistus.TARKISTUS_MAX_TOKENIA, _VARAUS_USD)
-    kiintea = (len(itsetarkistus.TARKASTAJA_OHJE) + itsetarkistus.VASTAUS_MAX_MERKKIA + 2 * kontekstiraja.VIESTI_LISA
+    kiintea = (itsetarkistus.TARKASTAJA_OHJE_MAX_MERKKIA + itsetarkistus.VASTAUS_MAX_MERKKIA + 2 * kontekstiraja.VIESTI_LISA
                + kontekstiraja.JARJESTELMA_LISA)
-    return max(0, syote - kiintea)
+    raja = max(0, syote - kiintea)
+    if muisti_max is not None:
+        alku = len(KEHOTE) + len(ohjeet or "(ei ydinohjeita)\n") + kontekstiraja.JARJESTELMA_LISA
+        raja = min(raja, max(0, int(muisti_max)) + alku + LAHTEET_KESKUSTELU_MAX)
+    return raja
 
 
 def korjauksen_raja(vastaaja: str) -> int:
@@ -505,10 +935,12 @@ def tarkista_vastaus(
     vastaaja: str,
     tarkastaja: str | None = None,
     kaytetyt: int = 1,
+    muisti_max: int | None = None,
     avain_tiedosto: str = OLETUS_AVAIN,
     kulutila: str | None = None,
     avaa: Callable[..., Any] | None = None,
     nyt: Callable[[], datetime] | None = None,
+    paattely_max: int = PAATTELY_MAX_OLETUS,
 ) -> "itsetarkistus.Tulos":
     """Itsetarkistus (itsetarkistus.aja) samalla kehotteella, jolla vastaus syntyi. `tarkastaja` puuttuu ->
     vastaajan malli. Molemmat mallit tarkistetaan avoin_malli()-funktiolla ennen kutsua. Kutsun virheet eivat nouse:
@@ -525,6 +957,7 @@ def tarkista_vastaus(
         ylaraja = VASTAUS_AIKARAJA_S if max_tokens is not None else CHAT_AIKARAJA_S     # korjaus: kuten chat
         return _kysy_viestit(m, v, avain_tiedosto=avain_tiedosto, kulutila=kulutila, avaa=avaa, nyt=nyt,
                              max_tokens=max_tokens, ylaraja_s=ylaraja, aikaraja_s=aikaraja_s,
-                             tehtava=TARKISTUS_TEHTAVA)
+                             tehtava=TARKISTUS_TEHTAVA, paattely_max=paattely_max)    # ei uusintaa: kutsuraja itsetarkistuksessa
     return itsetarkistus.aja(vastaus, viestit, kysy, tarkastaja=tarkastaja, vastaaja=vastaaja, kaytetyt=kaytetyt,
-                             lahteet_raja=tarkastajan_lahderaja(tarkastaja), korjaus_raja=korjauksen_raja(vastaaja))
+                             lahteet_raja=tarkastajan_lahderaja(tarkastaja, muisti_max, ohjeet),
+                             korjaus_raja=korjauksen_raja(vastaaja))

@@ -355,6 +355,19 @@ class PaluuTesti(PakettiPohja):
             chat.Tila(chat.tiivista_salasana("salasana-12345"), self.tila.kirjasto, str(r / "d3"), [],
                       tulos_repo=str(self.repo))             # vaatii yksityisen tilan
 
+    def test_tulosrepo_ei_saa_olla_agenttien_kansion_alueella(self):
+        # K7/16: eristettyjen agenttien peruskansio (agentit=) on kielletty kuten kirjasto ja data.
+        r = Path(self.tmp.name)
+        agentit = r / "agentit"
+        (agentit / "ali").mkdir(parents=True)
+        for paha in (agentit, agentit / "ali"):
+            with self.assertRaises(chat.ChatVirhe, msg=str(paha)):
+                chat.Tila(chat.tiivista_salasana("salasana-12345"), self.tila.kirjasto, str(r / "d4"), [],
+                          yks_data=str(r / "y4" / "chat"), tulos_repo=str(paha), kysy_yks=lambda *a: "ok", agentit=str(agentit))
+        t = chat.Tila(chat.tiivista_salasana("salasana-12345"), self.tila.kirjasto, str(r / "d5"), [],
+                      yks_data=str(r / "y5" / "chat"), tulos_repo=str(self.repo), kysy_yks=lambda *a: "ok", agentit=str(agentit))
+        self.assertEqual(t.tulos_repo, str(self.repo.resolve()))
+
     def test_symlinkki_tulos_ei_kelpaa(self):
         kid, t, v = self.paketti()
         self.hyvaksy_p(kid, t, "kyll\u00e4 " + self.hae(kid, t)["sha8"])
@@ -405,7 +418,9 @@ class RajatTesti(PakettiPohja):
         self.tila.tulos_repo = str(repo)
         ulkona = Path(self.tmp.name) / "ulkona.json"
         ulkona.write_text(json.dumps({"nimi": "x", "palat": [], "sha": "0"}))
-        for paha in ("../ulkona", "../../ulkona", "/etc/passwd", t + "/../" + t, t.upper(), "a" * 13, "", None, 5):
+        # t.upper() vain, jos tunnuksessa on kirjain (pelkista numeroista koostuva tunnus on sama isoilla kirjaimilla).
+        isot = (t.upper(),) if t.upper() != t else ()
+        for paha in ("../ulkona", "../../ulkona", "/etc/passwd", t + "/../" + t, "a" * 13, "", None, 5) + isot:
             self.assertEqual(self.pyynto("GET", "/api/paketti?keskustelu=%s&tunnus=%s" % (kid, paha))[0], 400, paha)
             for polku, lisa in (("/api/paketti/hyvaksy", {"vahvistus": "kyll\u00e4 " + s8}),
                                 ("/api/paketti/poista-pala", {"pala": 1, "sha8": s8}), ("/api/paketti/hylkaa", {})):
@@ -420,6 +435,20 @@ class RajatTesti(PakettiPohja):
         self.assertTrue(ulkona.is_file())
         self.assertEqual(self.saapuneet_tiedostot(), [])
         self.assertEqual(lp.listaa_paketit(self.tila.luovutukset), [t])
+
+    def test_polkujen_ohitus_estetty_numerotunnuksella(self):
+        # Pakotettu pelkista numeroista koostuva tunnus: t.upper() == t, joten isojen kirjainten tapaus jaa pois.
+        fake = mock.Mock(token_hex=lambda n: "444444444444")
+        tunnukset, alkup = [], self.paketti
+
+        def paketti(*a, **k):
+            r = alkup(*a, **k)
+            tunnukset.append(r[1])
+            return r
+        with mock.patch.object(luovutus, "secrets", fake), mock.patch.object(lp, "secrets", fake), \
+                mock.patch.object(self, "paketti", paketti):
+            self.test_polkujen_ohitus_estetty()
+        self.assertEqual(tunnukset, ["444444444444"])   # testi todella ajettiin numerotunnuksella
 
     def test_palan_numero_vain_ascii_numeroina(self):
         # "\u00b2".isdigit() on tosi, mutta int() kaatuu: palvelin katkaisi yhteyden ja poikkeusteksti meni stderriin

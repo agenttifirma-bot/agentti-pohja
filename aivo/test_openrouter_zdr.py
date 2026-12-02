@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from aivo import openrouter_zdr as oz
+from aivo import sensuroimattomat as sm
 
 MSG = [{"role": "user", "content": "x"}]
 AIVO = Path(oz.__file__).resolve().parent
@@ -231,6 +232,25 @@ class AvoinMalliTarkkaTesti(unittest.TestCase):
                 self.assertTrue(oz._MALLI_RE.fullmatch(m))
                 rivi = next(r for r in teksti.splitlines() if r.strip().startswith('"%s",' % m))
                 self.assertRegex(rivi.split("#", 1)[1].strip(), r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+
+
+class SensuroimattomatTesti(unittest.TestCase):
+    """A1132: sensuroimattomat mallit vain keskenaan."""
+    V = "cognitivecomputations/dolphin-mistral-24b-venice-edition"
+    H = "nousresearch/hermes-4-405b"
+
+    def test_sekoitus_tunnistetaan(self):
+        self.assertTrue(sm.sekoittaa([self.V, "qwen/qwen3.8-2.4t-a95b"]))
+        self.assertTrue(sm.sekoittaa([self.H, "meta-llama/llama-4-maverick", None]))
+
+    def test_ei_sekoitusta(self):
+        for mallit in ([self.V], [self.V, self.H], [self.V, None, ""], ["qwen/qwen3.8-2.4t-a95b",
+                       "meta-llama/llama-4-maverick"], []):
+            with self.subTest(mallit=mallit):
+                self.assertFalse(sm.sekoittaa(mallit))
+
+    def test_sensuroimattomat_ovat_avoimia(self):
+        self.assertLessEqual(sm.SENSUROIMATTOMAT, set(oz.AVOIMET_MALLIT))
 
 
 if __name__ == "__main__":

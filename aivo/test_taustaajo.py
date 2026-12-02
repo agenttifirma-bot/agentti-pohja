@@ -702,6 +702,24 @@ class ChatReittiTesti(unittest.TestCase):
         self.assertEqual(j["viestit"], [])
         self.assertEqual(self.pyynto("GET", "/api/tausta?keskustelu=%s&alkaen=-1" % kid, ev=ev)[0], 400)
 
+    def test_hakuvastaus_naytetaan_ilman_data_kehysta(self):
+        """Naytolle menee teksti ilman <<<DATA/<<<LOPPU-riveja ja merkinta verkosta; tallennettu rivi ennallaan."""
+        ev = self.kirjaudu()
+        _, j = self.pyynto("POST", "/api/uusi", {"tila": "yksityinen"}, ev)
+        kid = j["id"]
+        self.pyynto("POST", "/api/viesti", {"keskustelu": kid, "teksti": "moi"}, ev)
+        ta.lisaa_keskusteluun(self.r / "yks" / "chat", kid, ta.valmis_teksti("Tulos [1].", "haku"), "t1", NYT)
+        tila, j = self.pyynto("GET", "/api/tausta?keskustelu=%s&alkaen=0" % kid, ev=ev)
+        self.assertEqual(tila, 200)
+        v = j["viestit"][0]
+        self.assertEqual(v["teksti"], ta.HAKU_VALMIS_MERKINTA + "\n\nTulos [1].")
+        self.assertIs(v["verkosta"], True)
+        tallennettu = (self.r / "yks" / "chat" / (kid + ".jsonl")).read_text(encoding="utf-8").splitlines()[-1]
+        self.assertIn("<<<DATA lahde=verkkohaku", json.loads(tallennettu)["teksti"])
+        ta.lisaa_keskusteluun(self.r / "yks" / "chat", kid, ta.valmis_teksti("Analyysi."), "t2", NYT)
+        v = self.pyynto("GET", "/api/tausta?keskustelu=%s&alkaen=0" % kid, ev=ev)[1]["viestit"][1]
+        self.assertIs(v["verkosta"], False)
+
     def test_tyokalutilan_keskustelu_saa_404(self):
         ev = self.kirjaudu()
         _, j = self.pyynto("POST", "/api/uusi", {"tila": "tyokalu"}, ev)
@@ -731,7 +749,8 @@ class ChatReittiTesti(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-500:])
         self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1]),
                          {"A_kaksi_hakua": 1, "A_vaihdon_jalkeen": 0, "C_uusi_rivi_vaihdon_jalkeen": 1,
-                          "B_toinen_keskustelu": 1, "A_toisessa": 0})
+                          "B_toinen_keskustelu": 1, "A_toisessa": 0, "D_haku": 1, "D_kehys_naytolla": 0,
+                          "D_merkinta": ["v aivo verkosta", "verkosta haettu"]})
 
 
 # Minimaalinen DOM ja fetch Nodelle; /*SIVU*/ korvataan chat-sivun omalla JS:lla. Taustarivit kirjoitetaan
@@ -752,10 +771,10 @@ global.fetch=(url,o={})=>new Promise((res,rej)=>{const q=http.request({host:'127
  r.on('end',()=>res({status:r.statusCode,ok:r.statusCode<300,json:async()=>JSON.parse(b)}));});q.on('error',rej);
  if(o.body)q.write(o.body);q.end();});
 /*SIVU*/
-const kirjoita=(k,t)=>execFileSync(process.env.PY,['-c',
+const kirjoita=(k,t,tyyppi='analyysi')=>execFileSync(process.env.PY,['-c',
  'import sys;sys.path.insert(0,sys.argv[1]);from pathlib import Path;from datetime import datetime,timezone;'+
- 'from aivo import taustaajo as ta;ta.lisaa_keskusteluun(Path(sys.argv[2]),sys.argv[3],ta.valmis_teksti(sys.argv[4]),"t1",'+
- 'datetime.now(timezone.utc))',process.env.REPO,process.env.CHAT,k,t]);
+ 'from aivo import taustaajo as ta;ta.lisaa_keskusteluun(Path(sys.argv[2]),sys.argv[3],ta.valmis_teksti(sys.argv[4],sys.argv[5]),"t1",'+
+ 'datetime.now(timezone.utc))',process.env.REPO,process.env.CHAT,k,t,tyyppi]);
 const n=t=>viestit.children.filter(d=>typeof d.textContent==='string'&&d.textContent.includes(t)).length;
 (async()=>{for(let i=0;i<50&&!kid;i++)await new Promise(r=>setTimeout(r,50));
  await new Promise(r=>setTimeout(r,100));if(!kid)throw new Error('ei keskustelua');
@@ -766,6 +785,9 @@ const n=t=>viestit.children.filter(d=>typeof d.textContent==='string'&&d.textCon
  kirjoita(k1,'TULOS-C');await tausta();await tausta();tulos.C_uusi_rivi_vaihdon_jalkeen=n('TULOS-C');
  viestit.children.length=0;kid=k2;await laheta('toinen');kirjoita(k2,'TULOS-B');
  await tausta();await tausta();tulos.B_toinen_keskustelu=n('TULOS-B');tulos.A_toisessa=n('TULOS-A');
+ kirjoita(k2,'TULOS-D [1]','haku');await tausta();tulos.D_haku=n('TULOS-D');tulos.D_kehys_naytolla=n('<<<');
+ const d=viestit.children.find(x=>typeof x.textContent==='string'&&x.textContent.includes('TULOS-D'));
+ tulos.D_merkinta=d?[d.className,(d.children[0]||{}).textContent]:null;
  console.log(JSON.stringify(tulos));
 })().catch(e=>{console.error('VIRHE',e.constructor.name);process.exit(1);});
 """

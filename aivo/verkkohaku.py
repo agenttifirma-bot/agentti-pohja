@@ -270,6 +270,32 @@ def lahteet_teksti(lahteet):
     return "\n".join(rivit)
 
 
+VIITTEITA_MAX = 20                  # lahdeluettelon "ei vastaavaa hakutulosta" -numeroita enintaan
+
+
+def lahdeluettelo(tulokset, haetut, viitatut):
+    """Lahdeluettelo hakutulosten numeroilla (palvelin kirjoittaa, ei malli). Mukana jokainen haettu sivu ja jokainen
+    vastauksessa viitattu numero kerran nousevassa jarjestyksessa: [n] otsikko - URL. Viitattu tulos, jonka sivua ei
+    luettu, merkitaan erikseen; numerot, joita tuloksissa ei ole, kootaan yhdelle riville."""
+    haetut = {n for n in haetut if isinstance(n, int)}
+    numerot = sorted(haetut | {n for n in viitatut if isinstance(n, int) and n > 0})
+    if not numerot:
+        return ""
+    rivit = ["L\u00e4hteet (verkosta, Tor-haku):"]
+    puuttuvat = []
+    for n in numerot:
+        if not 1 <= n <= len(tulokset):
+            puuttuvat.append(n)
+            continue
+        r = tulokset[n - 1]
+        rivit.append("[%d] %s \u2013 %s%s" % (n, _siivoa(r.get("otsikko") or "", OTSIKKO_MAX, False) or "(ei otsikkoa)",
+                                             _siivoa(r.get("url") or "", URL_MAX, False),
+                                             "" if n in haetut else " (vain hakutuloksen ote, sivua ei luettu)"))
+    if puuttuvat:
+        rivit.append("%s: ei vastaavaa hakutulosta" % ", ".join("[%d]" % n for n in puuttuvat[:VIITTEITA_MAX]))
+    return "\n".join(rivit)
+
+
 # --- Hakuloki -------------------------------------------------------------------------------------------------------
 
 class Hakuloki:

@@ -37,6 +37,9 @@ OSOITE = "https://openrouter.ai/api/v1/chat/completions"
 # hylkaa myos tulevat suljetut variantit ilman erillista saantoa. Uuden mallin tai perheen lisays vaatii
 # koodimuutoksen ja Tonyn luvan.
 AVOIMET_MALLIT = (
+    # 28.-29.11.2026 (Tony, A1129-A1139): sensuroimattomat mallit itse valittaviksi chatissa. Ei yhdistelmiin
+    # qwenin tai maverickin kanssa (A1132). ZDR-endpointit todennettu ajossa 29.11. (Venice: Venice, Hermes: Nebius).
+    "cognitivecomputations/dolphin-mistral-24b-venice-edition",  # cognitivecomputations/Dolphin-Mistral-24B-Venice-Edition
     "deepseek/deepseek-chat",                      # deepseek-ai/DeepSeek-V3
     "deepseek/deepseek-chat-v3-0324",              # deepseek-ai/DeepSeek-V3-0324
     "deepseek/deepseek-chat-v3.1",                 # deepseek-ai/DeepSeek-V3.1
@@ -58,6 +61,7 @@ AVOIMET_MALLIT = (
     "mistralai/mistral-small-3.1-24b-instruct",    # mistralai/Mistral-Small-3.1-24B-Instruct-2503
     "mistralai/mistral-small-3.2-24b-instruct",    # mistralai/Mistral-Small-3.2-24B-Instruct-2506
     "mistralai/mixtral-8x22b-instruct",            # mistralai/Mixtral-8x22B-Instruct-v0.1
+    "nousresearch/hermes-4-405b",                  # NousResearch/Hermes-4-405B
     "qwen/qwen2.5-vl-72b-instruct",                # Qwen/Qwen2.5-VL-72B-Instruct
     "qwen/qwen3-14b",                              # Qwen/Qwen3-14B
     "qwen/qwen3-235b-a22b-2507",                   # Qwen/Qwen3-235B-A22B-Instruct-2507

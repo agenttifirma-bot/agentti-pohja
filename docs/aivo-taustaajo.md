@@ -40,6 +40,7 @@ Ajuri lukee samat asetukset kuin chat:
 - `AIVO_OPENROUTER_MALLIT` (tai `AIVO_OPENROUTER_MALLI`): sallitut avoimet mallit.
 - `AIVO_YKSITYINEN_ROOLIT`: ajuri lukee vain roolit `keskustelija` ja `ajattelija`. Muut roolit se ohittaa. Puuttuva rooli käyttää listan ensimmäistä mallia. Roolin mallin pitää olla sallittujen listalla.
 - `AIVO_OPENROUTER_AVAIN`: sama avaintiedosto kuin chatilla (0600, palvelun käyttäjän oma).
+- `AIVO_YKSITYINEN_PAATTELY_MAX`: ajattelevan mallin päättelyn yläraja tokeneina (oletus 2 000, sallittu 0–6 000, 0 = reasoning-parametria ei lähetetä). Sama asetus kuin chatilla. Virheellinen arvo lopettaa ajon virheeseen. Taustaajo ei tee uusintaa, jos vastaus katkeaa päättelyyn. Katso `aivo-yksityinen-openrouter.md`, osio ”Päättelyn yläraja ja uusinta”.
 
 Ajuri toimii vain OpenRouter-taustapäällä. Jos `AIVO_YKSITYINEN_TAUSTAPAA=loopback`, se päättyy virheeseen.
 
@@ -219,6 +220,7 @@ Odotettu: `active`, rivit `AIVO_TAUSTA_JONO=/var/lib/aivo-yksityinen/tyot` ja `A
 3. Paina **Käynnistä syventäminen** ja vahvista. Odotettu: teksti "Syvempi analyysi on tulossa…", ja `ls /var/lib/aivo-yksityinen/tyot/*.json` näyttää yhden tiedoston (tai ei mitään, jos ajuri ehti jo ottaa sen).
 4. Odota enintään 10 minuuttia. Odotettu: keskusteluun tulee kerran viesti, joka alkaa `[Syvempi analyysi valmis]`. Loki: `journalctl -u aivo-taustaajo --since "15 min ago" --no-pager | grep -E 'valmis|epaonnistui'` → rivi `valmis: <tunnus>, kutsuja 2`.
 5. Kulut: `python3 -m aivo.openrouter_kulut viikko` (hakemistossa `/opt/agentti-pohja`) näyttää tehtävän `aivo-yksityinen-tausta`.
+   Merkintä `(arvio: …)` tarkoittaa varovaista arviota kutsuista, joille ei saatu toteutunutta kulua (esim. virheeseen päättynyt kutsu, 0,50 $/kutsu). Arvio on mukana yhteissummassa ja päiväkatossa, mutta se ei ole todennettu laskutus.
 
 ### Peruutus
 

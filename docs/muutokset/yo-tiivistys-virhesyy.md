@@ -1,0 +1,1 @@
+- aivo: yksityisen tiivistyksen epäonnistumisrivi kertoo virheen kiinteän kuvauksen, vastauksen pituuden ja finish_reasonin (ei sisältöä), ja uusi valitsin --nollaa-yritykset tyhjentää yrityskerrat ilman päivälaskurin nollausta, jotta ohitetut keskustelut saa tiivistettyä uudelleen

@@ -294,27 +294,72 @@ def kutsu(
     return vastaus
 
 
+def _on_arvio(rivi: Mapping[str, Any]) -> bool:
+    """Tosi, kun rivin kulu on arvio eika toteutunut: usd puuttuu (tuntematon kulu) tai rivi on avoin varaus."""
+    return bool(rivi.get("varaus")) or _luku(rivi.get("usd")) is None
+
+
+def _arvion_selite(n_virhe: int, n_muu: int, n_varaus: int) -> str:
+    """Arvion syy luettavana tekstina, esim. '4 ep\u00e4onnistunutta kutsua'."""
+    osat = []
+    if n_virhe:
+        osat.append("1 ep\u00e4onnistunut kutsu" if n_virhe == 1 else "%d ep\u00e4onnistunutta kutsua" % n_virhe)
+    if n_muu:
+        osat.append("1 kutsu ilman kulutietoa" if n_muu == 1 else "%d kutsua ilman kulutietoa" % n_muu)
+    if n_varaus:
+        osat.append("1 avoin varaus" if n_varaus == 1 else "%d avointa varausta" % n_varaus)
+    return ", ".join(osat)
+
+
+def _arvio_osa(summa: Decimal, arvio: Decimal, selite: str) -> str:
+    """' (arvio: ...)', kun koko summa on arviota, ' (josta arvio X: ...)', kun osa, muuten tyhja."""
+    if not selite:
+        return ""
+    if "%.2f" % arvio == "%.2f" % summa:
+        return " (arvio: %s)" % selite
+    return " (josta arvio %.2f: %s)" % (arvio, selite)
+
+
 def viikkoraportti(tila: Any, nyt: datetime) -> str:
-    """Viikkoraportin osa: kulut per paiva ja malli (7 vrk, Helsinki) EUR. Jos katto taynna >= 3 paivana: 'tarkista kaytto' (A963)."""
+    """Viikkoraportin osa: kulut per paiva ja malli (7 vrk, Helsinki) EUR. Jos katto taynna >= 3 paivana: 'tarkista kaytto' (A963).
+    Arvioidut kulut (kulu_tuntematon-rivit ja avoimet varaukset) nakyvat erikseen merkittyina. Yhteissumma ja katon
+    laskenta sisaltavat arviot kuten ennenkin (fail closed): arvio vain merkitaan, sita ei vahenneta."""
     try:
         paiva = _paiva(nyt)
         rivit = _voimassa(_lue_rivit(_tila(tila), KULUT))
         paivat = [paiva - timedelta(days=i) for i in range(6, -1, -1)]
         taulu: dict[Any, dict[str, Decimal]] = {p: {} for p in paivat}
+        # arviot[paiva][malli] = [arvio EUR, epaonnistuneet, muut ilman kulutietoa, avoimet varaukset]
+        arviot: dict[Any, dict[str, list[Any]]] = {p: {} for p in paivat}
         for r in rivit:
             if r["_paiva"] in taulu:
                 m = str(r.get("malli", "?"))
-                taulu[r["_paiva"]][m] = taulu[r["_paiva"]].get(m, Decimal(0)) + _eur(rivin_usd(r))
+                eur = _eur(rivin_usd(r))
+                taulu[r["_paiva"]][m] = taulu[r["_paiva"]].get(m, Decimal(0)) + eur
+                if _on_arvio(r):
+                    a = arviot[r["_paiva"]].setdefault(m, [Decimal(0), 0, 0, 0])
+                    a[0] += eur
+                    a[1 if r.get("virhe") else (3 if r.get("varaus") else 2)] += 1
     except Exception:  # noqa: BLE001
         return "OpenRouter-kulut: kirjanpitoa ei voitu lukea, tarkista k\u00e4ytt\u00f6."
     rivit_ulos = ["OpenRouter-kulut (\u20ac, {} \u20ac/vrk katto):".format(PAIVAKATTO_EUR)]
     katto_paivia = 0
+    arvioita = False
     for p in paivat:
         yht = sum(taulu[p].values(), Decimal(0))
         if yht >= PAIVAKATTO_EUR:
             katto_paivia += 1
-        osat = "; ".join("%s %.2f" % (m, v) for m, v in sorted(taulu[p].items())) or "ei kuluja"
-        rivit_ulos.append("- %d.%d. yhteens\u00e4 %.2f (%s)" % (p.day, p.month, yht, osat))
+        osat = "; ".join("%s %.2f%s" % (m, v, _arvio_osa(v, arviot[p][m][0], _arvion_selite(*arviot[p][m][1:])) if m in arviot[p] else "")
+                         for m, v in sorted(taulu[p].items())) or "ei kuluja"
+        paiva_arvio = sum((a[0] for a in arviot[p].values()), Decimal(0))
+        josta = ""
+        if arviot[p]:
+            arvioita = True
+            josta = ", josta arvio %.2f" % paiva_arvio
+        rivit_ulos.append("- %d.%d. yhteens\u00e4 %.2f%s (%s)" % (p.day, p.month, yht, josta, osat))
+    if arvioita:
+        rivit_ulos.append("Arvio: kutsulle ei saatu toteutunutta kulua (esim. virhe), joten se on laskettu varovasti "
+                          "(%s $/kutsu tai tokeneista). Arvio sis\u00e4ltyy yhteissummaan ja p\u00e4iv\u00e4kattoon." % VARO_USD_KUTSU)
     if katto_paivia >= VIIKKO_TARKISTA_PAIVIA:
         rivit_ulos.append("Tarkista k\u00e4ytt\u00f6: katto t\u00e4yttyi %d p\u00e4iv\u00e4n\u00e4 7:st\u00e4." % katto_paivia)
     return "\n".join(rivit_ulos)

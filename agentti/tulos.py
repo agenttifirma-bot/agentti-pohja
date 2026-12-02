@@ -41,16 +41,37 @@ def kuori_skeema(sisalto_skeema):
     }
 
 
-_AITA = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
+# Ensimmainen ```- tai ```json-aita missa kohtaa tahansa (malli voi kirjoittaa selitysta ennen tai jalkeen).
+_AITA = re.compile(r"```[A-Za-z]*[ \t]*\n?(.*?)```", re.DOTALL)
+
+
+def _jasenna_json(teksti):
+    """Kokeilee jarjestyksessa: koko teksti, ensimmaisen aidan sisalto, ensimmainen tasapainoinen {...}-olio.
+    Palauttaa jasennetyn arvon tai nostaa ValueErrorin (sisaltoa ei liiteta virheeseen)."""
+    teksti = teksti.strip()
+    try:
+        return json.loads(teksti)
+    except ValueError:
+        pass
+    m = _AITA.search(teksti)
+    if m:
+        try:
+            return json.loads(m.group(1).strip())
+        except ValueError:
+            pass
+    alku = teksti.find("{")
+    if alku >= 0:
+        try:
+            return json.JSONDecoder().raw_decode(teksti, alku)[0]
+        except ValueError:
+            pass
+    raise ValueError("ei_json")
 
 
 def lue(teksti, sisalto_skeema):
     """Parsii LLM:n tekstivastauksen. Nostaa TulosVirhe, jos muoto ei kelpaa."""
-    m = _AITA.match(teksti)
-    if m:
-        teksti = m.group(1)
     try:
-        data = json.loads(teksti)
+        data = _jasenna_json(teksti or "")
     except ValueError:
         raise TulosVirhe("llm_vastaus_ei_json")
     try:

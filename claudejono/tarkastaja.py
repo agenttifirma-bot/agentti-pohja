@@ -53,6 +53,7 @@ PERUSTELU_MAX = 1500
 LOYDOS_MAX = 300
 LOYDOKSIA_MAX = 10
 VIRHESYY_MAX = 200
+EN_TIEDA_SYY_MAX = 160                                          # lokirivin syy, kun arviota ei saatu
 OHITUS_SYITA_MAX = 20
 OHITUS_SYY_MAX = 200
 PAATOKSET = {"HYVAKSY": "HYVAKSYTTY", "HYLKAA": "HYLATTY", "RAJATTU": "RAJATTU", "EN_TIEDA": "EN_TIEDA"}
@@ -158,6 +159,24 @@ def _siivoa(teksti, maksimi):
     return t[:maksimi].strip()
 
 
+def _paatosoliot(teksti):
+    """Kaikki tekstin JSON-oliot, joissa on kelvollinen paatos. Jokaisesta {-merkista yritetaan raw_decodea,
+    joten oliota ymparoiva teksti (koodiaita, {x}, lisahuomiot) ei kaada lukua. Onnistuneen olion sisalle ei
+    hypata, jotta sisakkaisia olioita ei lasketa erikseen."""
+    dekooderi = json.JSONDecoder()
+    oliot, i = [], teksti.find("{")
+    while i != -1:
+        try:
+            v, loppu = dekooderi.raw_decode(teksti, i)
+        except ValueError:
+            i = teksti.find("{", i + 1)
+            continue
+        if isinstance(v, dict) and isinstance(v.get("paatos"), str) and v["paatos"] in PAATOKSET:
+            oliot.append(v)
+        i = teksti.find("{", loppu)
+    return oliot
+
+
 def tulkitse(stdout, koodi):
     """(paatos, perustelu, loydokset, luvut). Kaikki epaselva -> EN_TIEDA (fail closed)."""
     luvut = kulutus.claude_luvut(stdout or "")
@@ -168,13 +187,10 @@ def tulkitse(stdout, koodi):
     teksti = d.get("result") if isinstance(d, dict) and isinstance(d.get("result"), str) else ""
     if koodi != 0 or not isinstance(d, dict) or d.get("is_error") is True or d.get("subtype", "success") != "success":
         return "EN_TIEDA", "tarkastusajo epaonnistui (%s)" % _siivoa(d.get("subtype") if isinstance(d, dict) else "", 60), [], luvut
-    m = re.search(r"\{.*\}", teksti, re.S)
-    try:
-        v = json.loads(m.group(0)) if m else None
-    except ValueError:
-        v = None
-    if not isinstance(v, dict) or v.get("paatos") not in PAATOKSET:
+    oliot = _paatosoliot(teksti)
+    if not oliot or len({v["paatos"] for v in oliot}) != 1:
         return "EN_TIEDA", "tarkastajan vastaus ei ollut sovitussa muodossa", [], luvut
+    v = oliot[0]
     loydokset = [_siivoa(x, LOYDOS_MAX) for x in (v.get("loydokset") or []) if isinstance(x, str) and x.strip()][:LOYDOKSIA_MAX]
     return PAATOKSET[v["paatos"]], _siivoa(v.get("perustelu"), PERUSTELU_MAX), loydokset, luvut
 
@@ -338,6 +354,15 @@ def ohitusrivi(repo, nro, sha, syyt):
     return {"repo": repo, "pr": nro, "tulos": "OHITETTU", "syyt": siistit, "sha": sha[:12]}
 
 
+def tarkastusrivi(repo, nro, paatos, perustelu, sha):
+    """Lokirivi tarkastuksesta. Vain EN_TIEDA saa kentan syy (perustelun alku rajattuna), jotta lokista nakee,
+    miksi arviota ei saatu. Perustelu on jo siivottu, eika siina ole diffia tai poikkeusviestia."""
+    rivi = {"repo": repo, "pr": nro, "tulos": paatos, "sha": sha[:12]}
+    if paatos == "EN_TIEDA":
+        rivi["syy"] = _siivoa(perustelu, EN_TIEDA_SYY_MAX) or "syy puuttuu"
+    return rivi
+
+
 def _kommentit(repo, nro, tunnus, avaa):
     return [{"user": (k.get("user") or {}).get("login"), "body": k.get("body")}
             for k in hae_sivutettu("%s/repos/%s/%s/issues/%s/comments" % (API, OMISTAJA, repo, nro), tunnus, avaa=avaa)]
@@ -408,7 +433,7 @@ def kierros(env, tunnus, nyt=None, suorita=subprocess.run, avaa=urllib.request.u
                 kulutus.kirjaa(tila_hak, malli, avain, 0, "tarkastus", paatos != "EN_TIEDA", time.monotonic() - alku, luvut)
                 _pyynto("%s/repos/%s/%s/issues/%s/comments" % (API, OMISTAJA, repo, nro), tunnus,
                         data={"body": kommentti(paatos, pr["head_sha"], perustelu, loydokset, malli)}, avaa=avaa)
-                tehty.append({"repo": repo, "pr": nro, "tulos": paatos, "sha": pr["head_sha"][:12]})
+                tehty.append(tarkastusrivi(repo, nro, paatos, perustelu, pr["head_sha"]))
             except TarkastajaVirhe as e:
                 tehty.append({"repo": repo, "pr": nro, "tulos": "virhe", "syy": str(e)})
     tila["per_pr"] = {k: v for k, v in tila["per_pr"].items() if k in auki or not auki}

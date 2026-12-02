@@ -137,6 +137,40 @@ Tiivistys tarkistaa vain kansiot, joita se käyttää: `chat` (luku) sekä `tiiv
 
 Keskustelun sisältö ei päädy lokiin (`indeksi/tiivista.log`), kulukirjanpitoon eikä virheviesteihin. Lokissa on vain keskustelun tunnus, viestien numerot ja virheen tyyppi.
 
+### Aihekohta: mistä puhuttiin ja mihin päädyttiin (A1152)
+
+Jokaisen yksityisen alueen tiivistelmän ensimmäinen kohta on aihekohta (tyyppi `aihe`). Se kertoo enintään 400 merkillä suomeksi, mistä keskusteluosassa puhuttiin, mihin päädyttiin ja mikä jäi auki. Näin Aivo voi vastata kysymykseen ”mistä puhuimme eilen” ja viitata lähteeseen `[lähde: tiivistelmat/<tunnus>.json]`.
+
+- Aihekohta on mallin tulkintaa. Siinä ei ole Tonyn lainauksia, joten sen tila on aina `tulkinta-vain`. Muut kohdat (ohjeet, mieltymykset, päätökset, avoimet kysymykset ja tosiasiat) tallentuvat kuten ennen, ja niiden tulkinta on edelleen enintään 300 merkkiä.
+- Koodi hyväksyy enintään yhden aihekohdan ja siirtää sen ensimmäiseksi. Yli 400 merkin aihe pudotetaan, mutta muut kohdat säilyvät. Lokirivillä näkyy `aihe kylla` tai `aihe puuttuu` (ei sisältöä).
+- Tiedostomuoto (`versio` 1) ja Tonyn korjauskentät ovat ennallaan. Aihekohdan voi korjata samalla komennolla kuin muutkin kohdat (`python3 -m aivo.tiivistelma … korjaa TUNNUS 1 "teksti"`).
+- Kehotteessa aihekohta on tiivistelmän ensimmäinen rivi muodossa `- Aihe (mistä tässä keskustelussa puhuttiin ja mihin päädyttiin; …): …`. Hakuosumassa se on aina ensimmäinen, ja hakuindeksi (FTS5) indeksoi sen sanat kuten muidenkin kohtien tulkinnat.
+- Vain yksityinen alue käyttää aihekohtaa. Työkalualueen tiivistyksen ohje ja tietomalli ovat ennallaan: jos malli antaisi siellä aihekohdan, se pudotetaan.
+
+### Vastausraja (A1152)
+
+Tiivistyskutsun vastausraja on `TIIVISTYS_MAX_TOKENIA` = 8 000 tokenia (aiemmin 1 500). Siitä päättely saa enintään 2 000 tokenia (`TIIVISTYS_PAATTELY_MAX`), joten JSON-vastaukselle jää aina vähintään 6 000 tokenia (`TIIVISTYS_VASTAUSVARA`). Asetus `AIVO_YKSITYINEN_PAATTELY_MAX` voi pienentää päättelyä mutta ei nostaa sitä tiivistyksessä yli 2 000:n.
+
+Perustelu: suurin sallittu vastaus on aihekohta (400 merkkiä) ja 19 muuta kohtaa (tulkinta 300 merkkiä, lainaukset ja JSON-rakenne), yhteensä noin 10 800 merkkiä. Suomi ja JSON jakautuvat tokeneiksi huonosti, joten varovainen arvio on 2,5 merkkiä tokenia kohden eli noin 4 300 tokenia. Vanhalla rajalla päättely sai 750 tokenia ja vastaus katkesi (kontin 122 loki 30.11.2026: `vastaus 3581 merkkia, finish_reason length`).
+
+Kulu: yksi kutsu tuottaa enintään 8 000 tokenia, esimerkiksi hinnalla 6 USD miljoonalta tokenilta noin 0,05 USD. Kymmenen kutsun päiväraja (`PAIVAKATTO`) ja 10 €/vrk kulukatto ovat ennallaan. Jos vastaus silti katkeaa, rivillä on `finish_reason length` ja alue jää yrityskertojen piiriin (katso alla).
+
+### Uudelleentiivistys (`--uudelleen`)
+
+Vanhat tiivistelmät on tehty ilman aihekohtaa. Tony voi tiivistää yhden keskustelun uudelleen nykyisellä ohjeella:
+
+```
+runuser -u aivo -- env -C /opt/agentti-pohja python3 -m aivo.tiivista --alue yksityinen --uudelleen <keskustelun tunnus> --taustapaa openrouter --openrouter-malli <sama malli kuin aivo-chat.service>
+```
+
+Tarkista malli ensin: `systemctl show -p Environment aivo-tiivista-yksityinen` (tai `aivo-chat`). Paikallisella mallilla jätä valinnat `--taustapaa` ja `--openrouter-malli` pois. Keskustelun tunnus on muotoa `20261129-100000-0a1b2c3d`, ja sen näkee esimerkiksi tiivistelmän tunnuksen alusta (`python3 -m aivo.tiivistelma --kansio /var/lib/aivo-yksityinen/tiivistelmat lista`).
+
+- Ajo käy läpi keskustelun jo tiivistetyt alueet ja korvaa kunkin tiivistelmän uudella. Lokissa on rivi `korvattu: <tunnus> viestit a-b, kohtia N, aihe kylla, …`.
+- Tiivistelmää, jossa on Tonyn korjauksia, ei lähetetä mallille eikä korvata (`ohitettu: … Tonyn korjauksia`). Myös alue, jonka viestit eivät enää vastaa tiivistelmää, ohitetaan.
+- OpenRouter-taustapäällä jokainen kutsu lasketaan samaan päivärajaan (10 kutsua vuorokaudessa) ja 10 €/vrk kulukattoon kuin ajastettu ajo. Kun raja täyttyy, ajo lopettaa (`lopetus: paivakatto 10/10 taynna`).
+- Virhe lopettaa ajon, ja vanha tiivistelmä jää ennalleen (`epaonnistui: … vanha tiivistelma ennallaan`). Yrityskertoja ajo ei käytä eikä muuta.
+- Jos ajastettu tiivistys on samaan aikaan käynnissä, ajo päättyy paluuarvoon 1 eikä muuta mitään.
+
 ### Tiivistelmät yksityisen tilan kehotteeseen
 
 Chat liittää yksityisen alueen tiivistelmät yksityisen tilan kehotteeseen vain, kun palvelulla on asetus `AIVO_YKSITYISET_TIIVISTELMAT_KAYTOSSA=1` (tai valitsin `--yksityiset-tiivistelmat-kaytossa`). Oletuksena ominaisuus on pois päältä. Kansio on oletuksena `--yksityinen-data`-kansion viereinen `tiivistelmat` (eli `/var/lib/aivo-yksityinen/tiivistelmat`), ja sen voi vaihtaa asetuksella `AIVO_YKSITYISET_TIIVISTELMAT`.
@@ -282,7 +316,37 @@ Ajastimen käyttäjän pitää olla sama kuin `aivo-chat.service`-palvelun `User
    journalctl -u aivo-tiivista-yksityinen --since "20 min ago" --no-pager
    ```
 
-   Odotettu: `list-timers` näyttää ajastimen, ja `NEXT`-sarakkeessa on aika enintään 15 minuutin päässä myös ensimmäisen ajon jälkeen. `NEXT` `-` tarkoittaa, ettei seuraavaa ajoa ole ajastettu: tarkista, että `[Timer]`-osiossa on `OnUnitInactiveSec` eikä `OnUnitActiveSec`. Journaalissa on rivejä `tiivistetty: …` tai ei rivejä, jos tiivistettävää ei ollut. Rivi `epaonnistui: … (TiivistaVirhe)` tai `virhe: …` kertoo yleensä, ettei malli vastannut tai avainta ei voitu lukea. Kulut näkyvät viikkoraportissa: `python3 -m aivo.openrouter_kulut viikko`.
+   Odotettu: `list-timers` näyttää ajastimen, ja `NEXT`-sarakkeessa on aika enintään 15 minuutin päässä myös ensimmäisen ajon jälkeen. `NEXT` `-` tarkoittaa, ettei seuraavaa ajoa ole ajastettu: tarkista, että `[Timer]`-osiossa on `OnUnitInactiveSec` eikä `OnUnitActiveSec`. Journaalissa on rivejä `tiivistetty: …` tai ei rivejä, jos tiivistettävää ei ollut. Rivi `epaonnistui: …` kertoo syyn (katso alla), ja rivi `virhe: …` kertoo yleensä, ettei avainta voitu lukea tai alueen tarkistus epäonnistui. Kulut näkyvät viikkoraportissa: `python3 -m aivo.openrouter_kulut viikko`.
+
+### Epäonnistumisen syy ja uusintayritys
+
+Sama viestialue yritetään enintään kaksi kertaa (`YRITYKSIA_MAX`). Sen jälkeen jokainen ajo kirjaa rivin `ohitettu: <keskustelu> viestit a-b, yrityskerrat taynna`, eikä aluetta tiivistetä ennen nollausta.
+
+**Syyn lukeminen.** Epäonnistumisrivillä on poikkeuksen tyyppi ja virheen kiinteä kuvaus. Jos malli vastasi, rivillä on myös vastauksen pituus merkkeinä ja OpenRouterin `finish_reason`, kun se on saatavilla. Rivillä ei ole keskustelun eikä vastauksen sisältöä. Aja kontissa:
+
+```
+journalctl -u aivo-tiivista-yksityinen --since '-2d' --no-pager | grep -e epaonnistui -e ohitettu -e nollaus
+```
+
+Esimerkkejä:
+
+| Rivin loppu | Merkitys |
+|---|---|
+| `(TiivistaVirhe: mallin vastaus ei ole JSON-objekti; vastaus 2984 merkkia, finish_reason length)` | Vastaus katkesi pituusrajaan ennen kuin JSON valmistui. |
+| `(TiivistaVirhe: mallin vastaus ei ole JSON:ia; vastaus 812 merkkia, finish_reason stop)` | Malli vastasi loppuun asti, mutta JSON oli rikki. |
+| `(TiivistaVirhe: mallin vastauksen muoto on virheellinen; …)` | JSON oli kelvollinen, mutta siinä oli muutakin kuin `kohdat`-lista. |
+| `(TiivistaVirhe: mallikutsu epaonnistui (VastausKatkesi))` | OpenRouter palautti tyhjän vastauksen pituusrajaan päättyneenä. |
+| `(TiivistelmaVirhe: tiivistelmassa on Tonyn korjauksia, ei ylikirjoiteta)` | Tallennus estettiin. Viesti kertoo syyn. |
+
+Oman virheluokan viesti kirjataan vain, jos se on lyhyttä ASCII-tekstiä (`virheen_syy`). Muuten rivillä on pelkkä tyypin nimi. Kaikki tähän päätyvät viestit ovat koodin vakioita tai kiinteitä muotoja (luvut ja tyyppien nimet).
+
+**Nollaus.** Kun syy on korjattu, nollaa yrityskerrat samalla käyttäjällä ja ympäristöllä kuin `aivo-tiivista-yksityinen.service` (tarkista: `systemctl cat aivo-tiivista-yksityinen`). Kontissa käyttäjä on `aivo`:
+
+```
+runuser -u aivo -- env -C /opt/agentti-pohja python3 -m aivo.tiivista --alue yksityinen --nollaa-yritykset
+```
+
+Tulos on yksi rivi `nollaus: yrityskerrat nollattu, alueita N`, ja sama rivi kirjataan tiedostoon `tiivista.log`. Nollaus ei kutsu mallia, ei lue avainta eikä keskusteluja. Päivälaskuri (`PAIVAKATTO`, 10 kutsua vuorokaudessa) ei muutu. Seuraava ajastettu ajo yrittää ohitettuja alueita uudelleen, enintään kaksi kertaa kutakin. Jos tiivistysajo on samaan aikaan käynnissä, nollaus päättyy paluuarvoon 1 eikä muuta mitään. Toinen nollaus peräkkäin on turvallinen (`alueita 0`).
 
 ## Keskusteluhistoria mallille
 
@@ -303,10 +367,14 @@ OpenRouter-taustapäällä muisti, agenttidata ja keskusteluhistoria täyttävä
 - **Varaukset**: vastaukselle varataan `yksityinen_or.MAX_TOKENIA` (8 000) tokenia, pienellä mallilla enintään neljännes kontekstista. Lisäksi varataan 10 %:n turvamarginaali. Yhdistelmässä raja lasketaan pienimmän mukana olevan mallin mukaan, ja roolisyötteelle (luonnokset) varataan noin 25 000 merkkiä.
 - **Merkit ja tokenit**: arvio on 2,5 merkkiä tokenia kohti. Suomen teksti on noin 3 merkkiä tokenia kohti, mutta koodi ja luettelot pilkkoutuvat tiheämmin. Arvio on tarkoituksella alakanttiin, koska kontekstin ylitys kaataisi koko vastauksen.
 - **Hinta**: kehotteen arvioitu ylin hinta pidetään enintään kulukatkaisimen kiinteän varauksen (0,50 USD) suuruisena. Päiväkatto (10 €/vrk) ja varaus eivät muutu.
-- **Täyttöjärjestys**: ensin agenttidata (tuoreimmat päätökset ensin, enintään puolet muistin tilasta), sitten kirjasto (kysymykseen osuvat tiedostot ensin, sitten uusin muutosaika ensin) ja lopuksi tiivistelmät (enintään 60 kt; niille varataan oma osuus, enintään 10 % muistin tilasta, ennen kirjastoa). Historialle jää aina vähintään 25 % jäljellä olevasta tilasta, ja uusin Tonyn viesti mahtuu aina kokonaan, joten muisti ei syrjäytä keskustelua kokonaan. Jos uusin viesti ei pienellä mallilla mahdu edes yksin, muistia ei liitetä lainkaan.
-- **Näkyvyys**: jokaisesta kutsusta kirjataan journaliin rivi `yksityinen_or: kehote N merkkia, arvio T tokenia …, arvioitu hinta enintaan X USD` ja vastauksen jälkeen `yksityinen_or: toteutunut prompt_tokens=…`. Riveillä ei ole sisältöä. Kulunäkymä (`GET /api/kulut`) näyttää chatin kehotteen keskimääräisen ja suurimman koon tokeneina, keskimääräisen kulun kutsua kohti ja mallien kehoterajat.
+- **Muistin enimmäiskoko (A1123)**: muistiosio on enintään `AIVO_YKSITYINEN_MUISTI_MAX` merkkiä (valitsin `--yksityinen-muisti-max`, oletus 40 000, sallittu 4 000–1 000 000). Raja on pienempi kahdesta: mallin kontekstin mukainen raja ja asetus (`yksityinen_or.muistin_merkkiraja`). Asetus voi vain pienentää kehotetta. Muu arvo estää palvelun käynnistymisen. Ydinohjeet ja säännöt eivät kuulu tähän rajaan, vaan niillä on oma 20 000 merkin raja. Sama raja koskee itsetarkistusta (katso Itsetarkistus).
+- **Päättelyn yläraja**: ajattelevan mallin päättely on enintään `AIVO_YKSITYINEN_PAATTELY_MAX` tokenia (valitsin `--yksityinen-paattely-max`, oletus 2 000, sallittu 0–6 000, 0 = reasoning-parametria ei lähetetä). Raja on aina pienempi kuin vastauksen `max_tokens`. Jos vastaus katkeaa silti ennen tekstiä, chat tekee yhden uusinnan ilman päättelyä tai pienemmällä tasolla. Uusintaa ei tehdä, jos se olisi sama pyyntö (effort-malli oletusrajalla). Katso `aivo-yksityinen-openrouter.md`, osio "Päättelyn yläraja ja uusinta".
+- **Täyttöjärjestys (A1123)**: ensin muistihaun osumat (enintään neljännes muistirajasta), sitten Tonyn korjaukset (enintään 3 000 merkkiä), agenttidata (tuoreimmat päätökset ensin, enintään puolet muistirajasta), kirjasto (kysymykseen osuvat tiedostot ensin, sitten uusin muutosaika ensin) ja lopuksi tiivistelmät (enintään 60 kt; niille varataan oma osuus, enintään 10 % muistirajasta, ennen kirjastoa). Ennen A1123:a agenttidata oli ennen korjauksia. Korjaukset siirrettiin päätösten edelle, koska ne oikaisevat Aivon aiempia virheitä ja ovat lyhyitä. Pienellä rajalla iso agenttidata ei saa syrjäyttää niitä. Muistihaun osumat ovat ensimmäisinä, koska ne liittyvät juuri tähän kysymykseen. Historialle jää aina vähintään 25 % jäljellä olevasta tilasta, ja uusin Tonyn viesti mahtuu aina kokonaan, joten muisti ei syrjäytä keskustelua kokonaan. Jos uusin viesti ei pienellä mallilla mahdu edes yksin, muistia ei liitetä lainkaan.
+- **Näkyvyys**: jokaisesta viestistä kirjataan journaliin rivi `yksityinen muisti: N merkkia, raja R (kontekstiraja K, asetus A)`. Jokaisesta kutsusta kirjataan rivi `yksityinen_or: kehote N merkkia, arvio T tokenia …, arvioitu hinta enintaan X USD` ja vastauksen jälkeen `yksityinen_or: toteutunut prompt_tokens=…, completion_tokens=…, cached_tokens=…`. Kenttä `cached_tokens` näkyy vain, jos OpenRouter ilmoittaa sen (katso `docs/aivo-yksityinen-openrouter.md`, kohta Välimuisti). Riveillä ei ole sisältöä. Kulunäkymä (`GET /api/kulut`) näyttää chatin kehotteen keskimääräisen ja suurimman koon tokeneina, keskimääräisen kulun kutsua kohti ja mallien kehoterajat.
 
 Esimerkki: mallilla `qwen/qwen3-235b-a22b-2507` kehotteeseen mahtuu noin 228 000 tokenia eli noin 570 000 merkkiä. Täysi kehote maksaa arviolta enintään noin 0,04 USD.
+
+Kustannusesimerkki (A1123): mallilla `qwen/qwen3.8-2.4t-a95b` (ZDR-ylähinta 2,0 USD sisään ja 6,0 USD ulos miljoonalta tokenilta) kontekstiraja täytti kehotteen noin 210 000 merkkiin eli noin 84 000 tokeniin. Viesti maksoi silloin noin 0,18 USD. Kun muisti on enintään 40 000 merkkiä, kehote on tavallisessa keskustelussa noin 50 000–65 000 merkkiä (kehote 5 000, ydinohjeet enintään 20 000, muisti 40 000 ja lyhyt historia). Se on noin 20 000–26 000 tokenia, ja viesti maksaa noin 0,05–0,06 USD, kun vastaus on 1 500 tokenia. Pitkä keskustelu kasvattaa kehotetta edelleen, koska historian raja seuraa yhä mallin kontekstia.
 
 Kehotteen sääntö 2 kertoo mallille, että keskustelun aiemmat viestit ovat käytettävissä, ja sääntö 6 kieltää lupaamasta taustatyötä tai arvioimasta kestoa: Aivolla ei ole verkkoa, eikä se voi ajaa ohjelmia itse. Agenttitehtävää se voi ehdottaa säännön 8 mukaisesti. Säännöt 9–11 koskevat omaa rakennetta ja kuluja (9), `[[SYVENNA]]`-vihjettä (10) ja `tonyn-korjaukset`-tiedostoa (11). Testi `aivo/test_yksityinen_saantonumerot.py` varmistaa, että säännöt on numeroitu 1..N ilman aukkoja ja kaksoisnumeroita kummassakin taustapäässä.
 
@@ -408,7 +476,7 @@ Kulut: tarkastus ja reititys tekevät 2 kutsua ja rinnakkais 3 kutsua viestiä k
 Asetus `AIVO_YKSITYINEN_ITSETARKISTUS=paalla` (tai `--yksityinen-itsetarkistus paalla`) ottaa käyttöön vastauksen itsetarkistuksen. Oletus on `pois`. Muu arvo estää käynnistyksen, ja asetus vaatii yksityisen tilan ja OpenRouter-taustapään. Koodi on tiedostossa `aivo/itsetarkistus.py`, ja kutsut kulkevat funktion `yksityinen_or.tarkista_vastaus` kautta.
 
 1. Tarkistus tehdään vain, jos vastauksessa on lukuja, päivämääriä, A-päätösviittauksia (esim. A984) tai väitteitä Aivon rakenteesta. Muut vastaukset eivät maksa mitään.
-2. Tarkastajamalli saa vastauksen ja sen lähteet: kehotteen järjestelmäosan (ydinohjeet, muisti, tiivistelmät, agenttidata) ja keskustelun viimeiset viestit. Lähteiden järjestys on: keskustelun viimeiset viestit, muistiosat, joihin vastaus viittaa (`[lähde: ...]`), ja muistihaun osumat, kehotteen alku (säännöt ja ydinohjeet) ja lopuksi muu muisti. Lähteiden enimmäispituus lasketaan tarkastajamallin kontekstista samalla tavalla kuin kehotteen koko (A1106, `yksityinen_or.tarkastajan_lahderaja`). Näin pitkässäkin kehotteessa tarkastaja näkee ne kohdat, joihin vastaus nojaa. Tarkastaja palauttaa JSON-listan ristiriidoista (`kohta`, `syy`). Malli on roolin `tarkastaja` malli (`AIVO_YKSITYINEN_ROOLIT`), muuten keskustelun malli. Mallin pitää läpäistä `avoin_malli()`-tarkistus.
+2. Tarkastajamalli saa vastauksen ja sen lähteet: kehotteen järjestelmäosan (ydinohjeet, muisti, tiivistelmät, agenttidata) ja keskustelun viimeiset viestit. Lähteiden järjestys on: keskustelun viimeiset viestit, muistiosat, joihin vastaus viittaa (`[lähde: ...]`), ja muistihaun osumat, kehotteen alku (säännöt ja ydinohjeet) ja lopuksi muu muisti. Lähteiden enimmäispituus lasketaan tarkastajamallin kontekstista samalla tavalla kuin kehotteen koko (A1106, `yksityinen_or.tarkastajan_lahderaja`), ja se on enintään muistin enimmäiskoko lisättynä kehotteen alulla ja keskustelun viimeisillä viesteillä (A1123). Korjauskutsu käyttää samaa, jo rajattua muistia. Näin pitkässäkin kehotteessa tarkastaja näkee ne kohdat, joihin vastaus nojaa. Tarkastaja palauttaa JSON-listan ristiriidoista (`kohta`, `syy`). Malli on roolin `tarkastaja` malli (`AIVO_YKSITYINEN_ROOLIT`), muuten keskustelun malli. Mallin pitää läpäistä `avoin_malli()`-tarkistus.
 3. Jos ristiriitoja on, vastaaja saa korjata vastauksen kerran. Korjattua vastausta ei tarkisteta uudelleen. Vastauksen alla näkyy merkintä, esimerkiksi "tarkistus: 1 kohta epävarma; vastaus korjattiin kerran", ja kohdat luettelona. "Näytä alkuperäinen vastaus" näyttää korjaamattoman vastauksen, ja se tallentuu myös keskustelutiedostoon (`tarkistus.alkuperainen`). Tarkistus ei siis muuta vastausta hiljaa.
 4. Merkinnät (`[[EHDOTUS ..]]`, `[[VALINNAT: ..]]` ym.) tulevat vain alkuperäisestä vastauksesta. Tarkastajan teksti on dataa: siitä poistetaan merkinnät ja ohjausmerkit.
 

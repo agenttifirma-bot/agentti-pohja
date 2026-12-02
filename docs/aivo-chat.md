@@ -507,6 +507,12 @@ Järjestys on sama kuin yksittäisessä luovutuksessa: lokirivit yksityiseen lok
 
 **Paluu.** Asetus `AIVO_TULOS_REPO` (tai `--tulos-repo`) kertoo Aivon yksityisen tulosrepon polun tai kloonin. Palan n tulos on tiedosto `<tulosrepo>/<pakettitunnus>/pala-<n>.md`. Kun tulos ilmestyy, yksityisen tilan keskusteluun tulee merkintä `[Paketin X pala n valmis]` ja painike "Näytä tulos". Kukin tulos ilmoitetaan kerran (kirjanpito `paketit/paluut.json`). Symlinkkejä ei seurata, ja tulos saa olla enintään 50 000 tavua. Vain yksityinen tila lukee tulosrepoa. Palvelu ei käynnisty, jos tulosrepo on kirjaston, työkalutilan datan tai tiivistelmien sisällä tai niiden yläpuolella. Mallin vastauksessa oleva matkittu paluumerkintä neutraloidaan.
 
+**Tuloksen kirjoitus.** Komento `python3 -m aivo.luovutuspaketti kirjoita-tulos <tulosrepo> <palatiedosto> <tulostiedosto>` lukee pakettitunnuksen ja palan numeron saapuneen palan otsakkeesta ja kirjoittaa tuloksen polkuun `<tulosrepo>/<pakettitunnus>/pala-<n>.md` (0600, atominen kirjoitus). Olemassa olevaa tulosta ei korvata ilman lippua `--korvaa`, ja komento tulostaa vain kirjoitetun suhteellisen polun; tulosrepon ehdot ovat samat kuin luvussa (kirjasto: `--kirjasto` tai `AIVO_KIRJASTO`).
+
+**Paketin tila ja koonti.** Komento `python3 -m aivo.luovutuspaketti tila <tunnus>` tulostaa hyväksytyn paketin jokaisen palan tilan (palannut ja tavumäärä tai puuttuu) lukematta tulosten sisältöä. Luovutusten kansio on `--luovutukset`, `AIVO_LUOVUTUKSET` tai yksityisen datan viereinen `luovutukset`, ja tulosrepo on `--tulos-repo` tai `AIVO_TULOS_REPO`. Yksityisessä keskustelussa paluumerkinnän alla on painike **Paketin tila**. Kun kaikki palat ovat palanneet, painike **Näytä koontikehote** näyttää yhden kopioitavan tekstin: ohjeen ja jokaisen tuloksen palan otsakkeen kanssa (yksi tulos enintään 50 000 tavua, koko teksti enintään 200 000 tavua). Teksti ei lähde malliin automaattisesti eikä kuluta päiväkattoa; Tony liittää sen itse viestiksi. Tuloksen matkimat paluumerkinnät ja palan otsakkeet neutraloidaan.
+
+**Syvennä koonti.** Kun paketti on valmis ja taustaajo on käytössä (`--tausta-jono`), painike **Syvennä koonti** luo koontikehotteesta Syvennä-ehdotuksen (`POST /api/paketti/syvenna`). Teksti on palvelimen itse laskema `koontikehote()`, eikä selaimen lähettämää tekstiä lueta. Ehdotusta ei voi muokata. Työ kirjoitetaan taustaajon jonoon vasta tavallisella käynnistyksellä (`POST /api/syvenna/kaynnista`, vahvistus `kyllä <sha8>`), ja se kuluttaa taustaajon päivärajaa kuten muukin syventäminen. Keskeneräinen paketti palauttaa 409. Jos koonti on pidempi kuin taustaajon tehtävän raja (`TEHTAVA_YLARAJA`, 8 000 merkkiä), se tiivistetään rajaan (`luovutuspaketti.tiivistetty_koontikehote`). Ohje ja jokaisen palan otsake säilyvät aina. Lyhyet tulokset tulevat kokonaan, ja pitkät tulokset saavat tasaosuuden jäljellä olevasta tilasta. Katkaistun tuloksen perään tulee merkintä `[... katkaistu: N merkkiä jätetty pois ...]`. Vastauksessa ovat kentät `tiivistetty` ja `katkaistut` (`[{n, pois}]`), ja Syvennä-kortti näyttää katkaistut palat ennen käynnistystä. Rajaa ei nosteta, eikä koontia jaeta usealle työlle. Jos ohje ja otsakkeet eivät yksin mahdu rajaan, reitti palauttaa 413 eikä luo ehdotusta. Näytä koontikehote -painike näyttää edelleen koko koonnin.
+
 **Lisäpalat.** Hyväksyttyä pakettia voi jatkaa lohkolla `[[LISAPALA <pakettitunnus>]] teksti [[/LISAPALA]]`. Numerot jatkuvat paketin suurimmasta numerosta.
 
 - `AIVO_LISAPALAT=kysy` (oletus): lisäpalat tallentuvat uudeksi paketiksi, joka vaatii oman hyväksynnän.
@@ -523,6 +529,9 @@ Reitit (kaikki vain yksityinen tila; työkalutilan keskustelulle 404):
 | `POST /api/paketti/hylkaa` `{keskustelu, tunnus}` | siirto kansioon `paketit/hylatyt/` |
 | `GET /api/paluut?keskustelu=ID` | uudet tulokset ja merkinnät |
 | `GET /api/paketti/tulos?keskustelu=ID&tunnus=T&pala=N` | hyväksytyn palan tulos tulosreposta |
+| `GET /api/paketti/tila?keskustelu=ID&tunnus=T` | hyväksytyn paketin palojen paluutila (palannut, tavumäärä, puuttuvat) ilman tulosten sisältöä |
+| `GET /api/paketti/koonti?keskustelu=ID&tunnus=T` | koontikehote kopioitavaksi, kun kaikki palat ovat palanneet (409 ja puuttuvat numerot muuten); ei mallikutsua eikä kulua |
+| `POST /api/paketti/syvenna` `{keskustelu, tunnus}` | koontikehote Syvennä-ehdotukseksi (vain kun `--tausta-jono` on annettu); 409 keskeneräisestä paketista tai esteestä; yli taustaajon tehtävän rajan menevä koonti tiivistetään (`tiivistetty`, `katkaistut`), 413 vain jos ohje ja otsakkeet eivät yksin mahdu |
 
 ## Palaute ja korjaukset yksityisessä tilassa
 
@@ -553,7 +562,7 @@ runuser -u aivo -- env PYTHONPATH=/opt/agentti-pohja python3 -m aivo.tarkista_as
 
 Komento tarkistaa asennetun commitin, chat-palvelun ja tiivistysajastimen tilan (`systemctl is-active`), reitin `/terve` portissa 8780, Aivon moduulien olemassaolon ja käännettävyyden sekä salasanatiedoston oikeudet. Moduulit luetaan lähdetiedostoina polusta, jonka `--koodi` antaa (oletus `/opt/agentti-pohja`), ja ne käännetään `compile`-kutsulla. Moduuleja ei tuoda, joten niiden tuontiaikaista koodia ei ajeta. Tarkistus ei siis löydä ajonaikaisia vikoja. Salasanatiedostoon käytetään vain `os.stat`ia: sisältöä ei avata eikä tulosteta.
 
-`/etc/aivo` on `aivo:aivo` ja tilassa 700. Jos komennon ajaa muu käyttäjä kuin hakemiston omistaja (esimerkiksi palvelun `User=` on eri kuin `aivo`), `os.stat` ei pääse tiedostoon ja rivi on `VIKA avain /etc/aivo/chat-salasana: ei oikeutta tarkistaa (PermissionError)`. Komento ei kaadu. Aja silloin komento hakemiston omistajana (`runuser -u <omistaja> -- ...`). Paluuarvo on 0 vain, jos kaikki rivit ovat OK. Asentamattomassa ympäristössä tulos on esimerkiksi:
+`/etc/aivo` on `aivo:aivo` ja tilassa 700. Jos komennon ajaa muu käyttäjä kuin hakemiston omistaja (esimerkiksi palvelun `User=` on eri kuin `aivo`), `os.stat` ei pääse tiedostoon ja rivi on `VIKA avain /etc/aivo/chat-salasana: ei oikeutta tarkistaa (PermissionError)`. Komento ei kaadu. Aja silloin komento hakemiston omistajana (`runuser -u <omistaja> -- ...`). Paluuarvo on 0 vain, jos yhtään VIKA-riviä ei ole. OHITETTU-rivit eivät muuta paluuarvoa. Asentamattomassa ympäristössä tulos on esimerkiksi:
 
 ```
 VIKA commit: asennettu 7c01f795a607, odotettu 141ab0075ba5
@@ -567,6 +576,104 @@ VIKA avain /etc/aivo/chat-salasana: puuttuu
 Valinnat `--koodi` (oletus `/opt/agentti-pohja`) ja `--portti` (oletus 8780) vaihtavat polun ja portin.
 
 **Päivitys: aja tarkistus sekä ennen päivitystä että sen jälkeen.** Komento tarkistaa myös tiivistyksen kansiot `chat`, `tiivistelmat` ja `indeksi` kummankin alueen juuressa (`--yksityinen-juuri`, oletus `/var/lib/aivo-yksityinen`, ja `--tyokalu-juuri`, oletus `/var/lib/aivo`). Kansion pitää olla hakemisto, eikä ryhmällä tai muilla saa olla siihen oikeuksia. Puuttuvasta kansiosta tulostetaan korjauskomento `install -d -m 700 -o <omistaja> -g <omistaja> <polku>`. Omistaja luetaan alueen juuresta. Jos juurikin puuttuu, komennossa lukee `<omistaja>`, koska käyttäjänimi on vielä avoin päätös. Tarkistus ei luo eikä muuta mitään, eikä se avaa kansioiden tiedostoja. Jos yksityisen alueen juuri kuuluu eri käyttäjälle kuin komennon ajaja, rivi on `ei oikeutta tarkistaa (PermissionError)`.
+
+**Taustaajo, Syvennä ja agenttipalvelu.** Komento tarkistaa myös nämä, jos ne on asennettu. Asennus tunnistetaan komennolla `systemctl show -p LoadState`. Jos yksikköä ei ole (`not-found`), tulostuu yksi OHITETTU-rivi. Jos yksikkö on olemassa mutta rikki (esim. `masked`), rivi on VIKA. Tarkistukset:
+
+- `ajastin aivo-taustaajo.timer`: `systemctl is-enabled` on `enabled` ja `is-active` on `active`.
+- `palvelu aivo-taustaajo.service`: viimeisen ajon `Result` on `success`. Arvo on `success` myös ennen ensimmäistä ajoa.
+- `syvenna aivo-chat`: chatin asetuksissa on sama jono kuin `--tausta-jono` (oletus `/var/lib/aivo-yksityinen/tyot`), ja chat ja taustaajo ajetaan samana käyttäjänä. Jono luetaan chatin `ExecStart`-rivin valinnasta `--tausta-jono` tai ympäristömuuttujasta `AIVO_TAUSTA_JONO`. Ympäristön muita arvoja ei tulosteta.
+- `taustajono <polku>`: kansio on olemassa, se ei ole linkki, sen oikeudet ovat 700 ja omistaja on taustaajon käyttäjä. Tarkistus käyttää vain `os.lstat`ia. Jonoa ei listata, eikä työ- tai vastaustiedostoja avata.
+- `taustaajon tila`: tila luetaan taustaajon omalla funktiolla `lue_tila`. Rivillä näkyvät vain päivä, tänään ajettujen töiden määrä ja ajurin viimeksi käyttämä päiväraja. Rikkinäisestä tilatiedostosta tulostuu vain virheen tyyppi, ei sisältöä.
+- `palvelu aivo-agentit.service`: `is-enabled` on `enabled` ja `is-active` on `active`.
+
+Valinnat `--ohita-taustaajo` ja `--ohita-agentit` ohittavat tarkistukset, ja rivillä lukee silloin OHITETTU. Jono ja tilatiedosto kuuluvat taustaajon käyttäjälle. Jos chatin käyttäjä ei ole `aivo`, aja komento chatin käyttäjänä:
+
+```
+U=$(systemctl show -p User --value aivo-chat); echo "CHAT=$U"
+runuser -u "$U" -- env PYTHONPATH=/opt/agentti-pohja python3 -m aivo.tarkista_asennus ODOTETTU_COMMIT
+```
+
+Esimerkki, kun taustaajo toimii mutta agenttipalvelu on kaatunut:
+
+```
+OK   ajastin aivo-taustaajo.timer: enabled, active
+OK   palvelu aivo-taustaajo.service: viimeisin ajo success, nyt inactive
+OK   syvenna aivo-chat: jono /var/lib/aivo-yksityinen/tyot, kayttaja aivo
+OK   taustajono /var/lib/aivo-yksityinen/tyot: hakemisto, oikeudet 700, omistaja aivo
+OK   taustaajon tila: paiva 2026-12-07, ajettu 2, raja 5
+VIKA palvelu aivo-agentit.service: enabled, failed
+```
+
+Tarkistus ei tee malli- eikä verkkokutsuja. Se ajaa vain lukukomentoja `systemctl show`, `is-enabled` ja `is-active`.
+
+## Päivityksen esitarkistus (vain luku)
+
+Ennen päivitystä kontissa 122 yksi komento kertoo, mitkä palvelut pitää käynnistää uudelleen, hyväksyykö uusi versio palveluiden nykyiset `AIVO_*`-asetukset ja chatin `ExecStart`-valitsimet sekä mitkä toiminnot ovat käyttövalmiita. Komento vain lukee. Se ei hae, vedä eikä vaihda versiota, ei kirjoita mitään eikä käynnistä mitään uudelleen. Aja se rootina, koska `EnvironmentFile`-tiedostot ovat yleensä vain rootin luettavissa. Aja ensin `git -C /opt/agentti-pohja fetch origin`. Jos asennettu versio on vanhempi kuin tämä työkalu, aja uuden version tiedosto:
+
+```
+git -C /opt/agentti-pohja show UUSI:aivo/paivitys_esitarkistus.py > /tmp/esitarkistus.py
+python3 -I /tmp/esitarkistus.py UUSI; echo "paluu=$?"
+```
+
+Kun työkalu on jo asennettu: `cd /opt/agentti-pohja && python3 -m aivo.paivitys_esitarkistus UUSI`. Valinnat:
+
+- `--vanha VANHA`: nykyinen versio (oletus on asennettu `HEAD`).
+- `--koodi`: kloonin polku (oletus `/opt/agentti-pohja`).
+- `--kontti`: kontin numero snapshot-komentoon (oletus 122).
+- `--ohita-systemd`: yksiköiden asetuksia ei lueta (esim. CT115:llä).
+- `--toiminto NIMI`: käyttövalmius vain annetuille toiminnoille (toistettava, oletus kaikki).
+
+Tarkistukset, yksi rivi kustakin (OK, VIKA, HUOM tai OHITETTU):
+
+- VANHA on UUDEN esivanhempi (`git merge-base --is-ancestor`). Jos UUSI puuttuu paikallisesta historiasta, rivi neuvoo ajamaan `git fetch`.
+- Committien määrä ja hakemistoa `aivo/` koskevat PR-numerot (`git log --oneline VANHA..UUSI -- aivo/`).
+- Muuttuneet tiedostot kartoitetaan yksiköihin tuontien perusteella. Jokaisen yksikön aloitusmoduulista (esim. `aivo.chat`, `aivo.agentti_ajuri`, `aivo.taustaajo`) lasketaan tuontien sulkeuma `ast`-jäsennyksellä sekä vanhassa että uudessa versiossa. Pitkäkestoinen palvelu (`aivo-chat`, `aivo-agentit`) pitää käynnistää uudelleen. Ajastimen palvelu ajaa uuden koodin seuraavalla kierroksella (HUOM). Testit ja dokumentit eivät vaikuta. Tuntematon tiedosto hakemistossa `aivo/` (ei `.py`, tai ei jäsenny) johtaa varman päälle siihen, että kaikki palvelut käynnistetään uudelleen.
+- Hakemiston `systemd/` Aivo-yksiköiden muutos on VIKA: katso käsiohje ennen päivitystä.
+- Lisätyillä riveillä olevat uudet `AIVO_*`-nimet (eivät esiinny vanhassa versiossa) tulostetaan nimilistana.
+- Asennettujen Aivo-yksiköiden asetukset tarkistetaan uuden version omilla funktioilla. Asetukset luetaan `Environment`-riveiltä, `EnvironmentFile`-tiedostoista ja chatin `ExecStart`-riviltä. Järjestys on sama kuin palvelun käynnistyksessä: `EnvironmentFile` voittaa `Environment`-rivin, ja chatin `ExecStart`-valitsin voittaa molemmat.
+- Käyttövalmius: onko kunkin toiminnon tarvitsema asetusrivi asetettu. Puute on HUOM, koska se ei estä päivitystä.
+
+### Miten asetukset tarkistetaan
+
+Sääntöjä ei kopioida työkaluun. Työkalu hakee uuden version lähteet komennolla `git show UUSI:polku` ja ajaa niiden omat funktiot erillisessä prosessissa (`python3 -I`, rootina käyttäjänä `nobody`). Prosessi lataa `aivo`-paketin vain annetuista lähteistä, ei asennetusta koodista. Arvot annetaan prosessille vakiosyötteessä, ei komentorivillä. Prosessi palauttaa vain tiedon OK tai poikkeuksen tyypin.
+
+| Asetus | Uuden version funktio |
+|---|---|
+| `AIVO_YKSITYINEN_MUISTI_MAX` | `yksityinen_or.tarkista_muisti_max` |
+| `AIVO_YKSITYINEN_PAATTELY_MAX` | `yksityinen_or.tarkista_paattely_max` |
+| `AIVO_OPENROUTER_MALLIT` | `yksityinen_or.tarkista_mallit` (lista) |
+| `AIVO_OPENROUTER_MALLI` | `yksityinen_or.tarkista_mallit`, ja tuloksessa on oltava tasan yksi malli |
+| `AIVO_YKSITYINEN_ROOLIT` | `yhdistelma.jasenna_roolit` yksikön mallilistaa vasten |
+| `AIVO_LISAPALAT` | `luovutuspaketti.LISAPALAT_ARVOT` (sama ehto kuin chatin käynnistyksessä) |
+| `AIVO_YKSITYINEN_ITSETARKISTUS` | `chat.tarkista_itsetarkistus` |
+
+Jos chatin taustapää on `openrouter` ja yksityinen tila on käytössä, mutta kumpaakaan mallimuuttujaa ei ole, tulos on VIKA, koska chat ei silloin käynnisty. Jos uuden version moduulit eivät lataudu, jokainen asetusrivi on VIKA.
+
+Chatin `ExecStart` jäsennetään uuden `aivo/chat.py`:n argparse-määrittelyn mukaan (`ast`). Boolean-valitsin, kuten `--kalenteri-kaytossa`, ei vie seuraavaa argumenttia arvokseen. Yksiselitteinen lyhenne tunnistetaan kuten argparsessa. VIKA tulee, jos valitsin on tuntematon, jos arvoton valitsin saa arvon, jos arvo puuttuu tai jos arvo ei ole sallittu valinta. Esimerkiksi `--yksityinen-taustapaa OpenRouter` on VIKA, koska chat vertaa taustapäätä kirjainkoko huomioiden. Sama koskee muuttujaa `AIVO_YKSITYINEN_TAUSTAPAA`. Itsetarkistuksen arvon chat sen sijaan pienentää ja siistii itse, joten `PAALLA` kelpaa.
+
+`EnvironmentFile`-tiedostot luetaan rivi kerrallaan, ja vain `AIVO_`-alkuiset rivit otetaan talteen. Muita rivejä ei säilytetä muistissa. Puuttuva pakollinen tiedosto ja lukuvirhe (esim. `PermissionError`) ovat VIKA. Valinnainen tiedosto (`EnvironmentFile=-...`) saa puuttua. Kenoviivaan päättyvä eli seuraavalle riville jatkuva `AIVO_`-rivi on VIKA, koska sen arvoa ei voi tulkita varmasti.
+
+Muuttuja tarkistetaan vain niissä yksiköissä, joiden koodi lukee sitä. Muut `AIVO_*`-nimet tulostetaan HUOM-rivillä. Tulosteessa on vain muuttujan tai valitsimen nimi ja OK, VIKA tai HUOM. Arvoja ei tulosteta, koska niissä voi olla polkuja.
+
+### Käyttövalmius
+
+| Toiminto | Vaaditut rivit (yksikkö) |
+|---|---|
+| `yksityinen-tila` | `AIVO_YKSITYINEN_DATA` (aivo-chat) |
+| `openrouter` | edellinen sekä `AIVO_YKSITYINEN_TAUSTAPAA=openrouter` ja `AIVO_OPENROUTER_MALLIT` tai `AIVO_OPENROUTER_MALLI` (aivo-chat) |
+| `itsetarkistus` | edellinen sekä `AIVO_YKSITYINEN_ITSETARKISTUS`, jonka uusi versio tulkitsee päällä olevaksi (aivo-chat) |
+| `luovutus` | `AIVO_YKSITYINEN_DATA` (aivo-chat) |
+| `paluupolut` | `AIVO_YKSITYINEN_DATA` ja `AIVO_TULOS_REPO` (aivo-chat): Näytä tulos, Paketin tila ja koontikehote |
+| `syvenna` | `openrouter`-toiminnon rivit ja `AIVO_TAUSTA_JONO` (aivo-chat), asennettu `aivo-taustaajo.service`, jolla on `AIVO_OPENROUTER_MALLIT` tai `AIVO_OPENROUTER_MALLI` |
+| `syvenna-koonti` | `syvenna`-toiminnon rivit ja `AIVO_TULOS_REPO` (aivo-chat) |
+| `agenttitehtavat` | `AIVO_YKSITYINEN_DATA` ja `AIVO_AGENTIT` (aivo-chat), asennettu `aivo-agentit.service` |
+| `verkkohaku` | `AIVO_YKSITYINEN_DATA` ja `AIVO_HAKU_JONO` (aivo-chat), `AIVO_HAKU_OSOITE` (aivo-taustaajo) |
+
+Tyhjä arvo (`AIVO_TULOS_REPO=`) tulkitaan puuttuvaksi. Rivi `HUOM valmius NIMI: puuttuu: ...` kertoo puuttuvan rivin ja yksikön. Lisää rivi yksikön asetuksiin (`systemctl edit <yksikkö>`), aja `systemctl daemon-reload` ja käynnistä palvelu uudelleen. Jos uusi versio ei enää lue jotakin taulukon nimeä, rivi on VIKA, ja taulukko `TOIMINNOT` pitää päivittää.
+
+Lopuksi tulostuu komentolista: snapshot-komento isännälle (vain tekstinä), `git checkout --detach UUSI`, tarvittavat `systemctl restart` -rivit ja `python3 -m aivo.tarkista_asennus UUSI`. Paluuarvo on 0 vain, jos VIKA-rivejä ei ole. Jos VIKA-rivejä on, komentolistan otsikko kieltää ajamasta komentoja ennen korjausta.
+
+Yksikkötaulukko on tiedostossa `aivo/paivitys_esitarkistus.py` (`PALVELUT`, `AJASTETUT`). Uusi Aivon yksikkö pitää lisätä sinne. Tämä työkalu korvaa erillisen käyttövalmiuden tarkistuksen (`aivo.kayttovalmius`, PR #502, A1144).
 
 ## OpenRouter-kulut chat-sivulla
 
@@ -585,6 +692,41 @@ Sivu näyttää kaiken `textContent`-ominaisuudella, ei HTML:nä.
 **Valuutta.** Kirjanpito on dollareina. Sivu näyttää sekä $- että €-luvut ja kertoo, että €-luku on arvio. Näytön muunnoskerroin on asetus: `--kulut-kerroin` tai ympäristömuuttuja `AIVO_KULUT_USD_EUR` (oletus 0,92, sallittu väli 0–10). Kerroin vaikuttaa vain näyttöön. Päiväkatto ja 80 %:n varoitusraja lasketaan aina katkaisimen omalla kiinteällä kertoimella (`openrouter_kulut.USD_EUR`), jotta varoitus vastaa katkaisimen todellista tilaa. Jos asetat eri kertoimen, €-summa ja varoitusraja voivat siksi poiketa toisistaan hieman.
 
 **Oikeudet.** Chat-palvelun käyttäjän pitää pystyä lukemaan kirjanpito. Yksityisen tilan OpenRouter-taustapää kirjoittaa samaan tiedostoon, joten oikeus on jo olemassa, jos taustapää on käytössä.
+
+## Pitkä vastaus ja katkennut yhteys
+
+Yksityisen tilan vastaus voi kestää useita minuutteja (vastaus, itsetarkistus ja korjaus). Selaimen pyyntö kulkee `tailscale serve` -välityspalvelimen kautta (siksi palvelu näkee yhteyden osoitteesta `127.0.0.1`). Jos välityspalvelin tai puhelimen selain katkaisee yhteyden ennen vastausta, vastaus ei katoa:
+
+- Palvelin tallentaa vastauksen keskusteluun ennen kuin se lähetetään selaimelle, ja vastauslukko vapautuu normaalisti.
+- Katkos kirjataan journaliin yhdellä rivillä ilman tracebackia, esimerkiksi `aivo-chat: yhteys katkesi ennen vastausta (POST '/api/viesti', tila 200, BrokenPipeError)`. Rivillä ei ole viestien sisältöä.
+- Selain näyttää 45 sekunnin jälkeen tekstin "Aivo vastaa vielä…" ja hakee keskustelun tilaa kolmen sekunnin välein reitiltä `GET /api/viimeisin?keskustelu=…` (vain luku: viimeisin Tonyn viesti, sen jälkeinen vastaus ja tieto, onko vastaus kesken). Haku alkaa heti, jos yhteys katkeaa aiemmin. Kun vastaus löytyy, se näytetään merkinnällä "Yhteys katkesi kesken; vastaus haettiin keskustelusta." Haku lopetetaan 15 minuutin jälkeen tai kun 20 peräkkäistä hakua epäonnistuu (verkko poikki). Jos keskustelun pituutta ei saatu ennen lähetystä, haettua vastausta ei näytetä, jotta aiemman samanlaisen viestin vastaus ei näy uutena.
+- Uutta viestiä ei voi lähettää haun aikana, joten "edellinen vastaus on kesken" -virhettä ei tule.
+- Haettuna vastauksena näytetään teksti ja malli. Valintanapit ja päätösehdotuksen kortti tulevat vain suorassa vastauksessa; ydinohje-ehdotukset näkyvät edelleen odottavien listassa.
+
+Aikarajoja tai kutsurajoja ei muutettu. `tailscale serve` -välityspalvelimen omaa aikarajaa ei ole dokumentoitu. Sen voi mitata kontissa 122 esimerkiksi hitaalla testipalvelimella toisessa portissa.
+
+## Keskustelulista: vanhan keskustelun avaus ja jatkaminen
+
+Otsikkopalkin painike **Keskustelut** avaa listan saman tilan aiemmista keskusteluista. Viimeksi muuttunut keskustelu on ylimpänä. Rivillä näkyvät viimeisen viestin aika, malli (yksityinen tila) ja ensimmäisen Tonyn viestin alku (enintään 60 merkkiä). Kun keskustelun valitsee, sen viestit latautuvat näkyviin ja seuraava viesti jatkaa samaa keskustelua. Lista toimii myös toisella laitteella, koska keskustelut ovat palvelimella.
+
+- `GET /api/keskustelut?keskustelu=<nykyinen>` palauttaa listan (enintään 100 keskustelua). Keskustelut, joissa ei ole Tonyn viestiä, jätetään pois, koska sivun lataus luo aina uuden tyhjän keskustelun.
+- `GET /api/avaa?keskustelu=<nykyinen>&avaa=<avattava>` palauttaa avattavan keskustelun viestit sekä mallin ja yhdistelmän keskustelun metatiedoista. Selain asettaa mallivalitsimen niiden mukaan, joten keskustelu jatkuu samalla mallilla (myös sensuroimaton malli; sääntö A1132 pätee kuten ennenkin). Jos tallennettu malli ei ole enää sallittujen listalla, vastaus kertoo sen kentässä `malli_ei_kaytossa`, ja sivu näyttää, millä mallilla jatketaan.
+- Jatkaminen käyttää tavallista reittiä `POST /api/viesti` avatun keskustelun tunnisteella. Uutta tiedostoa ei synny.
+- **Tilaraja.** Tila päätellään palvelimella siitä, kummassa kansiossa selaimen nykyinen keskustelu on. Kyselyn muita kenttiä ei käytetä. Työkalutilan lista ei näytä yksityisiä keskusteluja eikä päinvastoin, ja toisen tilan keskustelun avaus palauttaa saman 404-vastauksen kuin puuttuva keskustelu.
+- Reitit ovat kirjautumisen takana ja vaativat saman `X-Aivo`-otsakkeen kuin muut `/api`-reitit. Virheellinen tunniste hylätään (400). Lista ja avaus ovat vain luku, eikä keskustelujen sisältöä kirjoiteta lokiin.
+
+### Keskustelun poisto (A1154)
+
+Listan jokaisella rivillä on painike **Poista**. Painallus kysyy ensin vahvistuksen ("Poista keskustelu ja sen muisti pysyvästi?"), koska poistoa ei voi perua. Jos poistettava on auki oleva keskustelu, sivu aloittaa poiston jälkeen uuden keskustelun. Painike mahtuu rivin viereen myös puhelimen kapealla näytöllä, ja pitkä rivi rivittyy.
+
+- `POST /api/poista` rungolla `{"keskustelu": "<nykyinen>", "poista": "<poistettava>", "vahvistus": "kyllä"}`. Ilman vahvistusta palvelin ei poista mitään (400). Tila päätellään nykyisen keskustelun kansiosta kuten listassa, joten toisen tilan keskustelu palauttaa saman 404-vastauksen kuin puuttuva. Virheellinen tunniste hylätään (400). Yksi keskustelu kerrallaan, joukkopoistoa ei ole.
+- Poisto vie keskustelun tiedostot `<kid>.jsonl` ja `<kid>.meta.json` sekä keskustelusta muistiin tehdyt tiivistelmät: tiedostot kansiosta `tiivistelmat/` (myös ne, joihin Tony on tehnyt korjauksen), niiden rivit tiedostoista `indeksi/indeksi.json` ja `tiivistelmat/poistetut.jsonl` sekä hakuindeksistä `indeksi/tiivistelmat.sqlite`. Hakuindeksi rakennetaan uudelleen jäljelle jääneistä tiivistelmistä uuteen tiedostoon, joten poistettu teksti ei jää vanhan tiedoston vapaille sivuille. Tiivistyksen tilatiedostosta `indeksi/tiivista-tila.json` poistetaan yrityskerrat, joiden avain alkaa `<kid>:`. Päivälaskuri ei muutu.
+- Puuttuva osa (ei tiivistelmiä, ei indeksiä) ei kaada poistoa. Muisti poistetaan ensin ja keskustelu viimeisenä, joten keskeytynyt poisto näkyy listassa ja sen voi yrittää uudelleen.
+- Poikkeus: jos tiivistelmäkansio on olemassa, mutta sen viereistä kansiota `indeksi` ei löydy turvallisesti (kansion nimi ei ole `tiivistelmat`, `indeksi` puuttuu tai on linkki), mitään ei poisteta. Palvelin vastaa 500 ja virheen tyypin. Muuten tiivistelmät poistuisivat ilman lukkoa ja poistettu teksti jäisi hakuindeksiin. Jos tiivistelmäkansiota ei ole lainkaan, muistissa ei ole siivottavaa ja keskustelu poistetaan.
+- Poisto ottaa saman lukon (`indeksi/tiivista.lukko`) kuin tiivistysajo. Jos tiivistys on kesken, poisto odottaa enintään 3 sekuntia ja vastaa sitten 409 ("muistin tiivistys on kesken"), eikä mitään poisteta.
+- Tiivistelmäkansio on chatin asetus (`--tiivistelmat` tai `--yksityiset-tiivistelmat`) tai, jos asetusta ei ole, keskustelukansion sisarkansio `tiivistelmat`. Chat-palvelun käyttäjällä pitää olla kirjoitusoikeus alueen kansioihin `tiivistelmat` ja `indeksi`. Dokumentin mukaan chat ja tiivistys ajetaan samana käyttäjänä. Muuten poisto vastaa 500 ja virheen tyypin, eikä keskustelua poisteta.
+- Lokiin kirjataan vain rivi `keskustelun poisto: N tiivistelmaa`, ei keskustelun tunnistetta eikä sisältöä.
+- Poisto ei koske muihin keskustelusta syntyneisiin tietoihin: palautteeseen (`korjaukset/korjaukset.jsonl`), luovutuksiin, agenttitehtäviin, Syvennä-töihin eikä tiivistyslokiin `indeksi/tiivista.log` (siinä on keskustelun tunniste, ei sisältöä).
 
 ## Testit
 

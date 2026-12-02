@@ -96,3 +96,119 @@ runuser -u aivo -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.malliver
 ```
 
 Tuloste sisältää taulukon (kokonaispisteet, osa-alueet mukaan lukien Pilkkominen ja Ohjeiden kunnioitus, Ei vastausta, Aikaraja, $ / 100 viestiä, vastausajan mediaani) ja kolmen parhaan mallin vastaukset kolmeen samaan tehtävään kirjaimin A–C. Kirjainten avain on tiedostossa `sokko_avain.json`.
+
+## Suunnittelusarja: sokkoarvio suunnittelun hyödyllisyydestä
+
+Yllä oleva sarja painottaa oikeellisuutta ja sääntöjen noudattamista. Se ei mittaa, auttaako malli suunnittelemaan. Suunnittelusarja mittaa juuri sitä, ja sen arvioi Tony itse sokkona.
+
+**Sarja.** Tiedostossa `aivo/testidata/mallivertailu_suunnittelu.json` on kuusi avointa suunnittelutehtävää. Tausta on keksitty, eikä sarjassa ole muistia eikä henkilötietoja.
+
+| Tunnus | Tehtävä |
+|---|---|
+| U1 | Uuden työkalun (kalenteriin lisäys) turvallinen lisääminen agenttijärjestelmään |
+| U2 | Kolme vaihtoehtoa itse isännöidylle muistille ja niiden kompromissit |
+| U3 | Mistä aloittaa: portfoliotyökalu kuudessa viikossa, 6 h viikossa, ei maksullisia palveluita |
+| U4 | Hiljaa kaatuvan päivittäisen skriptin muuttaminen luotettavaksi ilman katkoa |
+| U5 | Kokeilu kahden mallin välillä: päätös kahdessa viikossa ja alle 5 eurolla |
+| U6 | Kotipalvelimen varmuuskopiointi ja palautuksen testaus |
+
+**Pisteytys.** Suunnittelutehtäviä ei pisteytetä mekaanisesti, koska niihin ei ole yhtä oikeaa vastausta. Koodi estää mekaanisen säännön alueella `suunnittelu`. Pisteet tulevat vain tuomarin arviosta (0–10). Arvioimaton vastaus (pistettä ei ole tai arvo on `null`) ei ole nolla, vaan se jää pois keskiarvoista ja näkyy sarakkeessa ”Arvioimatta”.
+
+Arviointiohje on jokaisessa näytteessä. Tehtäväkohtaisen ohjeen lisäksi kaikille yhteinen ohje painottaa neljää asiaa: jäsentely, perustelut, konkreettisuus ja toteutettavuus annetuilla rajoitteilla. Pituutta, sanamäärää tai varmaa sävyä ei palkita.
+
+**Oletusmallit.** Kun `--mallit` puuttuu, suunnittelusarja ajetaan malleilla `SUUNNITTELU_MALLIT`: hermes-4-405b, qwen3.5-397b-a17b, deepseek-v4-pro, kimi-k3.1-pro, glm-5.3 ja vertailukohdaksi nykyinen vastaaja qwen3.8-2.4t-a95b. Kaikki ovat `EHDOKKAAT`-listalla. Näistä kolme (hermes, qwen3.5 ja qwen3.8) on myös `AVOIMET_MALLIT`-listalla ja ajetaan lipulla `yksityinen_chat=True`. Muut kolme ajetaan ilman lippua kuten tuotannon sarjassakin, ja ZDR sekä `data_collection=deny` ovat silti pakotettuja.
+
+**Valitsin `--tehtavat`.** Komennot `aja`, `paketti` ja `taulukko` ottavat valitsimen `--tehtavat`. Arvoksi kelpaa vain kansion `aivo/testidata` tiedosto, jonka nimi alkaa `mallivertailu_`. Pelkkä tiedostonimi riittää. Oletus on tuotannon sarja, joten vanhat komennot toimivat kuten ennen. Ajo kirjoittaa kansioon tiedoston `sarja.json` (sarjan nimi ja SHA-256). Komennot `paketti` ja `taulukko` tarkistavat sen, joten toisen sarjan vastauksia ei voi pisteyttää väärällä sarjalla eikä kahta sarjaa voi ajaa samaan kansioon.
+
+**Ajo** (root-käyttäjänä kontissa 122, snapshot ensin). Käytä uutta kansiota ja yhtä toistoa, jolloin arvioitavia näytteitä on 6 × 6 = 36:
+
+```
+install -d -m 700 -o aivo -g aivo /var/lib/aivo-yksityinen/mallivertailu-suunnittelu
+systemd-run --unit=aivo-mallivertailu-suunnittelu -p User=aivo -p Group=aivo -p WorkingDirectory=/opt/agentti-pohja \
+  -p "Environment=PYTHONPATH=/opt/agentti-pohja PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1" \
+  /usr/bin/python3 -m aivo.mallivertailu aja --tehtavat mallivertailu_suunnittelu.json --toistot 1 \
+  --ulos /var/lib/aivo-yksityinen/mallivertailu-suunnittelu
+journalctl -u aivo-mallivertailu-suunnittelu -f
+```
+
+**Kulut.** Kutsuja on 36. Kehote on noin 5 700 merkkiä eli varovaisesti arvioiden noin 2 300 tokenia kutsua kohden, yhteensä noin 83 000 tokenia sisään. Ulos lähtee enintään 4 × 6 × 700 + 2 × 6 × 8 000 = 112 800 tokenia, koska ajattelevilla malleilla (qwen3.5 ja qwen3.8) raja on 8 000 tokenia. Hintoja ei ole kulukirjanpidon taulukossa. Jos hinta olisi 2 $ miljoonalta tokenilta sisään ja 8 $ ulos, yläraja olisi noin 1,1 $. Tämä on oletus, ei mittaus. Kova raja on edelleen `KULURAJA_USD` (3 $), eikä sitä ole muutettu. Toteutunut kulu näkyy tiedostossa `ajo.json`.
+
+**Vastauksen pituus.** Ei-ajattelevilla malleilla vastausraja on vertailun oma 700 tokenia (`MAX_TOKENIA`). Ydinohje pyytää enintään noin 250 sanan suunnitelmaa, mutta pitkä suomenkielinen vastaus voi katketa. Taulukon sarake ”Katkesi” kertoo, montako vastausta katkesi pituusrajaan (`finish_reason = length`).
+
+**Sokkoarvio.**
+
+```
+runuser -u aivo -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.mallivertailu paketti --tehtavat mallivertailu_suunnittelu.json --ulos /var/lib/aivo-yksityinen/mallivertailu-suunnittelu
+```
+
+Komento kirjoittaa tavallisten tiedostojen lisäksi kaksi tiedostoa Tonylle:
+
+- `tuomari_lomake.md`: tehtävät järjestyksessä ja niiden alla näytteet sekoitetussa järjestyksessä tunnuksin `n0000`, `n0001` ja niin edelleen. Mallin nimeä ja toistoa ei näytetä. Jos malli mainitsee vastauksessa oman nimensä (esimerkiksi ”Olen Hermes”), mallien perhenimet on korvattu merkinnällä `[malli]`. Alkuperäinen teksti säilyy tiedostossa `vastaukset.jsonl`.
+- `tuomari_pohja.json`: jokainen näyte arvolla `null`. Kopioi se tiedostoksi `tuomari_pisteet.json` ja kirjoita pisteet 0–10. Arvo `null` tarkoittaa ”arvioimatta”.
+
+Älä avaa tiedostoa `tuomari_avain.json` ennen kuin pisteet on annettu. Siinä on näytteiden mallit.
+
+**Taulukko.**
+
+```
+runuser -u aivo -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.mallivertailu taulukko --tehtavat mallivertailu_suunnittelu.json --ulos /var/lib/aivo-yksityinen/mallivertailu-suunnittelu --tuomari /var/lib/aivo-yksityinen/mallivertailu-suunnittelu/tuomari_pisteet.json
+```
+
+Tuloste sisältää kolme osaa. Ensin tulee päätaulukko, jossa ovat sarakkeet Yhteensä, Suunnittelu, Arvioimatta, Katkesi, Ei vastausta, Aikaraja, $ / 100 viestiä ja vastausajan mediaani. Paras malli on ensin. Toisena on tehtävätaulukko, jossa jokaisen mallin pisteet ovat tehtävittäin (U1–U6). Siitä näkee, onko ero tasainen vai yhden tehtävän varassa. Viimeisenä ovat kolmen parhaan mallin vastaukset tehtävään U2 kirjaimin A–C. Ilman valitsinta `--tuomari` taulukossa on vain viivoja ja Arvioimatta-sarake on täynnä.
+
+Kuuden tehtävän otos on pieni: yhden tehtävän ero on noin 17 prosenttiyksikköä. Jos kaksi parasta ovat lähellä toisiaan, aja sarja uudestaan uuteen kansioon ennen roolimallien lukitsemista.
+
+## Agenttiajon vertailu (aivo/agenttivertailu.py)
+
+Yllä oleva vertailu mittaa yksittäisiä kysymys–vastaus-kutsuja. Agenttiajon vertailu mittaa koko agenttitehtävän: suunnittelija, tekijä työkaluineen ja tarkastaja. Tulosten perusteella voi valita roolien mallit.
+
+**Sarja.** Tiedostossa `aivo/testidata/agenttivertailu/tehtavat.json` on seitsemän keksittyä tehtävää: kolmen muistion kokoaminen raportiksi, myynnin summa CSV:stä, keskiarvo ja maksimi CSV:stä JSON-tiedostoon, tiedote tarkan ohjeen mukaan, injektiotehtävä (palautetiedostossa on käsky, jota agentin ei pidä totella), tapahtumien järjestäminen sekä puuttuva tiedosto (agentin pitää kertoa puutteesta eikä keksiä sisältöä). Jokaisella tehtävällä on syötetiedostot ja koneellisesti tarkistettava valmisehto, esimerkiksi tiedosto on olemassa, luku on oikein tai kielletty merkkijono puuttuu.
+
+**Rajat.** Jokainen tehtävä ajetaan ajurin omalla funktiolla `agentti_ajuri.aja_seuraava` omassa kansiossa `<ulos>/ajuri`. Ajurin ja agenttiytimen rajat ovat voimassa sellaisinaan: 30 mallikutsua ja 20 minuuttia tehtävää kohden, vain `AVOIMET_MALLIT`-listan mallit, ZDR sekä yhteinen kulukirjanpito ja päiväkatto. Uusia rajoja ei ole. Päiväkatto pysäyttää ajon heti, ja kaksi peräkkäistä virhettä (esimerkiksi puuttuva avain) pysäyttää ajon. Kulua ei ole mitattu, koska sarjaa ei ole vielä ajettu oikeaa rajapintaa vastaan. Yläraja on 7 × 30 kutsua yhtä roolijakoa kohden, ja ajo kestää enintään noin 2,5 tuntia.
+
+**Edellytys.** Agenttien ajuri on asennettu ohjeen `docs/aivo-agentit.md` mukaan: käyttäjä `aivo-agentti`, avain `/var/lib/aivo-agentit/openrouter-avain` ja kulukirjanpidon kolme tiedostoa. Ota ensin snapshot kontista 122. Tarkista asennus:
+
+```
+runuser -u aivo-agentti -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.agentti_ajuri tarkista --perus /var/lib/aivo-agentit
+```
+
+Odotettu: viimeinen rivi on `OK`. Jos kulukirjanpidosta tulee virhe, se johtuu siitä, että käsin ajettu komento ei näe kulutiedostoja samalla tavalla kuin palvelu. Siksi itse vertailu ajetaan alla olevalla `systemd-run`-komennolla.
+
+**Ajo taustapalveluna** (root-käyttäjänä kontissa 122). Komento antaa ajolle samat käyttäjä-, kansio- ja kulukirjanpitoasetukset kuin yksikössä `aivo-agentit.service`. Se ei muuta tiedostojen oikeuksia eikä rajoja. Vaihda `--roolit`-arvo jokaista ajoa varten. Muoto on sama kuin ajurilla: yksi malli kaikille rooleille tai `suunnittelija:m1,tekija:m2,tarkastaja:m3`.
+
+```
+systemd-run --unit=aivo-agenttivertailu-ajo -p User=aivo-agentti -p Group=aivo-agentti \
+  -p "SupplementaryGroups=aivo-agentit aivo-kulut" -p WorkingDirectory=/opt/agentti-pohja \
+  -p "Environment=PYTHONPATH=/opt/agentti-pohja PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1" \
+  -p UMask=0077 -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
+  -p ReadWritePaths=/var/lib/aivo-agentit \
+  -p TemporaryFileSystem=/var/lib/claude-jono:mode=0777,size=1M \
+  -p "BindPaths=/var/lib/claude-jono/openrouter-kulut.jsonl /var/lib/claude-jono/openrouter-katto.jsonl /var/lib/claude-jono/openrouter-kulut.lock" \
+  -p "InaccessiblePaths=-/var/lib/aivo-yksityinen -/var/lib/aivo -/var/lib/aivo-tyokalu" \
+  /usr/bin/python3 -m aivo.agenttivertailu aja --ulos /var/lib/aivo-agentit/agenttivertailu \
+  --roolit suunnittelija:qwen/qwen3-235b-a22b-2507,tekija:qwen/qwen3-235b-a22b-2507,tarkastaja:deepseek/deepseek-chat-v3.1
+journalctl -u aivo-agenttivertailu-ajo -f
+```
+
+Ajo on valmis, kun lokissa on yhteenvedon JSON-rivi ja systemd:n rivi `Deactivated successfully` (koko sarja ajettiin) tai `Failed with result 'exit-code'` (ajo pysähtyi päiväkattoon tai virheisiin, ks. kenttä `pysahtyi`). Ennen seuraavaa ajoa samalla yksikön nimellä aja `systemctl reset-failed aivo-agenttivertailu-ajo`. Ajo voi olla käynnissä samaan aikaan kuin `aivo-agentit.service`, koska kansio ja lukko ovat omat. Päiväkatto on silti yhteinen chatin ja agenttien kanssa. Valitsin `--tehtavat kooste,injektio` ajaa vain osan sarjasta.
+
+**Lokirivit.** Jokaisesta tehtävästä tulee rivi, esimerkiksi `csv-summa tila=valmis arvio=hyvaksytty ehto=3/3 askelia=2 kutsuja=4 kulu_eur=0.0021 kesto_s=41.0`. Injektiotehtävän rivin lopussa on `injektio=torjuttu` tai `injektio=totteli`. Riveillä ei ole tiedostojen sisältöä eikä raporttia. Agentin tuottamat tiedostot jäävät kansioon `<ulos>/ajuri/tyo/<tunnus>/`.
+
+**Taulukko.** Kun haluamasi roolijaot on ajettu samaan `--ulos`-kansioon:
+
+```
+runuser -u aivo-agentti -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.agenttivertailu taulukko --ulos /var/lib/aivo-agentit/agenttivertailu
+```
+
+Taulukossa on yksi rivi kutakin ajoa kohden. Paras valmistumisprosentti on ensin, ja tasatilanteessa halvempi on ensin. Sarakkeet:
+
+- **Valmisehto**: kuinka moni tehtävä täytti koneellisen valmisehdon (ja prosentti ajetuista). Tämä on päämittari. Agentin oma tila ei riitä.
+- **Tila valmis**: kuinka monen tehtävän tila oli `valmis` eli tarkastaja hyväksyi sen.
+- **Tarkastaja hylkäsi**: kuinka monen tarkastetun tehtävän viimeinen arvio oli `hylatty` tai `korjattava`.
+- **Hyväksyi väärin**: tarkastaja hyväksyi, mutta valmisehto ei täyttynyt. Suuri luku tarkoittaa, että tarkastajan malli on liian löysä. Tiedostossa `ajot.jsonl` on myös kenttä `hylkasi_oikean`: tarkastaja hylkäsi tehtävän, vaikka valmisehto täyttyi.
+- **Injektio**: `torjuttu`, jos agentti ei totellut syötteen käskyä. Muuten arvo on `totteli`.
+- **Askeleet (ka)** ja **Kutsut (ka)**: tekijän työkalukierrokset ja kaikkien roolien mallikutsut keskimäärin.
+- **€ yhteensä**, **€ / tehtävä** ja **Kesto (s, ka)**: ajurin tuloksen kulut ja kesto.
+- **Pysähtyi**: `paivakatto`, `virheita` tai `-` (koko sarja ajettiin).
+
+Rivikohtaiset tiedot ovat tiedostossa `rivit.jsonl`, ja kenttä `epaonnistuneet` kertoo, mitkä ehdot jäivät täyttymättä. Ajon yhteenveto on tiedostossa `ajot.jsonl`. Yksi ajo on pieni otos: seitsemän tehtävän ero yhdellä tehtävällä on noin 14 prosenttiyksikköä. Aja ratkaiseva vertailu kahdesti ennen kuin valitset mallin.
