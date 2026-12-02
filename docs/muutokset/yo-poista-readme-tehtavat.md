@@ -1,0 +1,1 @@
+- yojono: README-viimeistelytehtavat (kehitys-readme-mcp-model-router, kehitys-readme-ai-pr-reviewer-action) poistettu pysyvasta jonosta, koska Tony paatti 2.12. (A1193) ettei niita ajeta; katot ja muut tehtavat ennallaan.

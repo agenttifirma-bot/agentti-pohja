@@ -81,22 +81,6 @@
       "toisto_pv": 7
     },
     {
-      "id": "kehitys-readme-mcp-model-router",
-      "tyyppi": "kehitys",
-      "repo": "mcp-model-router",
-      "aihe": "readme",
-      "budjetti": 1.0,
-      "toisto_pv": 7
-    },
-    {
-      "id": "kehitys-readme-ai-pr-reviewer-action",
-      "tyyppi": "kehitys",
-      "repo": "ai-pr-reviewer-action",
-      "aihe": "readme",
-      "budjetti": 1.0,
-      "toisto_pv": 7
-    },
-    {
       "id": "kehitys-riippuvuudet-agentti-pohja",
       "tyyppi": "kehitys",
       "repo": "agentti-pohja",
