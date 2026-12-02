@@ -242,6 +242,37 @@ class Ajo(Pohja):
         (loki,) = list((self.perus / "raportit").glob(f"*-kehitys-testit-{REPO}-testit.log"))
         self.assertIn("AssertionError", loki.read_text())
 
+    def test_budjetti_loppui_runko_ensin_ja_valitekstit_raporttiin(self):
+        """2.12.2026: kehitys-testit kulutti 1,04 USD ja raportissa luki vain "ei agentin yhteenvetoa". Runko kirjoitetaan ennen agenttia,
+        ja agentin valitekstit virrasta paatyvat raporttiin, kun lopullista vastausta ei tule."""
+        rivit = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "Suunnitelma: lisaan testin test_b."}]}},
+                 {"type": "assistant", "message": {"content": [{"type": "text", "text": "Kirjoitin test/test_b.py, testit punaisella."}]}},
+                 {"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 1.04}]
+        virta = "".join(json.dumps(r) + "\n" for r in rivit)
+        kirjoita(self.agentti, "#!/bin/sh\n"
+                 'echo "$@" > "$KEHITYS_PERUS/agentti-argit"\n'
+                 'cat "$KEHITYS_PERUS"/raportit/*-kehitys-testit-*.md > "$KEHITYS_PERUS/runko-ajon-aikana" 2>/dev/null\n'
+                 'printf "import unittest\\nclass B(unittest.TestCase):\\n    def test_b(self):\\n        self.fail()\\n" > test/test_b.py\n'
+                 "cat <<'LOPPU'\n" + virta + "LOPPU\n", True)
+        self.pr_kutsu()
+        r = self.aja(REPO, "1.00", "testit")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        runko = (self.perus / "runko-ajon-aikana").read_text()
+        self.assertIn("# Kehitys: testit", runko)
+        self.assertIn("- Haara: yo/testit-", runko)
+        self.assertIn("- Syy: kesken", runko)
+        rap = self.raportti("testit")
+        self.assertIn("ei agentin yhteenvetoa (subtype: error_max_budget_usd)", rap)
+        self.assertIn("Agentin v\u00e4litekstit ennen katkeamista", rap)
+        self.assertIn("Kirjoitin test/test_b.py", rap)
+        self.assertNotIn("- Syy: kesken", rap)                        # lopullinen raportti korvasi rungon
+        (j,) = list((self.perus / "raportit").glob(f"*-kehitys-testit-{REPO}.json"))
+        self.assertEqual(json.loads(j.read_text())["subtype"], "error_max_budget_usd")
+        args = (self.perus / "agentti-argit").read_text()
+        self.assertIn("--max-budget-usd 1.00", args)
+        self.assertIn("--output-format stream-json --verbose", args)
+        self.assertIn("Budjetti voi loppua kesken", args)
+
     def _lahde_muutos(self, *args, tiedostot=None):
         r = self.lahde / REPO
         for polku, teksti in (tiedostot or {}).items():
