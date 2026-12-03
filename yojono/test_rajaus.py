@@ -238,6 +238,60 @@ class TestSkripti(Pohja):
         self.katselmoi()
         self.assertFalse((self.perus / "rajaus" / "r.commit").exists())
 
+    def virta(self, *rivit):
+        """Tekoclauden virtavastaus (claude -p --output-format stream-json --verbose): yksi JSON-objekti per rivi."""
+        (self.perus / "claude-vastaus.json").write_text("".join(json.dumps(r) + "\n" for r in rivit), encoding="utf-8")
+
+    def test_budjetti_loppui_virrasta_syntyy_osittainen_raportti_eika_pohja_siirry(self):
+        """2.12.2026: budjetti loppui (error_max_budget_usd, ei result-kenttaa) ja raportti katosi. Nyt runko ja loydokset sailyvat."""
+        self.commit("2026-11-03", a="a\n")
+        teksti = lambda x: {"type": "assistant", "message": {"content": [{"type": "text", "text": x}]}}
+        self.virta({"type": "system", "subtype": "init"},
+                   teksti("# Koodikatselmointi: r (kesken)\n- Syy: kesken"),
+                   {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}},
+                   {"type": "user", "message": {"content": [{"type": "tool_result", "content": "TIEDOSTON SISALTO"}]}},
+                   teksti("korkea: a:1 ensimmainen loydos"),
+                   {"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 2.63,
+                    "terminal_reason": "budget_exhausted", "errors": ["Reached maximum budget ($2.5)"]})
+        r = self.katselmoi()
+        self.assertEqual(r.returncode, 1, r.stderr)                  # ajuri kirjaa epaonnistumisen (budjetti_loppui JSON:sta)
+        md = self.raportti().read_text(encoding="utf-8")
+        self.assertIn("KESKEN: lopullista raporttia ei syntynyt", md)
+        self.assertIn("error_max_budget_usd", md)
+        self.assertIn("# Koodikatselmointi: r (kesken)", md)
+        self.assertIn("ensimmainen loydos", md)
+        self.assertNotIn("TIEDOSTON SISALTO", md)                    # vain agentin tekstit, ei tyokalutuloksia
+        self.assertFalse(rajaus.raportti_ehja(self.raportti()))      # osittainen ei kelpaa seuraavan ajon pohjaksi
+        self.assertFalse((self.perus / "rajaus" / "r.commit").exists())
+        tulos = json.loads(self.raportti().with_suffix(".json").read_text(encoding="utf-8"))
+        self.assertEqual((tulos["subtype"], tulos["total_cost_usd"]), ("error_max_budget_usd", 2.63))   # ajuri lukee kulun kuten ennen
+        argit = (self.perus / "claude-argit").read_text()
+        self.assertIn("--max-budget-usd 2.50", argit)                # budjetti ennallaan
+        self.assertIn("--output-format stream-json --verbose", argit)
+        self.assertIn("--allowedTools Read,Grep,Glob ", argit)       # tyokalut ennallaan
+        (virta,) = list((self.perus / "tyo").glob("r.virta.jsonl"))
+        self.assertEqual(virta.stat().st_mode & 0o077, 0)            # tyokalutulokset vain omistajalle
+
+    def test_virran_lopullinen_vastaus_on_raportti(self):
+        self.commit("2026-11-03", a="a\n")
+        lopullinen = "# Koodikatselmointi: r\n\n" + "Ei loydoksia. " * 20
+        self.virta({"type": "assistant", "message": {"content": [{"type": "text", "text": "# Koodikatselmointi: r (kesken)"}]}},
+                   {"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.4, "result": lopullinen})
+        r = self.katselmoi()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        md = self.raportti().read_text(encoding="utf-8")
+        self.assertTrue(md.endswith(lopullinen))
+        self.assertNotIn("KESKEN", md)
+        self.assertTrue((self.perus / "rajaus" / "r.commit").exists())
+
+    def test_kehote_pyytaa_rungon_ensin(self):
+        self.commit("2026-11-03", a="a\n")
+        self.vastaus({"result": "# Koodikatselmointi: r\n\n" + "x " * 120, "total_cost_usd": 0.1})
+        self.katselmoi()
+        argit = (self.perus / "claude-argit").read_text()
+        self.assertIn("ensimm\u00e4iseksi viestiksi ennen yht\u00e4\u00e4n ty\u00f6kalukutsua raportin runko", argit)
+        self.assertIn('"- Syy: kesken"', argit)
+
     def test_rajausyhteenveto_ei_riita_otsikoksi(self):
         """Raportin alussa oleva '> Rajaus:' -yhteenveto on koodin kirjoittama: mallin otsikko ratkaisee."""
         self.commit("2026-11-03", a="a\n")

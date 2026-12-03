@@ -288,6 +288,15 @@ def suorita_katselmointi(tehtava, pvm, perus, skripti, aikaraja=TEHTAVA_AIKARAJA
     json_polku = Path(perus) / "raportit" / f"{nimi}.json"
     md_polku = json_polku.with_suffix(".md")
     vanha_mtime = json_polku.stat().st_mtime if json_polku.exists() else None
+    md_vanha = md_polku.stat().st_mtime_ns if md_polku.exists() else None
+
+    def osittainen():
+        """Taman ajon aikana kirjoitettu raportti (myos runko tai osittainen) epaonnistuneelle tulokselle: tila.json ja yhteenveto
+        nayttavat sen, vaikka ajo epaonnistui (2.12.2026: budjetti loppui ja raportti jai kirjaamatta). Vanha raportti ei kelpaa."""
+        try:
+            return str(md_polku) if md_polku.exists() and md_polku.stat().st_mtime_ns != md_vanha else ""
+        except OSError:
+            return ""
     try:
         # Telegram-tunnukset eivat kuulu alaprosessille (katselmoija ei tarvitse niita)
         ymparisto = {k: v for k, v in os.environ.items() if not k.startswith("YOJONO_TELEGRAM_")}
@@ -301,7 +310,7 @@ def suorita_katselmointi(tehtava, pvm, perus, skripti, aikaraja=TEHTAVA_AIKARAJA
                            check=False, env=ymparisto)
         koodi, loppu = r.returncode, (r.stdout + r.stderr).strip()[-300:]
     except subprocess.TimeoutExpired:
-        return Tulos(False, budjetti, "", f"aikakatkaisu: ei valmis {aikaraja} s jalkeen (kulu arvioitu budjetiksi)", "aikakatkaisu")
+        return Tulos(False, budjetti, osittainen(), f"aikakatkaisu: ei valmis {aikaraja} s jalkeen (kulu arvioitu budjetiksi)", "aikakatkaisu")
     except OSError as virhe:
         return Tulos(False, 0.0, "", f"skripti_ei_kaynnisty: ajuria ei voitu kaynnistaa: {virhe}", "skripti_ei_kaynnisty")
     paivittyi = json_polku.exists() and json_polku.stat().st_mtime != vanha_mtime
@@ -343,7 +352,7 @@ def suorita_katselmointi(tehtava, pvm, perus, skripti, aikaraja=TEHTAVA_AIKARAJA
     elif virhekoodi == "malli_virhe" and (meta.get("is_error") is True or meta.get("subtype") not in (None, "success")):
         subtype = meta.get("subtype")
         syy = "claude palautti virheen (subtype: %s)" % (subtype if isinstance(subtype, str) and SUBTYPE_RE.match(subtype) else "?")
-    return Tulos(False, kulu, "", syy if virhekoodi in syy else f"{virhekoodi}: {syy}", virhekoodi)
+    return Tulos(False, kulu, osittainen(), syy if virhekoodi in syy else f"{virhekoodi}: {syy}", virhekoodi)
 
 
 def raportin_lisatiedot(tyyppi, md_polku):
@@ -575,7 +584,8 @@ def aja(perus, skripti, laheta=print, suorita=suorita_katselmointi, nyt=time.mon
             kirjoita_tila(tila_polku, tila)  # heti: katkennut ajo ei hukkaa kulukirjanpitoa
             kirjaa_lokiin(t, tulos, pvm, yrityksia=tila["tehtavat"][t["id"]]["yrityksia"])
             rivit.append(f"- {t['id']}: {'VALMIS' if tulos.ok else 'EPAONNISTUI'} ({tulos.kulu:.2f} USD)"
-                         + (f" raportti {tulos.raportti}" if tulos.ok else f" syy: {tulos.viesti}")
+                         + (f" raportti {tulos.raportti}" if tulos.ok else f" syy: {tulos.viesti}"
+                            + (f" (osittainen raportti {tulos.raportti})" if tulos.raportti else ""))
                          + (raportin_lisatiedot(t["tyyppi"], tulos.raportti) if tulos.ok else ""))
         kirjoita_tila(tila_polku, tila)
         teksti = yhteenveto(rivit, tila["kulut"].get(pvm, 0.0), katto, pvm, halytys(tila, ajetut, ohitukset))

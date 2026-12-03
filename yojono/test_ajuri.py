@@ -1295,6 +1295,43 @@ class TestVirhekoodit(Pohja):
 
     KEHITYS = {"id": "k", "tyyppi": "kehitys", "aihe": "testit", "repo": "llm-stopcheck", "budjetti": 1.0}
 
+    OSITTAINEN_MD = ('printf "> Rajaus: x\\nKESKEN: lopullista raporttia ei syntynyt (subtype error_max_budget_usd)\\n\\n'
+                     '# Koodikatselmointi: r (kesken)\\n- Syy: kesken\\n\\nkorkea: a.py:3 osittainen havainto\\n" > "{POLKU}"\n')
+
+    def test_budjetti_loppui_osittainen_raportti_kirjautuu_tila_jsoniin(self):
+        """2.12.2026: katselmointi kulutti 2,63 USD, raportin runko oli kirjoitettu, mutta tila.jsoniin jai raportti "". Nyt polku sailyy."""
+        s = self.kirjoita(self.BUDJETTI_JSON, self.OSITTAINEN_MD, 1)
+        self.kirjoita_jono(jono([t("a", repo="r", budjetti=0.8)], katto=9.0))
+        teksti, _ = self.aja(lambda tehtava, pvm, perus, _s: ajuri.suorita_katselmointi(tehtava, pvm, perus, s))
+        kirjaus = self.tila()["tehtavat"]["a"]
+        self.assertEqual((kirjaus["tila"], kirjaus["koodi"]), ("epaonnistui", "budjetti_loppui"))
+        self.assertTrue(kirjaus["raportti"].endswith(f"{PVM}-r.md"), kirjaus)
+        sisalto = Path(kirjaus["raportti"]).read_text(encoding="utf-8")
+        self.assertIn("osittainen havainto", sisalto)          # ei tyhja tulos
+        self.assertIn("osittainen raportti", teksti)            # aamukatsauksen rivi nayttaa polun
+        self.assertAlmostEqual(kirjaus["kulu"], 0.95)            # kulukirjanpito ennallaan
+
+    def test_vanha_raportti_ei_kelpaa_osittaiseksi(self):
+        """Edellisen ajon md (ei paivittynyt tassa ajossa) ei saa nakya taman epaonnistumisen raporttina."""
+        md = self.perus / "raportit" / f"{PVM}-r.md"
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text("# Koodikatselmointi: vanha\n", encoding="utf-8")
+        tulos = self.aja_skripti(self.kirjoita(self.BUDJETTI_JSON, None, 1))
+        self.assertEqual((tulos.ok, tulos.koodi, tulos.raportti), (False, "budjetti_loppui", ""))
+
+    def test_aikakatkaisu_sailyttaa_rungon(self):
+        md = 'echo "KESKEN: runko" > "{POLKU}"\nsleep 5\n'
+        tulos = self.aja_skripti(self.kirjoita(None, md, 0), aikaraja=0.5)
+        self.assertEqual(tulos.koodi, "aikakatkaisu")
+        self.assertTrue(tulos.raportti.endswith(f"{PVM}-r.md"))
+
+    def test_kehitys_budjetti_loppui_raportti_sailyy(self):
+        s = self.kirjoita(self.BUDJETTI_JSON, 'printf "# Kehitys\\n\\n- PR: ei avattu\\n- Syy: testit punaisella\\n" > "{POLKU}"\n', 1,
+                          nimi="{PVM}-kehitys-testit-$1")
+        tulos = ajuri.suorita_katselmointi(self.KEHITYS, PVM, self.perus, s)
+        self.assertEqual((tulos.ok, tulos.koodi), (False, "budjetti_loppui"))
+        self.assertTrue(tulos.raportti.endswith(f"{PVM}-kehitys-testit-llm-stopcheck.md"))
+
     def test_kehitys_fork_koodi_luetaan_pr_kutsun_viestista(self):
         for koodi in ("fork_ei_ff", "fork_push_epaonnistui", "fork_workflow_oikeus", "fork_jaljessa", "fork_tarkistus_epaonnistui"):
             with self.subTest(koodi=koodi):
