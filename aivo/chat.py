@@ -1203,7 +1203,7 @@ class Keskustelut:
         """Keskustelulista selaimen valikkoon: viimeksi muuttunut ensin (tiedoston mtime, ei kellonaikaa selaimelta).
         Kentat: id, aika (viimeisen viestin aika), malli (metasta, voi olla None) ja alku (ensimmaisen Tonyn viestin
         alku, enintaan LISTA_ALKU_MERKIT merkkia). Keskustelut ilman Tonyn viestia ohitetaan (sivun lataus luo aina
-        uuden tyhjan), samoin rikkinaiset tiedostot. Vain luku; sisaltoa ei kirjoiteta lokiin."""
+        uuden tyhjan; 0-tavuisia ei edes avata), samoin rikkinaiset tiedostot. Vain luku; sisaltoa ei kirjoiteta lokiin."""
         ylaraja = LISTA_YLARAJA if ylaraja is None else ylaraja
         ehdokkaat = []
         for p in self.data.glob("*.jsonl"):
@@ -1211,9 +1211,12 @@ class Keskustelut:
             if not ID_RE.fullmatch(kid):
                 continue
             try:
-                ehdokkaat.append((p.stat().st_mtime, kid))
+                st = p.stat()
             except OSError:
                 continue
+            if st.st_size == 0:          # sivun lataus luo tyhjan: ei avata eika jasenneta, joten lista ei hidastu
+                continue                 # niiden kertyessa (tiedostot jaavat paikalleen, tila_ja_kasittelija tarvitsee ne)
+            ehdokkaat.append((st.st_mtime, kid))
         tulos = []
         for _, kid in sorted(ehdokkaat, reverse=True):
             try:
