@@ -1,0 +1,1 @@
+- testit: test_paivita_aivo.py käyttää agenttiosan käyttäjänä nobodya, kun sarja ajetaan rootina (oma käyttäjä olisi root, jonka paivita-aivo.sh ohittaa oikein). Jos nobodya ei ole, kaksi testiä ohitetaan syineen. Yöjonon root-ajo ei enää kaada näitä testejä ympäristön takia.
