@@ -1908,6 +1908,57 @@ class DocsOhitusNakyviin(Pohja):
         self.assertEqual(ajuri.docs_ohitus_huom([]), "")
 
 
+class VierasKaistaDocsUlos(Pohja):
+    """Tulos 2026-12-01-32: tehtava ajettiin kaistalla 1, mutta tiedosto kirjoitettiin kaistan 2 docs-ulos/:iin -> VALMIS, tiedosto havisi."""
+    aja_docs = DocsOhitusNakyviin.aja_docs   # sama ajoapu ilman perittyjen testien toistoa
+    JUURI = "/opt/agentscope/tyo"
+    K2 = "/opt/agentscope/tyo/k2/docs-ulos/claude-jono/aanikirjat/26-x.md"
+
+    def test_a_oma_kaista_ei_huomautusta(self):
+        teksti = "Kirjoitin `/opt/agentscope/tyo/k2/docs-ulos/claude-jono/m.md`."
+        self.assertEqual(ajuri.vieraat_docs_ulos(teksti, self.JUURI + "/k2", self.JUURI), [])
+        self.assertEqual(ajuri.vieraat_docs_ulos("Tiedosto: /opt/agentscope/tyo/docs-ulos/a/b.md.", self.JUURI, self.JUURI), [])
+        self.assertEqual(ajuri.vieras_kaista_huom([]), "")
+
+    def test_b_toisen_kaistan_polku_loytyy(self):
+        teksti = f"- Tiedosto: `{self.K2}` (docs-repossa `claude-jono/aanikirjat/26-x.md`)\nToinen kerta: {self.K2}."
+        self.assertEqual(ajuri.vieraat_docs_ulos(teksti, self.JUURI, self.JUURI), [self.K2])
+        huom = ajuri.vieras_kaista_huom([self.K2])
+        self.assertIn(f"`{self.K2}`", huom)
+        self.assertEqual(ajuri.kesken_syy(huom + "Tehty."), "ei-todennettu")
+
+    def test_c_kaista1_ja_k2_erotetaan(self):
+        teksti = ("Kaista 1: /opt/agentscope/tyo/docs-ulos/a.md\nKaista 2: /opt/agentscope/tyo/k2/docs-ulos/b.md\n"
+                  "Kaista 12: /opt/agentscope/tyo/k12/docs-ulos/c.md\n")
+        self.assertEqual(ajuri.vieraat_docs_ulos(teksti, self.JUURI, self.JUURI),
+                         ["/opt/agentscope/tyo/k12/docs-ulos/c.md", "/opt/agentscope/tyo/k2/docs-ulos/b.md"])
+        self.assertEqual(ajuri.vieraat_docs_ulos(teksti, self.JUURI + "/k2", self.JUURI),
+                         ["/opt/agentscope/tyo/docs-ulos/a.md", "/opt/agentscope/tyo/k12/docs-ulos/c.md"])
+
+    def test_d_ei_polkuja_ei_muutosta(self):
+        for teksti in ("", None, "Kirjoitin docs-ulos/claude-jono/m.md tyohakemistoni juureen.",
+                       "Klooni /opt/agentscope/tyo/k2/agentti-pohja ja /opt/agentscope/tyo/k2/docs-ulos-vanha/x.md",
+                       "```\n/opt/agentscope/tyo/k2/docs-ulos/x.md\n```\n"):
+            self.assertEqual(ajuri.vieraat_docs_ulos(teksti, self.JUURI, self.JUURI), [], teksti)
+
+    def test_ajo_vieras_polku_kesken_ja_huomautus(self):
+        vieras = f"{self.tmp}/tyo/k2/docs-ulos/claude-jono/muistiot/m.md"
+        viesti, tulos = self.aja_docs({}, tulos=f"Kirjoitin `{vieras}`.\n\nTodennettu k\u00e4yt\u00f6ss\u00e4: tiedosto kirjoitettu")
+        self.assertIn("KESKEN", viesti)
+        self.assertIn("- Tila: KESKEN", tulos)
+        self.assertIn("- KESKEN-syy: ei-todennettu", tulos)
+        self.assertLess(tulos.index("## Huom: raportti viittaa toisen kaistan"), tulos.index("Kirjoitin"))
+
+    def test_ajo_ilman_vierasta_polkua_valmis(self):
+        viesti, tulos = self.aja_docs({"claude-jono/muistiot/m.md": "muistio\n"},
+                                      tulos="Kirjoitin docs-ulos/claude-jono/muistiot/m.md.\n\nTodennettu k\u00e4yt\u00f6ss\u00e4: ok")
+        self.assertIn("- Tila: VALMIS", tulos)
+        self.assertNotIn("toisen kaistan", tulos)
+
+    def test_suunnittelukehote_kieltaa_kaistapolun(self):
+        self.assertIn("/opt/agentscope/tyo/kN/", ajuri.SUUNNITTELU.read_text(encoding="utf-8"))
+
+
 class DocsKirjoitusTesti(unittest.TestCase):
     """Tonyn paatos 4.11.2026: agentit saavat kirjoittaa docs-repoon (ei Tonyn paatoksia eika jonon omia kansioita)."""
 

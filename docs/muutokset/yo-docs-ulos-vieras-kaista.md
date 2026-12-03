@@ -1,0 +1,1 @@
+- claudejono: raportin docs-ulos-polku toisen kaistan kansioon (esim. kaistalla 1 polku tyo/k2/docs-ulos/) antaa tilan KESKEN (syy ei-todennettu) ja huomautuksen tuloksen alkuun, koska ajuri poimii vain oman kaistan docs-ulos/:n; suunnittelukehote kieltää kaistakohtaisen polun tehtävissä (tulos 2026-12-01-32).
