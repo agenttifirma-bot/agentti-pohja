@@ -91,7 +91,22 @@ if __name__ == "__main__":
     print("OHITETTU agentit: eri kayttaja kuin agenttipalvelulla")
     sys.exit(int((SIM / "koekirjaus-rc").read_text()) if (SIM / "koekirjaus-rc").exists() else 0)
 '''
-AGENTTI = pwd.getpwuid(os.getuid()).pw_name     # olemassa oleva kayttaja (getent); tynka-runuser ei vaihda kayttajaa
+def _agentti_kayttaja():
+    """Olemassa oleva ei-root-kayttaja (getent); tynka-runuser ei vaihda kayttajaa.
+
+    Rootina ajettaessa oma kayttaja olisi root, jonka paivita-aivo.sh ohittaa oikein ("ei ajeta rootina"),
+    joten silloin kaytetaan kayttajaa nobody. Jos sitakaan ei ole, palautetaan None ja testit ohitetaan.
+    """
+    if os.getuid() != 0:
+        return pwd.getpwuid(os.getuid()).pw_name
+    try:
+        return pwd.getpwnam("nobody").pw_name
+    except KeyError:
+        return None
+
+
+AGENTTI = _agentti_kayttaja()
+EI_AGENTTIA = "rootina ajettaessa tarvitaan ei-root-kayttaja nobody, jota ei ole"
 OHITUS_505 = "agenttiosa ohitettu (aivo.koekirjaus ilman agentit_aliprosessina, PR #505)"
 
 
@@ -341,6 +356,7 @@ class PaivitaAivoTesti(unittest.TestCase):
         self.assertIn("%s --koodi %s --ohita-taustaajo" % (v2, self.koodi), self.lue("tarkistus.log"))
 
     # ---- koekirjauksen agenttiosa aivo-agentit-palvelun kayttajana ------------------------------------------------
+    @unittest.skipIf(AGENTTI is None, EI_AGENTTIA)
     def test_agenttiosa_palvelun_kayttajana_ei_rootina(self):
         v2 = self.v2(k505=True)
         (self.sim / "user-aivo-agentit").write_text(AGENTTI + "\n")
@@ -379,7 +395,7 @@ class PaivitaAivoTesti(unittest.TestCase):
                      ("", None, "aivo-agentit: User= puuttuu, ei ajeta rootina"),
                      ("aivo", None, "sama kayttaja kuin aivo-chat, sisaltyy koekirjaukseen"),
                      ("ei-ole-tallaista-kayttajaa-x", None, "kayttajaa ei-ole-tallaista-kayttajaa-x ei ole"),
-                     (AGENTTI, "not-found", "aivo-agentit ei ole asennettu"))
+                     (AGENTTI or "nobody", "not-found", "aivo-agentit ei ole asennettu"))
         v2 = self.v2(k505=True)
         for kayttaja, load, syy in tapaukset:
             with self.subTest(syy=syy):
@@ -397,6 +413,7 @@ class PaivitaAivoTesti(unittest.TestCase):
                 self.assertEqual(self.lue("agentit.log"), "")
                 self.assertNotIn("-u root ", self.lue("runuser.log"))
 
+    @unittest.skipIf(AGENTTI is None, EI_AGENTTIA)
     def test_agenttiosan_kaatuminen_ja_outo_tuloste_vika_ilman_tulostetta(self):
         self.v2(k505=True)
         (self.sim / "user-aivo-agentit").write_text(AGENTTI + "\n")
