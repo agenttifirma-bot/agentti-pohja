@@ -1076,6 +1076,41 @@ def docs_ohitus_huom(ohitetut):
             "Koodi kuuluu PR:ksi koodirepoon (claudejono-pr).\n" + "\n".join(rivit) + "\n\n")
 
 
+# Vieraan kaistan docs-ulos (tulos 2026-12-01-32): tehtava 30 ajettiin kaistalla 1, mutta sen teksti kaski kirjoittaa kaistan 2
+# docs-ulos/:iin. Ajuri poimi kaistan 1 tyhjan kansion, tila oli VALMIS ja kaistan 2 seuraava ajo tyhjensi tiedoston pois.
+# Raportissa mainittu docs-ulos-polku toisen kaistan alla (fenced-koodilohkot ohitetaan) -> tila KESKEN ja huomautus.
+_POLKU_LOPPU = r"[^\s`'\"<>()\[\]]*"
+
+
+def vieraat_docs_ulos(teksti, oma_kaista_hak, tyohak_juuri):
+    """Raportin docs-ulos-polut, jotka ovat kaistojen juuren (tyohak_juuri, esim. /opt/agentscope/tyo) tai sen kN-alikansion
+    alla mutta eivat oman kaistan hakemiston (oma_kaista_hak) docs-ulos/:ssa. Palauttaa jarjestetyn listan ilman toistoja.
+    Kaista 1 = juuri itse, joten juuri/k2/docs-ulos on vieras kaistalle 1, vaikka se on juuren alla."""
+    juuri = posixpath.normpath(str(tyohak_juuri))
+    oma = posixpath.normpath(str(oma_kaista_hak))
+    kaava = re.compile(re.escape(juuri) + r"(/k[0-9]+)?/" + re.escape(DOCS_ULOS) + r"(?![A-Za-z0-9_.-])" + _POLKU_LOPPU)
+    loydetyt = []
+    for m in kaava.finditer(KOODILOHKO_RE.sub("", teksti or "")):
+        kaistan_hak = juuri + (m.group(1) or "")
+        polku = m.group(0).rstrip(".,;:")
+        if kaistan_hak != oma and polku not in loydetyt:
+            loydetyt.append(polku)
+    return sorted(loydetyt)
+
+
+def vieras_kaista_huom(vieraat):
+    """Tuloksen alkuun liitettava huomautus toisen kaistan docs-ulos-poluista (tyhja, jos niita ei ole)."""
+    if not vieraat:
+        return ""
+    rivit = [f"- `{p}`" for p in vieraat[:DOCS_MAX_TIEDOSTOJA]]
+    if len(vieraat) > DOCS_MAX_TIEDOSTOJA:
+        rivit.append(f"- ... ja {len(vieraat) - DOCS_MAX_TIEDOSTOJA} muuta")
+    return ("## Huom: raportti viittaa toisen kaistan docs-ulos/-kansioon (ajuri)\n"
+            "Ajuri poimii vain oman kaistan docs-ulos/:n, joten naita ei kopioitu docs-repoon, ja toisen kaistan seuraava ajo "
+            "tyhjentaa kansion. Tila on siksi KESKEN. Tarkista, paatyiko tiedosto docs-repoon.\n"
+            "KESKEN-syy: ei-todennettu\n" + "\n".join(rivit) + "\n\n")
+
+
 def _tyonna(repo):
     """Push, ja torman (toinen kirjoittaja ehti ensin) jalkeen pull --rebase + uusinta. Rebase-konflikti perutaan, ettei klooni jaa kesken."""
     for _ in range(3):
@@ -1816,9 +1851,13 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
             docs = poimi_docs_ulos(cwd, repo, env, ohitetut=ohitetut, hylatyt=hylatyt_docs) if m.reitti == "claude" else []
             if hylatyt_docs:
                 taydennys += " (virheloki hyl\u00e4tty: " + "; ".join(syy for _, syy in hylatyt_docs)[:300] + ")"
+            vieraat = vieraat_docs_ulos(teksti, cwd, kaistan_tyohak(tyohak, 1)) if m.reitti == "claude" and ok else []
+            if vieraat:
+                tila_nimi = "KESKEN"   # tiedosto jai toisen kaistan kansioon; agentin oma KESKEN-syy voittaa (viimeinen rivi)
             if ohitetut and tila_nimi == "VALMIS":
                 tila_nimi = "KESKEN"   # osa tyosta jai docs-repon ulkopuolelle; ei vaaraa valmista
-            polku = kirjoita_tulos(repo, t.name, ok, docs_ohitus_huom(ohitetut) + teksti, tila=tila_nimi, malli=m.tunniste)
+            polku = kirjoita_tulos(repo, t.name, ok, docs_ohitus_huom(ohitetut) + vieras_kaista_huom(vieraat) + teksti,
+                                   tila=tila_nimi, malli=m.tunniste)
             pushattu = julkaise(repo, [polku] + docs)
             aivo_arvio.kirjaa_tulos(tila, t.name, tila_nimi)   # lopputulos Aivon arvion viereen (osumat-vertailu); ei esta ajoa
             if tila_nimi == "VALMIS" and m.reitti == "claude":
