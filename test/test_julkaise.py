@@ -1,7 +1,7 @@
 """isanta/julkaise.sh (yleistetty julkaisukomento), paketoi.sh ja asenna-julkaise.sh.
 
 Hiekkalaatikko: vaarennetty pct ja systemctl, paikalliset hakemistot konttina, oikea git archive ja oikea bash. Ei verkkoa, ei oikeaa
-pct:ta, ei kosketa mihinkaan sandboxin ulkopuolella (paitsi kontin /tmp:n paketti, jonka skripti siivoaa). Ajetaan vain Linuxilla (bash 5, GNU-tyokalut)."""
+pct:ta, ei kosketa mihinkaan sandboxin ulkopuolella (kontin /tmp on laatikon $SIM/ctmp). Ajetaan vain Linuxilla (bash 5, GNU-tyokalut)."""
 import hashlib
 import io
 import os
@@ -26,15 +26,20 @@ EPA = "EP" + chr(0xC4) + "ONNISTUI"
 
 PCT = r'''#!/usr/bin/env bash
 LOG="$SIM/pct.log"
+# Kontin /tmp on laatikon oma $SIM/ctmp: oikea /tmp on yhteinen, ja kaksi rinnakkaista testiajoa (esim. kaksi jonokaistaa)
+# kaytti samaa pakettinimea /tmp/julkaisu-<kohde>-<TS>.tgz ja poisti toistensa paketit. Vain kokonaiset /tmp/-argumentit; laatikon omat
+# polut ($SIM, joka on itse /tmp:n alla) eivat muutu.
+kt() { case "$1" in "$SIM"/*) printf '%s' "$1" ;; /tmp/*) mkdir -p "$SIM/ctmp"; printf '%s' "$SIM/ctmp/${1#/tmp/}" ;; *) printf '%s' "$1" ;; esac; }
 cmd="$1"; shift
 case "$cmd" in
   status) if [ "${SIM_EI_KAYNNISSA:-}" = "$1" ]; then echo "status: stopped"; else echo "status: running"; fi ;;
   listsnapshot) f="$SIM/snap-$1"; [ -f "$f" ] && cat "$f"; echo '`-> current   You are here!' ;;
   snapshot) echo "snapshot $1 $2" >> "$LOG"; printf '%s\n' "\`-> $2 $(date '+%Y-%m-%d %H:%M:%S') sim" >> "$SIM/snap-$1" ;;
   rollback) echo "rollback $*" >> "$LOG" ;;
-  push) echo "push $1 $2 $3" >> "$LOG"; if [ -n "${SIM_PUSH_VIKA:-}" ]; then case "$3" in *"$SIM_PUSH_VIKA") exit 1 ;; esac; fi; cp "$2" "$3" ;;
-  pull) echo "pull $1 $2 $3" >> "$LOG"; cp "$2" "$3" ;;
-  exec) ct="$1"; shift; [ "${1:-}" = "--" ] && shift; echo "exec $ct $*" >> "$LOG"; exec "$@" ;;
+  push) echo "push $1 $2 $3" >> "$LOG"; if [ -n "${SIM_PUSH_VIKA:-}" ]; then case "$3" in *"$SIM_PUSH_VIKA") exit 1 ;; esac; fi; cp "$2" "$(kt "$3")" ;;
+  pull) echo "pull $1 $2 $3" >> "$LOG"; cp "$(kt "$2")" "$3" ;;
+  exec) ct="$1"; shift; [ "${1:-}" = "--" ] && shift; echo "exec $ct $*" >> "$LOG"
+        a=(); for x in "$@"; do a+=("$(kt "$x")"); done; exec "${a[@]}" ;;
   *) echo "pct-tynka: tuntematon $cmd" >&2; exit 9 ;;
 esac
 '''
@@ -284,6 +289,22 @@ class Pohja(unittest.TestCase):
 
     def assertEiMuutoksia(self, ennen):
         self.assertEqual(self.l.tilannekuva(), ennen)
+
+
+class KontinTmpTesti(Pohja):
+    """Vale-pct:n kontin /tmp on laatikon oma: rinnakkaiset testiajot eivat jaa oikean /tmp:n pakettinimia."""
+    def test_push_exec_ja_pull_kayttavat_laatikon_tmp_hakemistoa(self):
+        nimi = "/tmp/julkaisu-app-20231114-221321.tgz"
+        lahde = self.l.t / "lahde.tgz"
+        lahde.write_bytes(b"paketti")
+        pct = [str(self.l.bin / "pct")]
+        aja = lambda *a: subprocess.run(pct + list(a), env=self.l.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(aja("push", "119", str(lahde), nimi).returncode, 0)
+        self.assertEqual((self.l.t / "ctmp" / os.path.basename(nimi)).read_bytes(), b"paketti")
+        self.assertEqual(aja("exec", "119", "--", "cat", nimi).stdout, "paketti")
+        self.assertEqual(aja("pull", "119", nimi, str(self.l.t / "takaisin.tgz")).returncode, 0)
+        self.assertEqual((self.l.t / "takaisin.tgz").read_bytes(), b"paketti")
+        self.assertIn("push 119 %s %s" % (lahde, nimi), (self.l.t / "pct.log").read_text())   # loki nayttaa kontin polun
 
 
 class PaketoiTesti(Pohja):
@@ -633,10 +654,12 @@ class EsitarkistusTesti(Pohja):
         self.tarkista("on 'active'")
 
     def test_prosessi_kaynnissa(self):
-        self.l.kirjoita_konf(PROSESSI_KUVIO="julkaise-testi-uniikki-prosessi")
+        # pgrep nakee koko koneen prosessit: kuvio prosessikohtaiseksi, ettei rinnakkainen testiajo laukaise muiden testien esitarkistusta.
+        KUVIO = "julkaise-testi-uniikki-prosessi-%d" % os.getpid()
+        self.l.kirjoita_konf(PROSESSI_KUVIO=KUVIO)
         self.ennen()
         self._ennen = self.l.tilannekuva()
-        prosessi = subprocess.Popen(["bash", "-c", "exec -a julkaise-testi-uniikki-prosessi sleep 30"])
+        prosessi = subprocess.Popen(["bash", "-c", "exec -a %s sleep 30" % KUVIO])
         self.addCleanup(prosessi.kill)
         time.sleep(0.3)
         self.tarkista("prosessi on kaynnissa")

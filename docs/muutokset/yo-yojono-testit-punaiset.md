@@ -1,0 +1,1 @@
+- testit: `yojono/test_ajuri.py` poistaa ympäristöstä myös muuttujan `YOJONO_PEILAA`, koska yöjonon testiajo käynnisti oikean `peilaa.sh`:n (docs-repon push). `test/test_julkaise.py` ohjaa vale-pct:n kontin `/tmp`:n testin omaan hakemistoon ja tekee `pgrep`-kuviosta prosessikohtaisen, koska rinnakkaiset testiajot kaatoivat toistensa julkaisutestit.
