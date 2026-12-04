@@ -1,0 +1,1 @@
+- yojono: kehitys.sh:n Python-testiajon aikaraja 600 s -> 900 s, koska agentti-pohjan oma testisarja kesti noin 561 s (ajo 2026-12-04-02) ja oli lähellä katkaisua; katkaisu olisi näkynyt aamuraportissa vääränä punaisena. npm-rivien 600 s ennallaan.
