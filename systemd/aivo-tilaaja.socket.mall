@@ -1,0 +1,17 @@
+# Tyokalutilauksen socket (kontti 122). MALLI: ei asenneta tassa PR:ssa, Tony paattaa asennuksen.
+# Kopioi: /etc/systemd/system/aivo-tilaaja.socket. Koodi: aivo/tyokalutilaus.py (palvele).
+# Ennen kayttoa (root): groupadd --system aivo-tilaaja-socket; lisaa ryhma vain chat-palvelun yksikkoon
+#   (SupplementaryGroups=aivo-tilaaja-socket). Muut kayttajat eivat paase socketille (0660).
+[Unit]
+Description=Tyokalutilaus: issuen avauspyynnot chat-palvelulta
+
+[Socket]
+ListenStream=/run/aivo-tilaaja.sock
+Accept=yes
+SocketUser=root
+SocketGroup=aivo-tilaaja-socket
+SocketMode=0660
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

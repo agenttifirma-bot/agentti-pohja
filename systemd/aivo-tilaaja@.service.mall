@@ -1,0 +1,51 @@
+# Tyokalutilauksen issuen avaus (kontti 122). MALLI: ei asenneta tassa PR:ssa, Tony paattaa asennuksen.
+# Kopioi: /etc/systemd/system/aivo-tilaaja@.service. Koodi: aivo/tyokalutilaus.py (palvele, yksi pyynto/yhteys).
+# Ennen kayttoa (root):
+#   useradd --system --no-create-home --shell /usr/sbin/nologin aivo-tilaaja
+#   install -d -o root -g aivo-tilaaja -m 0750 /etc/aivo-tilaaja
+#   tunnus: /etc/aivo-tilaaja/gitea-tunnus, omistaja aivo-tilaaja, 0600 (Gitea: issue Read and Write, muut No Access)
+#   osoite: /etc/aivo-tilaaja/gitea-osoite, omistaja root, 0644 (https://<nimi>.<tailnet>.ts.net)
+# Kayttajat aivo, aivo-yksityinen, aivo-agentti ja aivo-tyokalu eivat ole ryhmassa aivo-tilaaja, joten ne eivat
+# nae tunnusta. Palvelu tarkistaa itse, etta tunnustiedosto on sen oma ja 0600.
+[Unit]
+Description=Tyokalutilaus: yksi issuen avaus repoon tony/tyokalukirjasto
+
+[Service]
+Type=oneshot
+User=aivo-tilaaja
+Group=aivo-tilaaja
+WorkingDirectory=/opt/agentti-pohja
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/agentti-pohja
+ExecStart=/usr/bin/python3 -m aivo.tyokalutilaus palvele --tunnus /etc/aivo-tilaaja/gitea-tunnus --osoite /etc/aivo-tilaaja/gitea-osoite
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+TemporaryFileSystem=/var/lib:ro
+InaccessiblePaths=-/etc/aivo -/etc/claudejono-pr -/etc/agentscope -/etc/aivo-tyokalu
+MemoryMax=128M
+TasksMax=8
+TimeoutStartSec=60

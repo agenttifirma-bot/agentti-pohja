@@ -94,9 +94,10 @@ def _tunnus(tunnus):
 # --- Ehdotukset (yksityinen kansio) ---------------------------------------------------------------
 
 def tallenna_ehdotus(hakemisto, teksti, lahde):
-    """Tallentaa luovutusehdotuksen. lahde: "lohko" (mallin [[LUOVUTUS]]) tai "viesti" (Tonyn painike)."""
+    """Tallentaa luovutusehdotuksen. lahde: "lohko" (mallin [[LUOVUTUS]]), "viesti" (Tonyn painike) tai "tilaus"
+    (tyokalutilauksen lomake, aivo/tyokalutilaus.py; tallennetaan omaan kansioonsa)."""
     _tarkista_teksti(teksti)
-    if lahde not in ("lohko", "viesti"):
+    if lahde not in ("lohko", "viesti", "tilaus"):
         raise YksityinenVirhe("tuntematon luovutuksen lahde")
     h = yksityinen.tarkista_yksityinen_hakemisto(hakemisto)
     tunnus = secrets.token_hex(6)
