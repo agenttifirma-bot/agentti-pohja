@@ -18,10 +18,17 @@ PVM = "2026-10-19"
 def setUpModule():
     # Tuotannossa YOJONO_LOKI on asetettu (kehitys-testit-ajo perii sen): ilman tata testit kirjoittivat feikkitapahtumia (repo "r") oikeaan
     # tapahtumalokiin ja vaaristivat mittarit (havainto 29.10.). Testit, jotka tarvitsevat lokin, asettavat polun itse (mock.patch.dict).
+    # Sama koskee YOJONO_PEILAA:a (yojono.service: /opt/yojono/peilaa.sh): main(["ajo"]) ilman peilaa-paikkausta ajoi oikean
+    # peilauksen (docs-repon klooni ja push) kesken yojonon testiajon (havainto 4.12.). PALVELUN_MUUTTUJAT poistetaan siksi kaikki.
     patcher = mock.patch.dict(os.environ)
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
-    os.environ.pop("YOJONO_LOKI", None)
+    for nimi in PALVELUN_MUUTTUJAT:
+        os.environ.pop(nimi, None)
+
+
+# yojono.service-ympariston muuttujat, jotka osoittavat oikeaan lokiin tai peilausskriptiin.
+PALVELUN_MUUTTUJAT = ("YOJONO_LOKI", "YOJONO_PEILAA")
 
 
 def jono(tehtavat, katto=3.0):
@@ -1687,6 +1694,22 @@ class MainTarkkaTesti(Pohja):
             p.assert_not_called()
             self.assertEqual(ajuri.main(["ajo"]), 0)
             p.assert_called_once_with(str(self.perus))
+
+
+class PalvelunYmparistoEiVuodaTesti(unittest.TestCase):
+    """Yojono ajaa taman sarjan palvelun ymparistossa (YOJONO_PEILAA, YOJONO_LOKI asetettu): testit eivat saa kayttaa niita."""
+    def test_ajo_ei_kaynnista_palvelun_peilausta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            merkki = Path(tmp) / "peilaus-ajettu"
+            skripti = Path(tmp) / "peilaa.sh"
+            skripti.write_text("#!/bin/sh\ntouch '%s'\n" % merkki)
+            skripti.chmod(0o755)
+            env = {**os.environ, "YOJONO_PEILAA": str(skripti), "YOJONO_LOKI": str(Path(tmp) / "loki.db")}
+            r = subprocess.run([sys.executable, "-B", "-m", "unittest", "yojono.test_ajuri.MainTarkkaTesti"],
+                               cwd=Path(__file__).resolve().parent.parent, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            self.assertFalse(merkki.exists(), "testi ajoi YOJONO_PEILAA-skriptin")
+            self.assertFalse((Path(tmp) / "loki.db").exists(), "testi kirjoitti YOJONO_LOKI-lokiin")
 
 
 class TuontiEiAjaJonoaTesti(unittest.TestCase):
