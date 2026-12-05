@@ -50,7 +50,7 @@
 # Rajoitus: laskuri on taulun yhteinen. Hiljainen ikkuna ennen jokaista yritysta paljastaa
 # jatkuvan taustaliikenteen, mutta ei yksittaista pakettia juuri yrityksen aikana. Aja testi
 # siksi, kun konteissa ei ole muuta ajoa. Kontin 122 testit olettavat, etta 122:lla on reitti
-# ajo- ja kohdeverkkoon ohjaussillan kautta.
+# ajo- ja kohdeverkkoon ohjaussillan kautta (liita-122.sh tai liita-122.sh --reitit).
 #
 # Skripti ei muuta mitaan: ei nft-saantoja, kontteja eika tiedostoja lokia lukuun ottamatta.
 # Isannalla vain luetaan (pct status, nft list) ja kokeillaan yhteyksia (kontrolli).

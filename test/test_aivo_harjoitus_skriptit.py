@@ -69,6 +69,7 @@ SKRIPTIT = {
     "nollaa.sh": (["--ajo", "124", "--kohde", "125"], VERKKO,
                   ["AJOSILTA", "KOHDESILTA", "AJO_IP", "AJO_GW", "KOHDE_IP", "KOHDE_GW", "INTERNET_TESTI"]),
     "peru-kontit.sh": (["--ajo", "124", "--kohde", "125"], {}, []),
+    "liita-122.sh": ([], VERKKO, ["OHJAUSSILTA", "OHJAUS_IP", "OHJAUS_GW", "AJO_IP", "KOHDE_IP"]),
     "estotestit.sh": ([], ESTO, ["AJO_CT", "KOHDE_CT", "AJO_IP", "KOHDE_IP", "VALITTAJA_PORTTI",
                                  "KIELLETTY_122", "REITITIN", "TAILNET", "HAKUKONTTI", "ISANTA"]),
 }
@@ -124,7 +125,7 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
         return subprocess.run([self.bash, str(KANSIO / nimi), *argumentit], env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
-    def test_kaikki_yhdeksan_skriptia_ja_suoritusoikeus(self):
+    def test_kaikki_skriptit_ja_suoritusoikeus(self):
         loydetyt = sorted(p.name for p in KANSIO.glob("*.sh"))
         self.assertEqual(loydetyt, sorted([*SKRIPTIT, KIRJASTO]))
         for nimi in loydetyt:
@@ -253,6 +254,60 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                 teksti = (KANSIO / nimi).read_text(encoding="utf-8")
                 for avain in ("OHJAUS_IP", "AJO_IP", "KOHDE_IP", "AJO_GW"):
                     self.assertNotIn(_osoite(ASETUKSET[avain]), teksti)
+
+    def test_liita_122_liitos_kuiva(self):
+        # Liitos: uusi liitanta ohjaussiltaan ilman yhdyskaytavaa, net0:aan ei kosketa.
+        r = self.aja("liita-122.sh", ["--kuiva"], VERKKO)
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        komennot = [x for x in tuloste.splitlines() if x.startswith("KUIVA + pct")]
+        self.assertEqual(len(komennot), 3, komennot)
+        self.assertIn("bridge=" + VERKKO["OHJAUSSILTA"], komennot[0])
+        self.assertIn("ip=" + VERKKO["OHJAUS_IP"], komennot[0])
+        for k in komennot:
+            self.assertNotIn("gw=", k)
+            self.assertNotIn("net0", k)
+            self.assertNotIn("--delete", k)
+        for k in komennot[1:]:
+            self.assertIn("route replace", k)
+            self.assertIn("via " + VERKKO["OHJAUS_GW"], k)
+
+    def test_liita_122_reitit_ja_irrotus_kuiva(self):
+        r = self.aja("liita-122.sh", ["--reitit", "--kuiva"], VERKKO)
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        self.assertNotIn("pct set", tuloste)
+        self.assertEqual(tuloste.count("route replace"), 2)
+        # Irrotus tarvitsee vain sillan nimen.
+        r = self.aja("liita-122.sh", ["--irrota", "--kuiva"], {"OHJAUSSILTA": VERKKO["OHJAUSSILTA"]})
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        komennot = [x for x in tuloste.splitlines() if x.startswith("KUIVA + ")]
+        self.assertEqual(len(komennot), 2, komennot)
+        self.assertIn("pct set 122 --delete", komennot[0])
+        self.assertNotIn("net0", komennot[0])
+        self.assertIsNone(re.search(r"^\+ ", tuloste, re.M))
+        r = self.aja("liita-122.sh", ["--irrota", "--kuiva"], {})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("OHJAUSSILTA puuttuu", r.stdout + r.stderr)
+
+    def test_liita_122_parametrivirheet(self):
+        for muutos, viesti in (({"OHJAUSSILTA": "vmbr4"}, "varattu"),
+                               ({"OHJAUSSILTA": "eth0"}, "ei kelpaa"),
+                               ({"OHJAUS_GW": VERKKO["AJO_GW"]}, "ei ole samassa aliverkossa"),
+                               ({"OHJAUS_GW": _osoite(VERKKO["OHJAUS_IP"])}, "sama osoite"),
+                               ({"OHJAUS_IP": _osoite(VERKKO["OHJAUS_IP"])}, "a.b.c.d/nn"),
+                               ({"AJO_IP": VERKKO["OHJAUS_IP"]}, "paallekkain ohjausverkon"),
+                               ({"OHJAUS_IP": _osoite(VERKKO["OHJAUS_IP"]) + "/24"}, "paallekkain ohjausverkon"),
+                               ({"KOHDE_IP": VERKKO["AJO_IP"]}, "ajo- ja kohdeverkko ovat paallekkain"),
+                               ({"KOHDE_IP": _osoite(VERKKO["KOHDE_IP"]) + "/31"}, "peite"),
+                               ({"OHJAUSSILTA": "vmbr9", "ULOSSILTA": "vmbr9"}, "varattu"),
+                               ({"CT_122": "12"}, "CT_122")):
+            with self.subTest(muutos=muutos):
+                r = self.aja("liita-122.sh", ["--kuiva"], dict(VERKKO, **muutos))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(viesti, r.stdout + r.stderr)
+                self.assertNotIn("KUIVA +", r.stdout + r.stderr)
 
     def test_tuntematon_valitsin_kaatuu(self):
         for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():

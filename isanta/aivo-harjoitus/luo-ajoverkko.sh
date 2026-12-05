@@ -381,4 +381,4 @@ echo "OK CT$CT_122 ip_forward=0"
 MUUTOS=""   # valmis: ei automaattista peruutusta enaa
 
 echo "== valmis $(date -Is). Sillat $SILLAT, taulu inet $NFT_TAULU. Varmuuskopio $VARMUUS. Loki $LOKI"
-echo "Seuraavaksi: kontin $CT_122 liitanta ohjaussiltaan (oma vaihe), luo-ajokontti.sh, luo-kohdekontti.sh, estotestit."
+echo "Seuraavaksi: liita-122.sh (kontin $CT_122 liitanta ohjaussiltaan), luo-ajokontti.sh, luo-kohdekontti.sh, estotestit."

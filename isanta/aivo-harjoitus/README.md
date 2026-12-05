@@ -10,6 +10,7 @@ Skriptit ajetaan isännällä rootina ja vain bashilla. Ne kirjoitettiin ajoissa
 |---|---|
 | `yhteiset.sh` | Yhteiset funktiot (tila, loki, ajolukko, tarkistukset). Ei aja mitään itse. |
 | `luo-ajoverkko.sh` | Luo ohjaus-, ajo- ja kohdesillan sekä nft-taulun `aivo_ajoverkko`. |
+| `liita-122.sh` | Liittää kontin 122 ohjaussiltaan uudella liitännällä ja lisää reitit ajo- ja kohdeverkkoon. `--irrota` poistaa liitännän. |
 | `luo-ajokontti.sh` | Luo ajokontin (unprivileged Debian 13, vain ajosillassa). |
 | `luo-kohdekontti.sh` | Luo kohdekontin ja asentaa harjoitussovelluksen ilman internetyhteyttä. |
 | `estotestit.sh` | Todistaa sallitut ja kielletyt suunnat. Ei muuta mitään. |
@@ -23,7 +24,7 @@ Skriptit ajetaan isännällä rootina ja vain bashilla. Ne kirjoitettiin ajoissa
 Rakennus:
 
 1. `luo-ajoverkko.sh`
-2. Kontin 122 liitäntä ohjaussiltaan. Tämä on oma käsin tehtävä vaihe, eikä mikään näistä skripteistä tee sitä. `estotestit.sh` olettaa, että kontilla 122 on reitti ajo- ja kohdeverkkoon ohjaussillan kautta.
+2. `liita-122.sh`: lisää kontille 122 uuden liitännän (vapaa `netN`) ohjaussiltaan osoitteella `OHJAUS_IP` ilman yhdyskäytävää ja reitit ajo- ja kohdeverkkoon `OHJAUS_GW`:n kautta. Kontin oletusreitti ja nykyiset liitännät (`net0`) pysyvät ennallaan, ja skripti tarkistaa sen lopuksi. Se pysähtyy, jos kontilla on jo liitäntä ohjaussillassa tai jos osoite on jo käytössä. Reitit eivät säily kontin 122 uudelleenkäynnistyksen yli: aja silloin `liita-122.sh --reitit`. `estotestit.sh` tarvitsee nämä reitit.
 3. `luo-ajokontti.sh`
 4. `luo-kohdekontti.sh`
 5. Käynnistä ajo- ja kohdekontti (`pct start <CT>`). Luontiskriptit pysäyttävät kontin lopuksi, ja `estotestit.sh` merkitsee pysähtyneen kontin kaikki suunnat VIRHE-riveiksi.
@@ -35,14 +36,14 @@ Ennen jokaista harjoitusta ajetaan `nollaa.sh`.
 Peruutus:
 
 1. `peru-kontit.sh`: pysäyttää kontit, mutta ei irrota niiden verkkoliitäntöjä.
-2. Irrota siltoihin kytketyt liitännät (ajo- ja kohdekontin `net0` sekä kontin 122 ohjausliitäntä, `pct set <CT> --delete netN`) ja päätä Tonyn kanssa, mitä tehdään `puhdas`-tilannekuville. `peru-ajoverkko.sh` pysähtyy (PYSAHDYS), jos jonkin kontin asetus tai tilannekuva viittaa vielä siltoihin.
+2. `liita-122.sh --irrota`: poistaa kontin 122 ohjaussillassa olevan liitännän eikä mitään muuta. Irrota lisäksi ajo- ja kohdekontin `net0` (`pct set <CT> --delete net0`) ja päätä Tonyn kanssa, mitä tehdään `puhdas`-tilannekuville. `peru-ajoverkko.sh` pysähtyy (PYSAHDYS), jos jonkin kontin asetus tai tilannekuva viittaa vielä siltoihin.
 3. `peru-ajoverkko.sh`
 
 ## Aja ensin kuivana
 
 Aja jokainen skripti ensin valitsimella `--kuiva`. Kuiva-ajo tulostaa komennot riveillä, jotka alkavat sanalla `KUIVA`, eikä muuta isäntää eikä kontteja. Se kirjoittaa vain lokin ja ajolukon lokikansioon. Lue tuloste ja vasta sitten aja sama komento valitsimella `--aja`. Ilman valitsinta skripti pysähtyy.
 
-Ennen ensimmäistä `--aja`-ajoa ota tilannekuva kontista 122, esimerkiksi `pct snapshot 122 ennen-aivo-r3`. Isännän verkkoasetuksista ei voi ottaa tilannekuvaa `pct`:llä. Siksi `luo-ajoverkko.sh` tallentaa ennen muutosta interfaces-tiedoston, osoitteet, reitit ja nft-säännöt kansioon `/root/aivo-kontit/ajoverkko/ennen-<aika>` ja peruu omat muutoksensa, jos ajo kaatuu kesken. Aja verkkoskriptit mieluiten tmuxissa, jotta yhteyden katkeaminen ei keskeytä ajoa.
+Ennen ensimmäistä `--aja`-ajoa ota tilannekuva kontista 122, esimerkiksi `pct snapshot 122 ennen-aivo-r3`. Tämä koskee myös `liita-122.sh`:ta, joka muuttaa kontin 122 asetuksia. Jos liitos kaatuu kesken, skripti poistaa itse lisäämänsä liitännän. Isännän verkkoasetuksista ei voi ottaa tilannekuvaa `pct`:llä. Siksi `luo-ajoverkko.sh` tallentaa ennen muutosta interfaces-tiedoston, osoitteet, reitit ja nft-säännöt kansioon `/root/aivo-kontit/ajoverkko/ennen-<aika>` ja peruu omat muutoksensa, jos ajo kaatuu kesken. Aja verkkoskriptit mieluiten tmuxissa, jotta yhteyden katkeaminen ei keskeytä ajoa.
 
 Lokit menevät kansioon `/root/aivo-kontit/loki/` (muutettavissa muuttujalla `AIVO_KONTIT_DIR`). Ajolukko estää kahden skriptin yhtäaikaisen ajon.
 
@@ -59,6 +60,7 @@ Tiedostoa ei ajeta komentotulkissa. Skripti hyväksyy vain rivit `NIMI=arvo` ja 
 | `luo-ajoverkko.sh` | `OHJAUSSILTA`, `AJOSILTA`, `KOHDESILTA`, `OHJAUS_IP`, `OHJAUS_GW`, `AJO_IP`, `AJO_GW`, `KOHDE_IP`, `KOHDE_GW`, `VALITTAJA_PORTTI`, `VARATUT`, `NIMIPALVELIN` |
 | `luo-ajokontti.sh` | `--ajo CT`, `AJOSILTA`, `AJO_IP`, `AJO_GW`, `NIMIPALVELIN`, `INTERNET_TESTI` |
 | `luo-kohdekontti.sh` | `--kohde CT`, `KOHDESILTA`, `KOHDE_IP`, `KOHDE_GW`, `INTERNET_TESTI` |
+| `liita-122.sh` | `OHJAUSSILTA`, `OHJAUS_IP`, `OHJAUS_GW`, `AJO_IP`, `KOHDE_IP` (`--irrota`: vain `OHJAUSSILTA`) |
 | `estotestit.sh` | ympäristömuuttujina: `AJO_CT`, `KOHDE_CT`, `AJO_IP`, `KOHDE_IP`, `VALITTAJA_PORTTI`, `KIELLETTY_122`, `REITITIN`, `TAILNET`, `HAKUKONTTI`, `ISANTA` (suositus: myös `INTERNET_IP`) |
 | `puhdas.sh` | `--ajo CT`, `--kohde CT`, `AJOSILTA`, `KOHDESILTA` |
 | `nollaa.sh` | `--ajo CT`, `--kohde CT`, `AJOSILTA`, `KOHDESILTA`, `AJO_IP`, `AJO_GW`, `KOHDE_IP`, `KOHDE_GW`, `INTERNET_TESTI` |
