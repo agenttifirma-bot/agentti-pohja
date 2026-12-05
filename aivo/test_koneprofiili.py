@@ -398,6 +398,12 @@ class TestNmapXml(unittest.TestCase):
             '<?xml version="1.0"?><nmaprun><![CDATA[x]]></nmaprun>',
             '<?xml version="1.0"?><!-- <!ENTITY piilossa "x"> --><nmaprun/>',
             '<?xml version="1.0"?><!-- avoin kommentti <nmaprun/>',
+            # Tarkastajan esimerkki (PR #542): PI:n sisainen kommentin aloitus ei saa piilottaa julistusta.
+            '<?x <!-- ?><!DOCTYPE nmaprun SYSTEM "http://203.0.113.9/d.dtd"><!-- --> <nmaprun/>',
+            '<?x <!-- ?><!DOCTYPE nmaprun PUBLIC "-//x//y" "http://203.0.113.9/d.dtd"><!-- --><nmaprun/>',
+            '<?x <!-- ?><nmaprun><![CDATA[x]]><!-- --></nmaprun>',
+            '<?xml version="1.0"?><nmaprun><?x <!-- ?><![CDATA[x]]><!-- --></nmaprun>',
+            '<?x avoin PI <nmaprun/>',
         ]
         for syote in hyokkaykset:
             with self.subTest(syote=syote[:60]):
@@ -405,6 +411,11 @@ class TestNmapXml(unittest.TestCase):
                 self.assertEqual(p["lahteet"], [])
                 self.assertEqual(p["palvelut"], [])
                 self.assertTrue(any("syote hylatty" in h for h in p["huomiot"]), p["huomiot"])
+
+    def test_kommentti_ja_pi_sallitaan(self):
+        # Kommentin sisainen PI ja PI:n sisainen kommentin aloitus ovat kelvollista XML:aa.
+        p = kp.jasenna('<?xml version="1.0"?><!-- <?x ?> --><?y <!-- ?><!DOCTYPE nmaprun><nmaprun/>')
+        self.assertEqual(p["lahteet"], ["nmap-xml"])
 
     def test_entiteettipommi_ei_laajene(self):
         pommi = ('<?xml version="1.0"?><!DOCTYPE nmaprun [<!ENTITY a "' + "x" * 10 + '">'
@@ -512,6 +523,17 @@ class TestFfufJson(unittest.TestCase):
         p = kp.jasenna(syote)
         self.assertIn("syote katkaistu %d merkkiin" % kp.RAJA_SYOTE, p["huomiot"])
         self.assertEqual(p["lahteet"], [])
+
+    def test_pitka_url_rajataan_polussa(self):
+        # Tarkastajan loydos 3 (PR #542): url saa olla 4096 merkkia, mutta polku rajataan RAJA_ARVO-mittaan.
+        url = "http://palvelin.example/" + "a" * 4000
+        p = kp.jasenna(json.dumps({"results": [{"status": 200, "url": url},
+                                               {"status": 200, "url": url + "?avain=salainen"}]}))
+        self.assertEqual(p["lahteet"], ["ffuf-json"])
+        self.assertTrue(p["polut"])
+        for x in p["polut"]:
+            self.assertLessEqual(len(x["polku"]), kp.RAJA_ARVO)
+        self.assertNotIn("salainen", kp.json_teksti(p))
 
     def test_alkioraja(self):
         syote = json.dumps({"results": [{"status": 200, "url": "http://palvelin.example/%d" % i}

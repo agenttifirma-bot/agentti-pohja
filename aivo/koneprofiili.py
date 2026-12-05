@@ -222,8 +222,6 @@ def _loki(teksti, profiili):
 
 
 # --- nmap-XML -------------------------------------------------------------------------------------------
-_KOMMENTTI = re.compile(r"<!--.*?-->", re.S)
-_JULISTUS = re.compile(r"<!")
 _SALLITTU_DOCTYPE = re.compile(r"<!DOCTYPE\s+nmaprun\s*>")
 _FFUF_TUNNISTE = re.compile(r'"(?:results|commandline)"\s*:')
 _NMAP_TILAT = frozenset(("open", "closed", "filtered", "unfiltered", "open|filtered", "closed|filtered"))
@@ -233,19 +231,40 @@ def _xml_turvallinen(teksti):
     """None, jos syote kelpaa jasennettavaksi; muuten hylkayksen syy (lyhyt, ei syotteen sisaltoa).
 
     Entiteetit ja ulkoiset viitteet estetaan jo ennen jasennysta (entiteettipommi, XXE): sallittuja
-    <!-alkuisia rakenteita ovat vain kommentit ja tasmalleen <!DOCTYPE nmaprun> ilman sisaosaa."""
+    <!-alkuisia rakenteita ovat vain kommentit ja tasmalleen <!DOCTYPE nmaprun> ilman sisaosaa.
+
+    Syote kaydaan lapi vasemmalta oikealle yhdella tokenisoivalla lapikaynnilla: kommentti (<!-- -->)
+    ja processing instruction (<? ?>) ohitetaan kokonaisina siita kohdasta, jossa ne alkavat. Nain
+    PI:n sisalla oleva '<!--' ei voi aloittaa kommenttia, joka nielisi perassa olevan julistuksen
+    (PR #542, tarkastajan loydos). Attribuuttiarvoissa ja tekstissa raaka '<' ei ole sallittu XML:ssa,
+    joten jokainen muu '<' aloittaa elementin tai julistuksen."""
     if "<!ENTITY" in teksti.upper():
         return "entiteettijulistus"
-    ilman = _KOMMENTTI.sub("", teksti)
-    if "<!--" in ilman:
-        return "katkennut kommentti"
     doctypeja = 0
-    for m in _JULISTUS.finditer(ilman):
-        if not _SALLITTU_DOCTYPE.match(ilman, m.start()):
-            return "DOCTYPE-sisaosa, SYSTEM/PUBLIC tai muu julistus"
-        doctypeja += 1
-    if doctypeja > 1:
-        return "useita DOCTYPE-julistuksia"
+    i = teksti.find("<")
+    while i != -1:
+        if teksti.startswith("<!--", i):
+            loppu = teksti.find("-->", i + 4)
+            if loppu == -1:
+                return "katkennut kommentti"
+            i = teksti.find("<", loppu + 3)
+            continue
+        if teksti.startswith("<?", i):
+            loppu = teksti.find("?>", i + 2)
+            if loppu == -1:
+                return "katkennut processing instruction"
+            i = teksti.find("<", loppu + 2)
+            continue
+        if teksti.startswith("<!", i):
+            m = _SALLITTU_DOCTYPE.match(teksti, i)
+            if not m:
+                return "DOCTYPE-sisaosa, SYSTEM/PUBLIC tai muu julistus"
+            doctypeja += 1
+            if doctypeja > 1:
+                return "useita DOCTYPE-julistuksia"
+            i = teksti.find("<", m.end())
+            continue
+        i = teksti.find("<", i + 1)
     return None
 
 
