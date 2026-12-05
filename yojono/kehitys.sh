@@ -105,8 +105,9 @@ testaa() {
     # Havainto 1.11. (laatutarkkailu): `test`-paketti voi ratketa ajurin hakemistoon (PYTHONPATH tai tyohakemisto), jolloin
     # kloonin testit eivat aja ja raportti nayttaa vihreaa vaaran sarjan perusteella. Siksi: ajurin polku pois ymparistosta,
     # ajo kloonin juuressa ja tarkistus, etta jokainen ladattu testimoduuli sijaitsee kloonin sisalla.
+    # Aikaraja 900 s (4.12.2026): agentti-pohjan oma sarja kesti noin 561 s, joten 600 s jatti liian pienen pelivaran.
     ( unset PYTHONPATH PYTHONHOME; cd "$KLOONI" || exit 1
-      timeout 600 python3 -B -c "$PY_TESTAA" )
+      timeout 900 python3 -B -c "$PY_TESTAA" )
   fi
 }
 # Punaisen ajon tiedot (itsesuunnittelu 15.11.: raportissa oli vain `tail -n 3`, joten kaatunutta testia ei voitu nimetaa jalkikateen).
