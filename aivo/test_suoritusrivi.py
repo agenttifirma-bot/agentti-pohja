@@ -140,6 +140,59 @@ class Jumikohta(unittest.TestCase):
         self.assertNotIn("salainen", json.dumps(r))
 
 
+def _jakso_suoraan(jono):
+    """Vertailutoteutus: kokeillaan jokainen k suoraan (O(n^2))."""
+    n = len(jono)
+    for k in range(1, n):
+        if all(jono[i] == jono[i - k] for i in range(k, n)):
+            return k
+    return None
+
+
+class _Laskuri:
+    """Allekirjoituksen korvike, joka laskee vertailut."""
+    vertailut = 0
+
+    def __init__(self, arvo):
+        self.arvo = arvo
+
+    def __eq__(self, muu):
+        _Laskuri.vertailut += 1
+        return self.arvo == muu.arvo
+
+    def __ne__(self, muu):
+        _Laskuri.vertailut += 1
+        return self.arvo != muu.arvo
+
+    __hash__ = None
+
+
+class Jakso(unittest.TestCase):
+    def test_sama_tulos_kuin_suora_haku(self):
+        import random
+        satunnainen = random.Random(534)
+        tapaukset = [[], ["a"], ["a", "a"], ["a", "b"], list("abab"), list("abcab"), list("aabaab"), list("abaabab")]
+        for _ in range(3000):
+            n = satunnainen.randint(0, 14)
+            aakkosto = "ab" if satunnainen.random() < 0.7 else "abc"
+            tapaukset.append([satunnainen.choice(aakkosto) for _ in range(n)])
+        for jono in tapaukset:
+            self.assertEqual(sr._jakso(jono), _jakso_suoraan(jono), "".join(jono))
+
+    def test_pahin_tapaus_lineaarinen(self):
+        # Tarkastajan huomio 5.12.2026: vanha haku teki tassa noin n^2/2 vertailua (n=10 000: ~5e7, mitattu 3,5 s).
+        n = sr.RAJA_TULOSTEET
+        jono = [_Laskuri("x")] * (n - 1) + [_Laskuri("y")]
+        _Laskuri.vertailut = 0
+        self.assertIsNone(sr._jakso(jono))
+        self.assertLess(_Laskuri.vertailut, 4 * n)
+
+    def test_jumikohta_pahin_tapaus(self):
+        n = sr.RAJA_TULOSTEET
+        t = ["x\ny"] + ["x"] * (n - 2) + ["y"]
+        self.assertEqual(sr.jumikohta(t), {"pituus": n - 1, "alku": 1, "kuvio": "vaihteleva"})
+
+
 class Kirjoita(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()

@@ -15,6 +15,10 @@ muotoa vasten (tunnukset, luvut, kiinteat arvot), joten vapaata tekstia ei mahdu
 nimeavat kentan mutta eivat toista arvoa.
 
 Moduuli ei ole viela kytketty ajuriin (oma myohempi tehtava). Vain stdlib.
+
+Kytkentaehto: kirjoita() torjuu symbolisen linkin vain polun viimeisessa osassa (O_NOFOLLOW). Jos ajuri ajaa
+moduulia rootina, asennuksen pitaa varmistaa, etta ylemmat kansiot (esim. /var/lib/aivo-agentit) omistaa root
+eika niihin voi kirjoittaa ryhma tai muut; muuten muu kayttaja voisi vaihtaa kansion linkiksi.
 """
 import hashlib
 import json
@@ -186,12 +190,20 @@ def _tiivisteet(tuloste):
 
 
 def _jakso(allekirjoitukset):
-    """Lyhin jakso k < n, jolla jono toistaa k:n mittaista kuviota (loppu saa jaada vajaaksi); None jos ei ole."""
+    """Lyhin jakso k < n, jolla jono toistaa k:n mittaista kuviota (loppu saa jaada vajaaksi); None jos ei ole.
+
+    Lasketaan KMP-etuliitefunktiolla ajassa O(n): lyhin jakso on n - pisin aito reuna (alku, joka on myos loppu)."""
     n = len(allekirjoitukset)
-    for k in range(1, n):
-        if all(allekirjoitukset[i] == allekirjoitukset[i - k] for i in range(k, n)):
-            return k
-    return None
+    reuna = [0] * n
+    for i in range(1, n):
+        j = reuna[i - 1]
+        while j and allekirjoitukset[i] != allekirjoitukset[j]:
+            j = reuna[j - 1]
+        if allekirjoitukset[i] == allekirjoitukset[j]:
+            j += 1
+        reuna[i] = j
+    k = n - reuna[-1] if n else 0
+    return k if 0 < k < n else None
 
 
 def jumikohta(tulosteet):
@@ -205,8 +217,9 @@ def jumikohta(tulosteet):
     kuvio on "ei" (ei jaksoa), "toisto:k" (jakson tulosteet toistavat k komennon kuviota, esim. toisto:1 = sama
     tuloste joka kerta) tai "vaihteleva" (ei toistuvaa kuviota, myos yhden komennon jakso). Kuvio kuvaa koko jaksoa:
     yksikin poikkeava tuloste jakson sisalla tekee siita vaihtelevan. Komennon allekirjoitus on sen rivien
-    tiivistejoukko, joten rivien jarjestys ja toisto komennon sisalla eivat vaikuta. Kustannus O(n^2) pahimmillaan
-    (RAJA_TULOSTEET komentoa noin 2-3 s). Komentoja tai tulosteita ei palauteta.
+    tiivistejoukko, joten rivien jarjestys ja toisto komennon sisalla eivat vaikuta. Kustannus on lineaarinen
+    tulosteiden yhteispituuteen nahden (kuvion haku O(n)); suurin osa ajasta kuluu sha256-tiivisteisiin, joten
+    ajurikytkennassa aikaraja mitataan oikeilla tulosteilla. Komentoja tai tulosteita ei palauteta.
     """
     if not isinstance(tulosteet, (list, tuple)) or len(tulosteet) > RAJA_TULOSTEET:
         raise SuoritusriviVirhe("kelvoton tulosteet")
