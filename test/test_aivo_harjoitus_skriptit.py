@@ -176,6 +176,15 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                 self.assertIn("--kuiva", r.stdout + r.stderr)
                 self.assertNotIn("KUIVA +", r.stdout + r.stderr)
 
+    def test_nimipalvelin_vain_nft_saannon_sallima(self):
+        # luo-ajoverkko.sh:n asennusikkuna sallii nimipalvelun vain osoitteeseen 9.9.9.9:53.
+        # Muu NIMIPALVELIN rikkoisi apt-get updaten hiljaa, joten skripti kieltaytyy ennen mitaan muuta.
+        ymparisto = dict(SKRIPTIT["luo-ajokontti.sh"][1], NIMIPALVELIN="198.51.100.53")
+        r = self.aja("luo-ajokontti.sh", ["--ajo", "124", "--kuiva"], ymparisto)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("NIMIPALVELIN", r.stdout + r.stderr)
+        self.assertNotIn("KUIVA +", r.stdout + r.stderr)
+
     def test_tuntematon_valitsin_kaatuu(self):
         for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
             with self.subTest(nimi=nimi):

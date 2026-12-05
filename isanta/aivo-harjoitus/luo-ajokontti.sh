@@ -23,6 +23,9 @@ tarkista_ct_numero "$CT"
 [[ $AJO_IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || { echo "AJO_IP muotoa a.b.c.d/nn"; exit 2; }
 IP=${AJO_IP%/*}
 NIMIPALVELIN=${NIMIPALVELIN:-9.9.9.9}
+# luo-ajoverkko.sh:n asennusikkuna sallii nimipalvelun vain osoitteeseen 9.9.9.9:53 (nft-saanto).
+# Muu arvo rikkoisi apt-get updaten hiljaa, joten se hylataan heti.
+[ "$NIMIPALVELIN" = 9.9.9.9 ] || { echo "NIMIPALVELIN: vain 9.9.9.9 (luo-ajoverkko.sh:n nft-saanto sallii vain sen)"; exit 2; }
 IKKUNA=${IKKUNA:-1h}
 TYOKALUT=${TYOKALUT:-nmap ffuf curl jq python3 netcat-openbsd dnsutils ca-certificates}
 LEVY_GT=${LEVY_GT:-16}
