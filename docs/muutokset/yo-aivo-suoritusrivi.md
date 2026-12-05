@@ -1,0 +1,1 @@
+- aivo: uusi moduuli `aivo/suoritusrivi.py` (R2): harjoitusajon suoritusrivi tarkistetuin kentin, jumikohta tulosterivien sha256-tiivisteistä ja kirjoitus JSON-riviksi (kansio 0700, tiedosto 0600, ei symbolisia linkkejä). Ei vielä kytketty ajuriin.
