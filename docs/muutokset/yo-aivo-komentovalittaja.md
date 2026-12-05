@@ -1,0 +1,1 @@
+- aivo: uusi komentovalittaja (aivo/komentovalittaja.py, vain stdlib) ajokonttiin: komento eri kayttajana omassa prosessiryhmassaan, aikaraja 1-600 s lopettaa koko ryhman, tuloste rajataan 1 MiB:iin, kertakayttoinen nollaustunniste; ei viela kytketty Aivon silmukkaan (suunnitelma aivo-oppimistiimi-rakennus.md, vaihe 2).
