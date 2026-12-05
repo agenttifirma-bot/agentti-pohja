@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 SKEEMA = 1
 OLETUSPOLKU = "/var/lib/aivo-agentit/suoritus/rivit.jsonl"
 
-VALMIS_VAITE = "valmis-väite"
+VALMIS_VAITE = "valmis-v\u00e4ite"
 LOPPUTULOKSET = ("ratkaistu", VALMIS_VAITE, "umpikuja", "virhe")
 MAARAT = ("askeleet", "mallikutsut", "komennot", "epaonnistuneet_komennot", "aikakatkaisut",
           "virheelliset_lohkot", "toistosuoja", "haut", "tiivistykset", "jatkokerrat")
@@ -44,15 +44,18 @@ RAJA_TULOSTE = 256 * 1024       # jumikohta(): merkkia komentoa kohden (loppu ja
 RAJA_RIVI = 8192                # tavua kirjoitettua rivia kohden
 
 TUNNUS_RE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+SYY_RE = re.compile(r"[a-z][a-z_-]{0,23}")        # raja:<syy>, ei numeroita (ei heksamuotoista tekstia)
 COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
 ROOLI_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
-MALLI_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+# Mallinimi: pienaakkoset, enintaan kaksi /-erotinta (openrouter/tekija/malli). Ei isoja kirjaimia eika vapaata tekstia.
+MALLI_RE = re.compile(r"[a-z0-9][a-z0-9._:-]{0,47}(?:/[a-z0-9][a-z0-9._:-]{0,47}){0,2}")
 AIKA_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
 KUVIO_RE = re.compile(r"ei|vaihteleva|toisto:[1-9][0-9]{0,4}")
 # Osoitteen nakoiset arvot: IPv4 (pisteilla tai viivoilla, esim. ip-10-0-0-5), IPv6, URL tai verkkotunnus.
 IPV4_RE = re.compile(r".*\d{1,3}([.-])\d{1,3}\1\d{1,3}\1\d{1,3}.*", re.S)
 IPV6_RE = re.compile(r".*[0-9A-Fa-f]*::[0-9A-Fa-f]*.*|(.*[0-9A-Fa-f]{1,4}:){3,}.*", re.S)
-URL_RE = re.compile(r".*(://|^www\.|\.(com|net|org|fi|io|local|lan)(/.*)?$).*", re.S | re.I)
+# Verkkotunnus: kirjain, piste ja kirjain (esim. kohde.internal). Mallien versiot (qwen2.5, gpt-4.1) eivat osu.
+URL_RE = re.compile(r".*(?:://|[A-Za-z]\.[A-Za-z]).*", re.S)
 
 
 class SuoritusriviVirhe(ValueError):
@@ -105,7 +108,7 @@ def _lopputulos(arvo):
     if arvo in LOPPUTULOKSET:
         return arvo
     if arvo.startswith("raja:"):
-        _tunnus(arvo[len("raja:"):], "lopputulos")
+        _tunnus(arvo[len("raja:"):], "lopputulos", SYY_RE)
         return arvo
     raise SuoritusriviVirhe("kelvoton lopputulos")
 
@@ -113,7 +116,8 @@ def _lopputulos(arvo):
 def _versio(arvo):
     if not isinstance(arvo, dict) or set(arvo) - set(VERSIO_AVAIMET):
         raise SuoritusriviVirhe("kelvoton versio")
-    mallit = arvo.get("mallit") or {}
+    mallit = arvo.get("mallit")
+    mallit = {} if mallit is None else mallit
     if not isinstance(mallit, dict) or len(mallit) > RAJA_MALLIT:
         raise SuoritusriviVirhe("kelvoton versio.mallit")
     sarja = arvo.get("sarja")
@@ -168,7 +172,7 @@ def rakenna(versio, kohde, lopputulos, maarat=None, jumikohta=None, kulu_eur=0.0
 
 def tarkista(rivi):
     """Tarkistaa valmiin rivin uudelleen (esim. ennen kirjoitusta). Palauttaa normalisoidun kopion."""
-    if not isinstance(rivi, dict) or set(rivi) != set(RIVI_AVAIMET) or rivi["skeema"] != SKEEMA:
+    if not isinstance(rivi, dict) or set(rivi) != set(RIVI_AVAIMET) or type(rivi["skeema"]) is not int or rivi["skeema"] != SKEEMA:
         raise SuoritusriviVirhe("kelvoton rivi")
     return rakenna(rivi["versio"], rivi["kohde"], rivi["lopputulos"], rivi["maarat"], rivi["jumikohta"],
                    rivi["kulu_eur"], rivi["kesto_s"], aika=rivi["aika"])
@@ -182,9 +186,9 @@ def _tiivisteet(tuloste):
 
 
 def _jakso(allekirjoitukset):
-    """Lyhin toistojakso k, jolla jono on k:n mittaisen kuvion toistoa; None jos toistoa ei ole."""
+    """Lyhin jakso k < n, jolla jono toistaa k:n mittaista kuviota (loppu saa jaada vajaaksi); None jos ei ole."""
     n = len(allekirjoitukset)
-    for k in range(1, n // 2 + 1):
+    for k in range(1, n):
         if all(allekirjoitukset[i] == allekirjoitukset[i - k] for i in range(k, n)):
             return k
     return None
@@ -199,7 +203,10 @@ def jumikohta(tulosteet):
 
     Palauttaa {"pituus", "alku", "kuvio"}: alku on jakson ensimmaisen komennon indeksi (0, jos jaksoa ei ole);
     kuvio on "ei" (ei jaksoa), "toisto:k" (jakson tulosteet toistavat k komennon kuviota, esim. toisto:1 = sama
-    tuloste joka kerta) tai "vaihteleva" (ei toistuvaa kuviota, myos yhden komennon jakso). Komentoja tai tulosteita ei palauteta.
+    tuloste joka kerta) tai "vaihteleva" (ei toistuvaa kuviota, myos yhden komennon jakso). Kuvio kuvaa koko jaksoa:
+    yksikin poikkeava tuloste jakson sisalla tekee siita vaihtelevan. Komennon allekirjoitus on sen rivien
+    tiivistejoukko, joten rivien jarjestys ja toisto komennon sisalla eivat vaikuta. Kustannus O(n^2) pahimmillaan
+    (RAJA_TULOSTEET komentoa noin 2-3 s). Komentoja tai tulosteita ei palauteta.
     """
     if not isinstance(tulosteet, (list, tuple)) or len(tulosteet) > RAJA_TULOSTEET:
         raise SuoritusriviVirhe("kelvoton tulosteet")
@@ -226,7 +233,9 @@ def jumikohta(tulosteet):
 
 
 def _avaa_kansio(kansio):
-    """Luo kansion 0700 (vain viimeinen osa) ja avaa sen seuraamatta symbolista linkkia."""
+    """Luo kansion 0700 (vain viimeinen osa) ja avaa sen seuraamatta symbolista linkkia.
+
+    O_NOFOLLOW koskee vain viimeista osaa: ylemmat kansiot (esim. /var/lib/aivo-agentit) ovat asennuksen vastuulla."""
     try:
         os.mkdir(kansio, 0o700)
     except FileExistsError:
@@ -234,7 +243,7 @@ def _avaa_kansio(kansio):
     except OSError as e:
         raise SuoritusriviVirhe("kansiota ei voi luoda (%s)" % type(e).__name__)
     try:
-        dfd = os.open(kansio, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        dfd = os.open(kansio, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as e:
         raise SuoritusriviVirhe("kansiota ei voi avata (%s)" % type(e).__name__)
     try:
@@ -264,7 +273,8 @@ def kirjoita(polku, rivi):
     dfd = _avaa_kansio(kansio)
     try:
         try:
-            fd = os.open(nimi, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+            fd = os.open(nimi, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         0o600, dir_fd=dfd)    # O_NONBLOCK: FIFO ei jumita ennen S_ISREG-tarkistusta
         except OSError as e:
             raise SuoritusriviVirhe("tiedostoa ei voi avata (%s)" % type(e).__name__)
     finally:

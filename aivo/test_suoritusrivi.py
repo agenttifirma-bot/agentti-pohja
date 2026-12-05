@@ -50,7 +50,7 @@ class Rakenna(unittest.TestCase):
                 rivi(kohde=arvo)
 
     def test_osoitteen_nakoinen_kohde_hylataan(self):
-        for arvo in ("10.0.0.5", "sarja:10.0.0.5", "sarja:ip-10-0-0-5", "http://kohde", "sarja:fe80::1",
+        for arvo in ("192.0.2.5", "sarja:192.0.2.5", "sarja:ip-192-0-2-5", "http://kohde", "sarja:fe80::1",
                      "https://example.com/x", "kohde.example.com", "sarja:a.b.fi"):
             with self.subTest(arvo=arvo), self.assertRaises(SuoritusriviVirhe) as k:
                 rivi(kohde=arvo)
@@ -58,12 +58,27 @@ class Rakenna(unittest.TestCase):
 
     def test_versio_tarkistetaan(self):
         for v in ({**VERSIO, "commit": "xyz"}, {**VERSIO, "profiili": "a b"}, {**VERSIO, "ylimaarainen": 1},
-                  {**VERSIO, "mallit": {"rooli": "http://10.0.0.1/malli"}}, {**VERSIO, "sarja": "1.2.3.4"},
+                  {**VERSIO, "mallit": {"rooli": "http://203.0.113.1/malli"}}, {**VERSIO, "sarja": "1.2.3.4"},
                   {**VERSIO, "mallit": {"Rooli": "m"}}):
             with self.subTest(v=v), self.assertRaises(SuoritusriviVirhe):
                 rivi(versio=v)
         self.assertEqual(rivi(versio={**VERSIO, "mallit": {"tekija": "openrouter/qwen-2.5:7b"}})
                          ["versio"]["mallit"], {"tekija": "openrouter/qwen-2.5:7b"})
+
+    def test_mallinimi_ei_paasta_vapaata_tekstia(self):
+        for m in ("root:x:0:0:root:/root:/bin/bash", "FLAG-abc123/salainen_lippu", "kohde.internal/admin",
+                  "evil.xyz", "Iso-Kirjain", "a b", "x/y/z/w", "malli\n"):
+            with self.subTest(m=m), self.assertRaises(SuoritusriviVirhe):
+                rivi(versio={**VERSIO, "mallit": {"tekija": m}})
+        for m in ("deepseek-pro", "qwen-coder", "openrouter/deepseek/deepseek-chat", "gpt-4.1-mini", "qwen2.5:7b"):
+            with self.subTest(m=m):
+                self.assertEqual(rivi(versio={**VERSIO, "mallit": {"tekija": m}})["versio"]["mallit"]["tekija"], m)
+
+    def test_raja_syy_ilman_numeroita(self):
+        with self.assertRaises(SuoritusriviVirhe):
+            rivi(lopputulos="raja:flag-3f9a2b")
+        with self.assertRaises(SuoritusriviVirhe):
+            rivi(versio={**VERSIO, "mallit": []})
 
     def test_maarat_ja_luvut(self):
         for m in ({"askeleet": -1}, {"askeleet": True}, {"askeleet": 1.5}, {"tuntematon": 1},
@@ -101,6 +116,10 @@ class Jumikohta(unittest.TestCase):
     def test_vuorotteleva_kuvio(self):
         t = ["x", "y", "x", "y", "x", "y"]
         self.assertEqual(sr.jumikohta(t), {"pituus": 4, "alku": 2, "kuvio": "toisto:2"})
+
+    def test_pariton_vuorottelu(self):
+        t = ["x", "y", "x", "y", "x"]
+        self.assertEqual(sr.jumikohta(t), {"pituus": 3, "alku": 2, "kuvio": "toisto:2"})
 
     def test_ei_jumia(self):
         self.assertEqual(sr.jumikohta(["a", "b", "c"]), {"pituus": 0, "alku": 0, "kuvio": "ei"})
@@ -201,10 +220,16 @@ class Kirjoita(unittest.TestCase):
         with self.assertRaises(SuoritusriviVirhe):
             sr.kirjoita(self.polku, r)
         r = rivi()
-        r["kohde"] = "10.0.0.5"
+        r["kohde"] = "192.0.2.5"
         with self.assertRaises(SuoritusriviVirhe):
             sr.kirjoita(self.polku, r)
         self.assertFalse(os.path.exists(self.polku))
+
+    def test_fifo_hylataan_jumittamatta(self):
+        os.mkdir(os.path.dirname(self.polku), 0o700)
+        os.mkfifo(self.polku, 0o600)
+        with self.assertRaises(SuoritusriviVirhe):
+            sr.kirjoita(self.polku, rivi())
 
     def test_kelvoton_polku(self):
         with self.assertRaises(SuoritusriviVirhe):
