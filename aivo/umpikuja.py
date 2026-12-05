@@ -1,4 +1,4 @@
-"""Umpikujan tunnistin mallireititykselle (suunnitelma aivo-rakennus-2 §9, A1227; rakennus-3 R6).
+"""Umpikujan tunnistin mallireititykselle (suunnitelma aivo-rakennus-2 osa 9, A1227; rakennus-3 R6).
 
 Tunnistaa koodilla, milloin agenttiajo ei etene, ennen kuin silmukka katkaisee ajon toistorajaan.
 Moduuli palauttaa vain paatoksen ("jatka" tai "nosta" ja syyn). Se EI valitse mallia, EI kutsu mallia
@@ -21,7 +21,7 @@ Saannot:
     lasketaan askeliksi ilman uutta havaintoa.
   - Toisto tarkistetaan ensin; muuten "jatka".
 
-Reunaehto (§9, `sensuroimattomat.py`, A1132): Hermesia (sensuroimaton malli) ei yhdisteta muihin
+Reunaehto (osa 9, `sensuroimattomat.py`, A1132): Hermesia (sensuroimaton malli) ei yhdisteta muihin
 malleihin samassa vastauksessa. Nosto vahvimmalle mallille tehdaan aina erillisena mallikutsuna, joten
 yksi vastaus tulee aina yhdelta mallilta. Kulut kulkevat ZDR-reitin ja yhteisen paivakaton kautta;
 tama moduuli ei muuta mitaan rajaa, kattoa eika ZDR-asetusta.
