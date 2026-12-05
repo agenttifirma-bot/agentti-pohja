@@ -180,7 +180,7 @@ class TestTarkastajanLoydokset(unittest.TestCase):
             self.assertEqual((p["http"]["tila"], p["polut"], p["palvelut"]), (None, [], []))
 
     def test_otsikon_avain_tarkistetaan(self):
-        for avain in ("a\udcff", "x" * 100000, "Iso-Kirjain"):
+        for avain in ("a\udcff", "x" * 100000, "Iso-Kirjain", "a: \udcff", "a: " + "x" * 300000, "set-cookie: x"):
             p = kp.jasenna("x", profiili={"http": {"tila": 200, "palvelin": None, "otsikot": {avain: "b"}}})
             kp.json_teksti(p).encode("utf-8")
             self.assertEqual(p["http"]["otsikot"], {})
@@ -231,6 +231,11 @@ class TestTarkastajanLoydokset(unittest.TestCase):
         p2 = kp.jasenna(rivi)
         self.assertEqual(p2["polut"][0]["polku"], "/a?" + kp.PEITETTY)
         self.assertNotIn("KEKSITTY", kp.json_teksti(p) + kp.json_teksti(p2))
+
+    def test_tuodun_polun_kysely_peitetaan(self):
+        p = kp.jasenna("x", profiili={"polut": [{"metodi": "GET", "polku": "/a?token=KEKSITTY",
+                                                  "tila": 200, "toimi": True}]})
+        self.assertEqual(p["polut"][0]["polku"], "/a?" + kp.PEITETTY)
 
     def test_unicode_numerot_eivat_ole_portteja(self):
         self.assertEqual(kp.jasenna("\uff12\uff12/tcp open ssh")["palvelut"], [])

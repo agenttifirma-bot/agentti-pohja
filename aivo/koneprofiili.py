@@ -47,6 +47,7 @@ _OTSIKKO = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]{0,63}):\s*(.*)")
 # host ident user [aika] "METODI polku HTTP/x" tila koko ...
 _LOKIRIVI = re.compile(
     r'\S+\s+\S+\s+\S+\s+\[[^\]]{1,64}\]\s+"([A-Z]{3,10})\s+(\S{1,2048})(?:\s+HTTP/[0-9.]{1,3})?"\s+([0-9]{3})(?:\s.*)?')
+_OTSIKKONIMI = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")   # tuodun profiilin otsikkoavain
 _VERSIO = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
 # Turvaotsikot, joiden puuttuminen kirjataan havainnoksi (pienin kirjaimin).
@@ -65,6 +66,13 @@ RAJA_TUODUT_HUOMIOT = RAJA_HUOMIOT // 2   # loput jaavat taman ajon huomioille
 def _lyhenna(arvo):
     arvo = "".join(c if c.isprintable() else "?" for c in arvo)
     return arvo[:RAJA_ARVO]
+
+
+def _peita_kysely(polku):
+    """Kyselymerkkijono (?...) voi sisaltaa tunnisteita: polkuun jaa vain sen paikka."""
+    if "?" in polku and not polku.endswith("?" + PEITETTY):
+        polku = polku.split("?", 1)[0] + "?" + PEITETTY
+    return _lyhenna(polku)
 
 
 def tyhja_profiili():
@@ -179,11 +187,7 @@ def _loki(teksti, profiili):
         if not m:
             ohitettu += 1
             continue
-        # Kyselymerkkijono (?...) voi sisaltaa tunnisteita: polkuun jaa vain sen paikka.
-        polku = m.group(2)
-        if "?" in polku:
-            polku = polku.split("?", 1)[0] + "?" + PEITETTY
-        metodi, polku, tila = m.group(1), _lyhenna(polku), int(m.group(3))
+        metodi, polku, tila = m.group(1), _peita_kysely(m.group(2)), int(m.group(3))
         avain = (polku, metodi)
         if avain not in polut and len(polut) >= RAJA_ALKIOT:
             _huomio(profiili, "polkuja yli %d, loput ohitettu" % RAJA_ALKIOT)
@@ -256,7 +260,10 @@ def _tuo_profiili(profiili, tulos):
             continue
         for alkio in arvo[:RAJA_ALKIOT]:
             if _kelpaa(alkio, kentat) and (avain != "polut" or alkio["toimi"] == (200 <= alkio["tila"] < 400)):
-                tulos[avain].append({k: _lyhenna(v) if type(v) is str else v for k, v in alkio.items()})
+                uusi = {k: _lyhenna(v) if type(v) is str else v for k, v in alkio.items()}
+                if avain == "polut":
+                    uusi["polku"] = _peita_kysely(alkio["polku"])
+                tulos[avain].append(uusi)
             else:
                 pois += 1
     lahteet = profiili.get("lahteet")
@@ -267,7 +274,7 @@ def _tuo_profiili(profiili, tulos):
         tila, palvelin, otsikot = http.get("tila"), http.get("palvelin"), http.get("otsikot")
         if (tila is None or _http_tila(tila)) and _teksti_tai_none(palvelin) and type(otsikot) is dict \
                 and len(otsikot) <= 100 and all(type(k) is str and type(v) is str for k, v in otsikot.items()) \
-                and all(_OTSIKKO.fullmatch(k + ": x") and k == k.lower() for k in otsikot):
+                and all(_OTSIKKONIMI.fullmatch(k) for k in otsikot):
             tulos["http"] = {"tila": tila, "palvelin": None if palvelin is None else _lyhenna(palvelin),
                              "otsikot": {k: PEITETTY if k in PEITETTAVAT else _lyhenna(v)
                                          for k, v in sorted(otsikot.items())}}
