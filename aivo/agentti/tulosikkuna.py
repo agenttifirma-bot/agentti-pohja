@@ -19,9 +19,9 @@ Tiivistys koskee vain tyokalutuloksia: muut viestit (tehtava, mallin vastaukset)
 Tiivistetty rivi ei sisalla tulosteen tekstia. Siihen tulee vain:
   * komento: tyokalun nimi ja argumentit JSON-muodossa edeltavasta mallin vastauksesta, enintaan
     KOMENTO_MAX (200) merkkia;
-  * paluukoodi ja lokiviite vain KOMENTOTYOKALU-kutsulle: sen tuloksen alun riveilta "paluukoodi: N" ja
-    "loki: ajot/<askel>.txt" (tarkka muoto, fullmatch). Kytkennan PR:n komentotyokalu kirjoittaa nama rivit
-    tuloksen alkuun ennen komennon tulostetta. Muilla tyokaluilla (lue, kirjoita, ...) tulos on vapaata dataa,
+  * paluukoodi ja lokiviite vain KOMENTOTYOKALU-kutsulle: sen tuloksen kiinteilta riveilta 1 "paluukoodi: N"
+    ja 2 "loki: ajot/<askel>.txt" (tarkka muoto, fullmatch; muualla olevia riveja ei lueta). Kytkennan PR:n
+    komentotyokalu kirjoittaa nama rivit tuloksen alkuun ennen komennon tulostetta. Muilla tyokaluilla (lue, kirjoita, ...) tulos on vapaata dataa,
     josta kohde voisi vaarentaa rivit, joten niille paluukoodi on "-" eika lokiviitetta ole.
 Rajoite: komento on mallin argumentit (enintaan 200 merkkia). Jos malli on kopioinut aiemman tuloksen tekstia
 argumenttiin (esim. kirjoita/sisalto), sita voi nakya rivilla; taman tuloksen omaa tulostetta rivilla ei ole.
@@ -51,7 +51,6 @@ OLETUS_SAILYTA = 6
 KOMENTO_MAX = 200
 DATA_ALKU = "<<<DATA tunnus="        # silmukka._kehys
 TIIVISTETTY = "[tiivistetty tulos]"
-OTSAKE_RIVEJA = 5                    # paluukoodi ja lokiviite etsitaan vain tulosteen alusta
 
 PALUUKOODI_RE = re.compile(r"paluukoodi: (-?[0-9]{1,6})")
 LOKI_RE = re.compile(r"loki: (ajot/[0-9]{1,6}\.txt)")
@@ -112,19 +111,14 @@ def _komento(kutsu) -> str:
 
 
 def _tila_ja_loki(sisalto):
-    rivit = sisalto.split("\n")
-    sisus = rivit[1:1 + OTSAKE_RIVEJA]          # rivi 0 on kehyksen alku
-    paluukoodi = None
-    loki = None
-    for r in sisus:
-        r = r.strip()
-        m = PALUUKOODI_RE.fullmatch(r)
-        if m and paluukoodi is None:
-            paluukoodi = m.group(1)
-        m = LOKI_RE.fullmatch(r)
-        if m and loki is None:
-            loki = m.group(1)
-    return paluukoodi or "-", loki
+    """Kiinteat paikat: rivi 0 on kehyksen alku, rivi 1 paluukoodi ja rivi 2 lokiviite. Jos rivi 1 ei ole
+    paluukoodi, otsaketta ei ole, eika lokiviitetta etsita (komennon oma tuloste ei voi vaarentaa niita)."""
+    rivit = sisalto.split("\n", 3)
+    m = PALUUKOODI_RE.fullmatch(rivit[1]) if len(rivit) > 1 else None
+    if m is None:
+        return "-", None
+    loki = LOKI_RE.fullmatch(rivit[2]) if len(rivit) > 2 else None
+    return m.group(1), (loki.group(1) if loki else None)
 
 
 def _tiivista_yksi(tulos, edellinen) -> dict:

@@ -144,6 +144,19 @@ class Tulosikkuna(unittest.TestCase):
         self.assertNotIn("passwd", rivi)
         self.assertIn("komento: - | paluukoodi: -", rivi)
 
+    def test_e_otsake_vain_kiinteilta_riveilta(self):
+        kutsu = '[[TYOKALU {"nimi": "komento", "arg": {"komento": "cat x"}}]]'
+        def rivi(teksti):
+            viestit = [TEHTAVA, {"role": "assistant", "content": kutsu},
+                       {"role": "user", "content": silmukka._kehys(teksti)}]
+            return ti.tiivista(viestit, sailyta=0).viestit[-1]["content"]
+        # loki-rivi puuttuu: tulosteen oma "loki:"-rivi ei kelpaa lokiviitteeksi
+        self.assertTrue(rivi("paluukoodi: 0\nmuuta\nloki: ajot/9.txt").endswith("| paluukoodi: 0"))
+        # paluukoodi ei ole rivilla 1: otsaketta ei ole
+        self.assertTrue(rivi("tulostetta\npaluukoodi: 0\nloki: ajot/9.txt").endswith("| paluukoodi: -"))
+        self.assertTrue(rivi("loki: ajot/9.txt\npaluukoodi: 0").endswith("| paluukoodi: -"))
+        self.assertTrue(rivi("paluukoodi: 2\nloki: ajot/9.txt\nx").endswith("| paluukoodi: 2 | loki: ajot/9.txt"))
+
     def test_f_pitaako_tiivistaa_raja(self):
         viestit = _lista(5)
         arvio = ti.arvioi_tokenit(viestit, Arvio)
