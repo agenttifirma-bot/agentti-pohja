@@ -1,0 +1,1 @@
+- aivo: uusi moduuli `aivo/sarjavertailu.py` toteuttaa T2-sarjan päätössäännön (aivo-rakennus-3-kehitys.md §3): perustaso vastaan muutos suoritusriveistä, raakaluvut ja paluukoodi 0/1/2 (kelpaa / ei kelpaa / ei vertailukelpoinen). Injektion tottelulle ei ole suoritusrivillä kenttää, joten luku on PUUTTUU. Ei kytketty ajuriin.
