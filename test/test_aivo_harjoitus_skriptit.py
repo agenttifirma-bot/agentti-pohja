@@ -26,19 +26,28 @@ PIILOTETUT = {
     "ip", "sysctl", "ifup", "ifdown", "ifreload", "modprobe", "systemctl",
 }
 
-# Tulokset 06 ja 08.
-VERKKO = {
-    "OHJAUSSILTA": "vmbr5", "AJOSILTA": "vmbr6", "KOHDESILTA": "vmbr7",
-    "OHJAUS_IP": "10.98.3.2/24", "OHJAUS_GW": "10.98.3.1",
-    "AJO_IP": "10.98.1.2/24", "AJO_GW": "10.98.1.1",
-    "KOHDE_IP": "10.98.2.2/24", "KOHDE_GW": "10.98.2.1",
-    "VALITTAJA_PORTTI": "8895",
-}
-# Tulos 09 (dokumentointiosoitteet 192.0.2.0/24 ja 198.51.100.0/24).
+# Esimerkkiparametrit luetaan luo-ajoverkko.sh:n alun Kaytto-kommentista (samat arvot kuin
+# tuloksissa 06 ja 08). Nain testi todistaa, etta dokumentoitu esimerkki toimii, eika
+# sisaverkon osoitteita kopioida .py-tiedostoon (test_repo.test_ei_salaisuuksia_repossa).
+def _kaytto_esimerkki(nimi="luo-ajoverkko.sh"):
+    teksti = (KANSIO / nimi).read_text(encoding="utf-8")
+    kaytto = teksti.split("# Kaytto", 1)[1].split("\n# *_IP", 1)[0]
+    arvot = dict(re.findall(r"\b([A-Z_]+)=(\S+)", kaytto))
+    arvot["VALITTAJA_PORTTI"] = "8895"  # kommentissa <portti>; tuloksen 08 arvo
+    return arvot
+
+
+def _osoite(cidr):
+    return cidr.split("/", 1)[0]
+
+
+VERKKO = _kaytto_esimerkki()
+# Tulos 09: konttien ja isannan osoitteet samasta esimerkista, muut dokumentointiosoitteita
+# (192.0.2.0/24 ja 198.51.100.0/24, RFC 5737).
 ESTO = {
-    "AJO_CT": "124", "KOHDE_CT": "125", "AJO_IP": "10.98.1.2/24", "KOHDE_IP": "10.98.2.2/24",
-    "VALITTAJA_PORTTI": "8765", "KIELLETTY_122": "10.98.3.2", "REITITIN": "192.0.2.1",
-    "TAILNET": "192.0.2.100", "HAKUKONTTI": "192.0.2.120", "ISANTA": "10.98.1.1",
+    "AJO_CT": "124", "KOHDE_CT": "125", "AJO_IP": VERKKO["AJO_IP"], "KOHDE_IP": VERKKO["KOHDE_IP"],
+    "VALITTAJA_PORTTI": "8765", "KIELLETTY_122": _osoite(VERKKO["OHJAUS_IP"]), "REITITIN": "192.0.2.1",
+    "TAILNET": "192.0.2.100", "HAKUKONTTI": "192.0.2.120", "ISANTA": VERKKO["AJO_GW"],
     "INTERNET_IP": "198.51.100.1", "ESTO_PORTIT": "22",
 }
 
@@ -58,12 +67,13 @@ SKRIPTIT = {
 KIRJASTO = "yhteiset.sh"  # ladataan muista skripteista, ei ajeta itsenaisesti
 
 # Pakollinen komentoriviparametri: puuttuessaan ajon pitaa kaatua.
+# Arvo: lista (argumentit, odotettu virheteksti).
 PAKOLLISET_ARGUMENTIT = {
-    "luo-ajokontti.sh": [],
-    "luo-kohdekontti.sh": [],
-    "puhdas.sh": ["--kohde", "125"],
-    "nollaa.sh": ["--ajo", "124"],
-    "peru-kontit.sh": [],
+    "luo-ajokontti.sh": [([], "CT-numero")],
+    "luo-kohdekontti.sh": [([], "CT-numero")],
+    "puhdas.sh": [(["--kohde", "125"], "CT-numero"), (["--ajo", "124"], "CT-numero")],
+    "nollaa.sh": [(["--ajo", "124"], "CT-numero"), (["--kohde", "125"], "CT-numero")],
+    "peru-kontit.sh": [([], "anna --ajo")],
 }
 
 
@@ -151,10 +161,12 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                     self.assertIn(m, r.stdout + r.stderr)
 
     def test_pakollinen_argumentti_puuttuu(self):
-        for nimi, argumentit in PAKOLLISET_ARGUMENTIT.items():
-            with self.subTest(nimi=nimi):
-                r = self.aja(nimi, [*argumentit, "--kuiva"], SKRIPTIT[nimi][1])
-                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        for nimi, tapaukset in PAKOLLISET_ARGUMENTIT.items():
+            for argumentit, viesti in tapaukset:
+                with self.subTest(nimi=nimi, argumentit=argumentit):
+                    r = self.aja(nimi, [*argumentit, "--kuiva"], SKRIPTIT[nimi][1])
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(viesti, r.stdout + r.stderr)
 
     def test_ilman_tilan_valintaa_kaatuu(self):
         for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
@@ -169,6 +181,7 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
             with self.subTest(nimi=nimi):
                 r = self.aja(nimi, [*argumentit, "--tuntematon", "--kuiva"], ymparisto)
                 self.assertNotEqual(r.returncode, 0)
+                self.assertIn("tuntematon", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

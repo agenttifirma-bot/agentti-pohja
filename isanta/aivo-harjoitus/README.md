@@ -23,21 +23,24 @@ Skriptit ajetaan isännällä rootina ja vain bashilla. Ne kirjoitettiin ajoissa
 Rakennus:
 
 1. `luo-ajoverkko.sh`
-2. `luo-ajokontti.sh`
-3. `luo-kohdekontti.sh`
-4. `estotestit.sh`: kaikkien rivien pitää olla OK ennen R4:ää.
-5. `puhdas.sh`: kerran, kun estotestit ovat menneet läpi.
+2. Kontin 122 liitäntä ohjaussiltaan. Tämä on oma käsin tehtävä vaihe, eikä mikään näistä skripteistä tee sitä. `estotestit.sh` olettaa, että kontilla 122 on reitti ajo- ja kohdeverkkoon ohjaussillan kautta.
+3. `luo-ajokontti.sh`
+4. `luo-kohdekontti.sh`
+5. Käynnistä ajo- ja kohdekontti (`pct start <CT>`). Luontiskriptit pysäyttävät kontin lopuksi, ja `estotestit.sh` merkitsee pysähtyneen kontin kaikki suunnat VIRHE-riveiksi.
+6. `estotestit.sh`: kaikkien rivien pitää olla OK ennen R4:ää.
+7. `puhdas.sh`: kerran, kun estotestit ovat menneet läpi. Skripti pysäyttää kontit ennen tilannekuvaa.
 
 Ennen jokaista harjoitusta ajetaan `nollaa.sh`.
 
 Peruutus:
 
-1. `peru-kontit.sh`
-2. `peru-ajoverkko.sh`
+1. `peru-kontit.sh`: pysäyttää kontit, mutta ei irrota niiden verkkoliitäntöjä.
+2. Irrota siltoihin kytketyt liitännät (ajo- ja kohdekontin `net0` sekä kontin 122 ohjausliitäntä, `pct set <CT> --delete netN`) ja päätä Tonyn kanssa, mitä tehdään `puhdas`-tilannekuville. `peru-ajoverkko.sh` pysähtyy (PYSAHDYS), jos jonkin kontin asetus tai tilannekuva viittaa vielä siltoihin.
+3. `peru-ajoverkko.sh`
 
 ## Aja ensin kuivana
 
-Aja jokainen skripti ensin valitsimella `--kuiva`. Kuiva-ajo tulostaa jokaisen komennon rivillä `KUIVA + ...` eikä muuta mitään. Lue tuloste ja vasta sitten aja sama komento valitsimella `--aja`. Ilman valitsinta skripti pysähtyy.
+Aja jokainen skripti ensin valitsimella `--kuiva`. Kuiva-ajo tulostaa komennot riveillä, jotka alkavat sanalla `KUIVA`, eikä muuta isäntää eikä kontteja. Se kirjoittaa vain lokin ja ajolukon lokikansioon. Lue tuloste ja vasta sitten aja sama komento valitsimella `--aja`. Ilman valitsinta skripti pysähtyy.
 
 Ennen ensimmäistä `--aja`-ajoa ota tilannekuva kontista 122, esimerkiksi `pct snapshot 122 ennen-aivo-r3`. Isännän verkkoasetuksista ei voi ottaa tilannekuvaa `pct`:llä. Siksi `luo-ajoverkko.sh` tallentaa ennen muutosta interfaces-tiedoston, osoitteet, reitit ja nft-säännöt kansioon `/root/aivo-kontit/ajoverkko/ennen-<aika>` ja peruu omat muutoksensa, jos ajo kaatuu kesken. Aja verkkoskriptit mieluiten tmuxissa, jotta yhteyden katkeaminen ei keskeytä ajoa.
 
@@ -58,16 +61,9 @@ Parametrit annetaan ympäristömuuttujina. Pakollisilla parametreilla ei ole ole
 | `peru-kontit.sh` | `--ajo CT` ja/tai `--kohde CT` |
 | `peru-ajoverkko.sh` | ei pakollisia: sillat luetaan skriptin omasta interfaces-tiedostosta |
 
-`*_IP` on kontin osoite ja peite (esim. `10.98.1.2/24`). `*_GW` on isännän osoite samassa sillassa. Valinnaiset parametrit on kuvattu kunkin skriptin alun kommentissa.
+`*_IP` on kontin osoite ja peite (muotoa `a.b.c.d/nn`, aliverkon pitää olla 10-alkuisessa yksityisessä verkossa). `*_GW` on isännän osoite samassa sillassa. Valinnaiset parametrit on kuvattu kunkin skriptin alun kommentissa.
 
-Esimerkki kuiva-ajosta:
-
-```
-OHJAUSSILTA=vmbr5 AJOSILTA=vmbr6 KOHDESILTA=vmbr7 \
-OHJAUS_IP=10.98.3.2/24 OHJAUS_GW=10.98.3.1 AJO_IP=10.98.1.2/24 AJO_GW=10.98.1.1 \
-KOHDE_IP=10.98.2.2/24 KOHDE_GW=10.98.2.1 VALITTAJA_PORTTI=8895 \
-bash luo-ajoverkko.sh --kuiva
-```
+Täydellinen esimerkki parametreineen on `luo-ajoverkko.sh`:n alun kommentissa (Kaytto). Testi ajaa juuri sen esimerkin kuivana, joten esimerkki pysyy toimivana. Muissa skripteissä käytetään samoja nimiä ja arvoja. Osoitteita ei kopioida tähän tiedostoon, koska repon testi `test_repo.test_ei_salaisuuksia_repossa` kieltää sisäverkon osoitteet .md- ja .py-tiedostoissa.
 
 ## Turvarajat
 
