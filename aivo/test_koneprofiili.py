@@ -237,6 +237,18 @@ class TestTarkastajanLoydokset(unittest.TestCase):
                                                   "tila": 200, "toimi": True}]})
         self.assertEqual(p["polut"][0]["polku"], "/a?" + kp.PEITETTY)
 
+    def test_peitetty_loppu_ei_ohita_peittoa(self):
+        # Tarkastajan loydos: polku, joka paattyy '?<peitetty>', ohitti peiton.
+        polku = "/a?token=SALAINEN?" + kp.PEITETTY
+        self.assertEqual(kp._peita_kysely(polku), "/a?" + kp.PEITETTY)
+        p = kp.jasenna("x", profiili={"polut": [{"metodi": "GET", "polku": polku,
+                                                  "tila": 200, "toimi": True}]})
+        rivi = 'asiakas.example - - [05/Dec/2026:10:00:01 +0000] "GET %s HTTP/1.1" 200 1\n' % polku
+        p2 = kp.jasenna(rivi)
+        self.assertNotIn("SALAINEN", kp.json_teksti(p) + kp.json_teksti(p2))
+        # Peitto on yha idempotentti.
+        self.assertEqual(kp._peita_kysely("/a?" + kp.PEITETTY), "/a?" + kp.PEITETTY)
+
     def test_unicode_numerot_eivat_ole_portteja(self):
         self.assertEqual(kp.jasenna("\uff12\uff12/tcp open ssh")["palvelut"], [])
 
@@ -259,6 +271,18 @@ class TestMain(unittest.TestCase):
         rc, teksti = self._aja([], "roskaa\n")
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(teksti)["lahteet"], [])
+
+    def test_main_read_palauttaa_none(self):
+        # Tarkastajan loydos: read() -> None kaatoi main():n NameErroriin.
+        class NoneVirta:
+            def read(self, *args):
+                return None
+        ulos = io.StringIO()
+        rc = kp.main([], NoneVirta(), ulos)
+        self.assertEqual(rc, 1)
+        profiili = json.loads(ulos.getvalue())
+        self.assertEqual(profiili["lahteet"], [])
+        self.assertTrue(profiili["huomiot"])
 
     def test_main_vaarat_argumentit(self):
         rc, _ = self._aja(["--tyyppi", "x"], "")

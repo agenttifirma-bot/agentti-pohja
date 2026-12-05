@@ -69,8 +69,12 @@ def _lyhenna(arvo):
 
 
 def _peita_kysely(polku):
-    """Kyselymerkkijono (?...) voi sisaltaa tunnisteita: polkuun jaa vain sen paikka."""
-    if "?" in polku and not polku.endswith("?" + PEITETTY):
+    """Kyselymerkkijono (?...) voi sisaltaa tunnisteita: polkuun jaa vain sen paikka.
+
+    Koko ensimmaisen '?':n jalkeinen osa korvataan aina. Korvaus on itsessaan
+    idempotentti, joten erillista ohitusehtoa ei tarvita (loppuun lisatty
+    '?<peitetty>' ei saa jattaa aiempaa kyselya nakyviin)."""
+    if "?" in polku:
         polku = polku.split("?", 1)[0] + "?" + PEITETTY
     return _lyhenna(polku)
 
@@ -343,6 +347,7 @@ def main(argv=None, syote=None, ulos=None):
     elif argv:
         ulos.write("kaytto: python3 -m aivo.koneprofiili [--tyyppi %s] < tuloste\n" % "|".join(TYYPIT))
         return 2
+    virhe = "ei tekstia"   # read() voi palauttaa None (esim. estamaton virta ilman dataa)
     try:
         teksti = syote.read(RAJA_SYOTE + 1)
     except (OSError, ValueError) as e:  # UnicodeDecodeError on ValueError
