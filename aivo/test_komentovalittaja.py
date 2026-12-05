@@ -165,6 +165,22 @@ class TestKomento(Pohja):
         teksti, _ = kv.rajaa_tuloste(b"alku" + b"x" * 200, 50, lopusta=True)
         self.assertEqual(teksti, "x" * 48)
 
+    def test_zombiryhman_eperm_ohitetaan(self):
+        # macOS: killpg antaa EPERM, kun ryhmassa on vain korjaamaton johtaja. Johtaja korjataan ja yritetaan uudelleen.
+        kutsut = []
+
+        def eka_eperm(pgid, signaali):
+            kutsut.append(pgid)
+            if len(kutsut) == 1:
+                raise PermissionError(1, "zombi")
+            kv.lopeta_ryhma(pgid, signaali)
+        self.v.lopeta = eka_eperm
+        self.v.aloita({})
+        vastaus = self.v.komento({"komento": "echo ok", "aikaraja_s": 10})
+        self.assertEqual((vastaus["paluukoodi"], vastaus["tuloste"]), (0, "ok\n"))
+        self.assertEqual(len(kutsut), 2)
+        self.assertEqual(self.v.komento({"komento": "true", "aikaraja_s": 5})["paluukoodi"], 0)  # ei rikki-tilaa
+
     def test_lopetuksen_virhe_ei_jaa_hiljaiseksi(self):
         def ei_oikeutta(pgid, signaali):
             self.lopetukset.append((pgid, signaali))

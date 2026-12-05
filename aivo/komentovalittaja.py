@@ -400,7 +400,18 @@ class Valittaja:
             lopetettu[0] = True
             try:
                 self.lopeta(pgid, signal.SIGKILL)
-            except OSError:  # esim. EPERM: ryhma jai eloon
+            except PermissionError:
+                # macOS/BSD antaa EPERM, kun ryhmassa on jaljella vain zombi (korjaamaton johtaja). Korjataan
+                # paattynyt johtaja ja yritetaan uudelleen: tyhja ryhma -> ohitetaan, elava vieras ryhma -> virhe.
+                if not _paattynyt(proc):
+                    lopetus_virhe[0] = True
+                    return
+                proc.wait()
+                try:
+                    self.lopeta(pgid, signal.SIGKILL)
+                except OSError:
+                    lopetus_virhe[0] = True
+            except OSError:  # ryhma jai eloon
                 lopetus_virhe[0] = True
 
         valitsin = selectors.DefaultSelector()
