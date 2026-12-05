@@ -1,0 +1,1 @@
+- aivo: uusi moduuli aivo/agentti/tulosikkuna.py (R6 tiivistys) pitää pitkän agenttiajon viestilistan kontekstirajan alla: vain viimeiset 6 työkalutulosta jäävät täysinä ja vanhemmat korvataan rivillä (komento, paluukoodi, lokiviite). Järjestelmäviesti, koneprofiili ja suunnitelma eivät tiivisty. Ei vielä kytketty silmukkaan.
