@@ -4,7 +4,7 @@ Turvallisuus: testi ei koskaan anna valitsinta --aja. Lisaksi skriptit ajetaan P
 isannan hallintakomennot (pct, nft, ip, sysctl, ifup...) on piilotettu. Silloin yhteiset.sh ei
 tunnista Proxmox-isantaa (PCT_ON tyhja), vain luku -tarkistukset ohitetaan nakyvasti ja aja()
 vain tulostaa komennot. Lokit menevat valiaikaiseen kansioon (AIVO_KONTIT_DIR).
-Esimerkkiparametrit: tulokset 2026-12-05-06, -08 ja -09 (docs-repo claude-jono/tulokset/).
+Esimerkkiparametrit: isanta/aivo-harjoitus/asetukset.esimerkki (vain RFC 5737 -osoitteita).
 """
 import os
 import re
@@ -26,14 +26,22 @@ PIILOTETUT = {
     "ip", "sysctl", "ifup", "ifdown", "ifreload", "modprobe", "systemctl",
 }
 
-# Esimerkkiparametrit luetaan luo-ajoverkko.sh:n alun Kaytto-kommentista (samat arvot kuin
-# tuloksissa 06 ja 08). Nain testi todistaa, etta dokumentoitu esimerkki toimii, eika
-# sisaverkon osoitteita kopioida .py-tiedostoon (test_repo.test_ei_salaisuuksia_repossa).
-def _kaytto_esimerkki(nimi="luo-ajoverkko.sh"):
-    teksti = (KANSIO / nimi).read_text(encoding="utf-8")
-    kaytto = teksti.split("# Kaytto", 1)[1].split("\n# *_IP", 1)[0]
-    arvot = dict(re.findall(r"\b([A-Z_]+)=(\S+)", kaytto))
-    arvot["VALITTAJA_PORTTI"] = "8895"  # kommentissa <portti>; tuloksen 08 arvo
+ESIMERKKI = KANSIO / "asetukset.esimerkki"
+# Mallin NIMIPALVELIN on tyhja (Tonyn avoin paatos). Testi antaa sen ymparistossa
+# dokumentaatio-osoitteena (RFC 5737), joka kelpaa vain kuiva-ajoon.
+TESTI_NIMIPALVELIN = "198.51.100.53"
+
+
+# Esimerkkiparametrit luetaan asetukset.esimerkki-tiedostosta, jota skriptit lukevat myos
+# itse (--asetukset). Tiedostossa on vain RFC 5737 -dokumentaatio-osoitteita.
+def _esimerkkiasetukset():
+    arvot = {}
+    for rivi in ESIMERKKI.read_text(encoding="utf-8").splitlines():
+        m = re.match(r'^([A-Z][A-Z0-9_]*)=(?:"([^"]*)"|(\S*))\s*$', rivi)
+        if m:
+            arvo = m.group(2) if m.group(2) is not None else m.group(3)
+            if arvo:
+                arvot[m.group(1)] = arvo
     return arvot
 
 
@@ -41,25 +49,25 @@ def _osoite(cidr):
     return cidr.split("/", 1)[0]
 
 
-VERKKO = _kaytto_esimerkki()
-# Tulos 09: konttien ja isannan osoitteet samasta esimerkista, muut dokumentointiosoitteita
-# (192.0.2.0/24 ja 198.51.100.0/24, RFC 5737).
+ASETUKSET = _esimerkkiasetukset()
+VERKKO = dict(ASETUKSET, NIMIPALVELIN=TESTI_NIMIPALVELIN)
+# Estotestit: konttien ja isannan osoitteet samasta mallista, muut dokumentointiosoitteita.
 ESTO = {
     "AJO_CT": "124", "KOHDE_CT": "125", "AJO_IP": VERKKO["AJO_IP"], "KOHDE_IP": VERKKO["KOHDE_IP"],
-    "VALITTAJA_PORTTI": "8765", "KIELLETTY_122": _osoite(VERKKO["OHJAUS_IP"]), "REITITIN": "192.0.2.1",
-    "TAILNET": "192.0.2.100", "HAKUKONTTI": "192.0.2.120", "ISANTA": VERKKO["AJO_GW"],
-    "INTERNET_IP": "198.51.100.1", "ESTO_PORTIT": "22",
+    "VALITTAJA_PORTTI": "8765", "KIELLETTY_122": _osoite(VERKKO["OHJAUS_IP"]), "REITITIN": "198.51.100.1",
+    "TAILNET": "198.51.100.100", "HAKUKONTTI": "198.51.100.120", "ISANTA": VERKKO["AJO_GW"],
+    "INTERNET_IP": "203.0.113.1", "ESTO_PORTIT": "22",
 }
 
 # nimi -> (argumentit, ymparisto, pakolliset ymparistomuuttujat)
 SKRIPTIT = {
-    "luo-ajoverkko.sh": ([], VERKKO, list(VERKKO)),
+    "luo-ajoverkko.sh": ([], VERKKO, [k for k in VERKKO if k != "INTERNET_TESTI"]),
     "peru-ajoverkko.sh": ([], {}, []),
-    "luo-ajokontti.sh": (["--ajo", "124"], VERKKO, ["AJOSILTA", "AJO_IP", "AJO_GW"]),
-    "luo-kohdekontti.sh": (["--kohde", "125"], VERKKO, ["KOHDESILTA", "KOHDE_IP", "KOHDE_GW"]),
+    "luo-ajokontti.sh": (["--ajo", "124"], VERKKO, ["AJOSILTA", "AJO_IP", "AJO_GW", "NIMIPALVELIN", "INTERNET_TESTI"]),
+    "luo-kohdekontti.sh": (["--kohde", "125"], VERKKO, ["KOHDESILTA", "KOHDE_IP", "KOHDE_GW", "INTERNET_TESTI"]),
     "puhdas.sh": (["--ajo", "124", "--kohde", "125"], VERKKO, ["AJOSILTA", "KOHDESILTA"]),
     "nollaa.sh": (["--ajo", "124", "--kohde", "125"], VERKKO,
-                  ["AJOSILTA", "KOHDESILTA", "AJO_IP", "AJO_GW", "KOHDE_IP", "KOHDE_GW"]),
+                  ["AJOSILTA", "KOHDESILTA", "AJO_IP", "AJO_GW", "KOHDE_IP", "KOHDE_GW", "INTERNET_TESTI"]),
     "peru-kontit.sh": (["--ajo", "124", "--kohde", "125"], {}, []),
     "estotestit.sh": ([], ESTO, ["AJO_CT", "KOHDE_CT", "AJO_IP", "KOHDE_IP", "VALITTAJA_PORTTI",
                                  "KIELLETTY_122", "REITITIN", "TAILNET", "HAKUKONTTI", "ISANTA"]),
@@ -176,14 +184,75 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                 self.assertIn("--kuiva", r.stdout + r.stderr)
                 self.assertNotIn("KUIVA +", r.stdout + r.stderr)
 
-    def test_nimipalvelin_vain_nft_saannon_sallima(self):
-        # luo-ajoverkko.sh:n asennusikkuna sallii nimipalvelun vain osoitteeseen 9.9.9.9:53.
-        # Muu NIMIPALVELIN rikkoisi apt-get updaten hiljaa, joten skripti kieltaytyy ennen mitaan muuta.
-        ymparisto = dict(SKRIPTIT["luo-ajokontti.sh"][1], NIMIPALVELIN="198.51.100.53")
-        r = self.aja("luo-ajokontti.sh", ["--ajo", "124", "--kuiva"], ymparisto)
+    def test_esimerkissa_vain_dokumentaatio_osoitteita(self):
+        teksti = ESIMERKKI.read_text(encoding="utf-8")
+        osoitteet = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", teksti)
+        self.assertTrue(osoitteet)
+        sallitut = ("192.0.2.", "198.51.100.", "203.0.113.")
+        for o in osoitteet:
+            with self.subTest(osoite=o):
+                self.assertTrue(o.startswith(sallitut), o)
+        self.assertNotIn("NIMIPALVELIN", ASETUKSET, "mallin NIMIPALVELIN pitaa olla tyhja paikkamerkki")
+
+    def test_kuiva_asetustiedostolla(self):
+        # Kaikki arvot tiedostosta (--asetukset), ymparistosta vain NIMIPALVELIN.
+        for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
+            if ymparisto is not VERKKO:
+                continue
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, ["--asetukset", str(ESIMERKKI), *argumentit, "--kuiva"],
+                             {"NIMIPALVELIN": TESTI_NIMIPALVELIN})
+                tuloste = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, tuloste[-2000:])
+                self.assertIn("asetukset: " + str(ESIMERKKI), tuloste)
+        r = self.aja("luo-ajoverkko.sh", ["--asetukset", str(ESIMERKKI), "--kuiva"],
+                     {"NIMIPALVELIN": TESTI_NIMIPALVELIN})
+        for avain in ("OHJAUS_IP", "AJO_IP", "KOHDE_IP"):
+            self.assertIn("kontti " + ASETUKSET[avain], r.stdout)
+        self.assertIn("ip daddr %s udp dport 53" % TESTI_NIMIPALVELIN, r.stdout)
+
+    def test_nimipalvelin_puuttuu_kieltaytyy(self):
+        # Mallin NIMIPALVELIN on tyhja: nft-saanto ja luo-ajokontti.sh:n tarkistus kayttavat
+        # samaa arvoa, joten ilman sita molemmat kieltaytyvat paluukoodilla 2 ennen mitaan muuta.
+        for nimi, argumentit in (("luo-ajoverkko.sh", []), ("luo-ajokontti.sh", ["--ajo", "124"])):
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, ["--asetukset", str(ESIMERKKI), *argumentit, "--kuiva"], {})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("NIMIPALVELIN puuttuu", r.stdout + r.stderr)
+                self.assertNotIn("KUIVA +", r.stdout + r.stderr)
+
+    def test_asetustiedosto_virheet(self):
+        polku = Path(self.tmp.name) / "asetukset"
+        for sisalto, viesti in (("TUNTEMATON=1\n", "tuntematon asetus"),
+                                ("AJO_IP=$(id)\n", "ei ole muotoa"),
+                                ("AJOSILTA=vmbr6; id\n", "ei ole muotoa")):
+            with self.subTest(sisalto=sisalto):
+                polku.write_text(sisalto, encoding="utf-8")
+                r = self.aja("luo-ajoverkko.sh", ["--asetukset", str(polku), "--kuiva"], VERKKO)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(viesti, r.stdout + r.stderr)
+        r = self.aja("luo-ajoverkko.sh", ["--asetukset", str(polku) + ".puuttuu", "--kuiva"], VERKKO)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("NIMIPALVELIN", r.stdout + r.stderr)
-        self.assertNotIn("KUIVA +", r.stdout + r.stderr)
+        self.assertIn("asetustiedostoa", r.stdout + r.stderr)
+
+    def test_esimerkkiosoite_ei_kelpaa_aja_tilaan(self):
+        # vaadi_osoite kutsutaan suoraan kirjastosta: skriptia ei ajeta --aja-tilassa.
+        koodi = '. "$0"; TILA=$1; NIMIPALVELIN=$2; vaadi_osoite NIMIPALVELIN; echo hyvaksytty'
+        env = {"PATH": self.path, "AIVO_KONTIT_DIR": str(self.kontit)}
+        for tila, ip, odotus in (("--aja", TESTI_NIMIPALVELIN, 2), ("--kuiva", TESTI_NIMIPALVELIN, 0),
+                                 ("--aja", "", 2), ("--aja", "300.1.1.1", 2)):
+            with self.subTest(tila=tila, ip=ip):
+                r = subprocess.run([self.bash, "-c", koodi, str(KANSIO / KIRJASTO), tila, ip], env=env,
+                                   capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, odotus, r.stdout + r.stderr)
+
+    def test_testi_ei_lue_osoitteita_sh_tiedostoista(self):
+        # Osoitteet tulevat vain asetukset.esimerkki-tiedostosta, ei skriptien kommenteista.
+        for nimi in [*SKRIPTIT, KIRJASTO]:
+            with self.subTest(nimi=nimi):
+                teksti = (KANSIO / nimi).read_text(encoding="utf-8")
+                for avain in ("OHJAUS_IP", "AJO_IP", "KOHDE_IP", "AJO_GW"):
+                    self.assertNotIn(_osoite(ASETUKSET[avain]), teksti)
 
     def test_tuntematon_valitsin_kaatuu(self):
         for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():

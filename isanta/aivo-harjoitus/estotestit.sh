@@ -4,10 +4,12 @@
 # luo-ajoverkko.sh:n, luo-ajokontti.sh:n ja luo-kohdekontti.sh:n jalkeen.
 #
 # Kaytto:
-#   AJO_CT=124 KOHDE_CT=125 AJO_IP=10.98.1.2 KOHDE_IP=10.98.2.2 VALITTAJA_PORTTI=<portti> \
+#   AJO_CT=124 KOHDE_CT=125 AJO_IP=<AJO_IP> KOHDE_IP=<KOHDE_IP> VALITTAJA_PORTTI=<portti> \
 #   KIELLETTY_122="<osoitteet>" REITITIN="<osoite>" TAILNET="<osoitteet>" \
 #   HAKUKONTTI="<osoitteet>" ISANTA="<isannan osoitteet kaikissa silloissa>" \
 #   INTERNET_IP="<julkinen osoite>" bash estotestit.sh --kuiva|--aja
+# AJO_IP, KOHDE_IP ja VALITTAJA_PORTTI ovat samat kuin isannan asetustiedostossa
+# ($AIVO_KONTIT_DIR/asetukset, malli asetukset.esimerkki). Osoitteita ei kirjoiteta tahan.
 #
 # Pakolliset (ei oletuksia):
 #   AJO_CT, KOHDE_CT          ajo- ja kohdekontin numerot

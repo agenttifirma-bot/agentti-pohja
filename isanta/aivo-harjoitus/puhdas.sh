@@ -1,6 +1,7 @@
 #!/bin/bash
 # Ottaa tilannekuvan "puhdas" ajo- ja kohdekontista (suunnitelma 1 "Nollaus").
-# Kaytto: AJOSILTA=vmbrX KOHDESILTA=vmbrY bash puhdas.sh --ajo CT --kohde CT --kuiva|--aja
+# Kaytto: bash puhdas.sh [--asetukset TIEDOSTO] --ajo CT --kohde CT --kuiva|--aja
+# Asetukset (oletus $AIVO_KONTIT_DIR/asetukset): AJOSILTA KOHDESILTA. Ymparistomuuttuja voittaa.
 # Ajetaan kerran luonnin jalkeen. Ei poista eika korvaa olemassa olevaa tilannekuvaa.
 set -euo pipefail
 . "$(dirname "$0")/yhteiset.sh"
@@ -11,9 +12,11 @@ while [ $# -gt 0 ]; do
     --ajo) AJO=${2:-}; shift 2 ;;
     --kohde) KOHDE=${2:-}; shift 2 ;;
     --kuiva|--aja) TILA=$1; shift ;;
+    --asetukset) ASETUKSET=${2:-}; [ -n "$ASETUKSET" ] || parametrivirhe "--asetukset vaatii tiedoston"; shift 2 ;;
     *) echo "tuntematon: $1"; exit 2 ;;
   esac
 done
+lue_asetukset
 tarkista_ct_numero "$AJO"; tarkista_ct_numero "$KOHDE"
 [ "$AJO" != "$KOHDE" ] || { echo "ajo ja kohde samat"; exit 2; }
 : "${AJOSILTA:?AJOSILTA puuttuu}" "${KOHDESILTA:?KOHDESILTA puuttuu}"

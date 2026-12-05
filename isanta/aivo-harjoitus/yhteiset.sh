@@ -15,6 +15,10 @@
 #   TUNNISTE_AJO           nollaustunnisteen polku ajokontissa
 #   TUNNISTE_122           nollaustunnisteen polku kontissa 122
 #   AIVO_KONTIT_DIR        loki- ja latauskansio isannalla (oletus /root/aivo-kontit)
+#
+# Verkot, osoitteet ja nimipalvelin luetaan asetustiedostosta (lue_asetukset): valitsin
+# --asetukset TIEDOSTO tai oletus $AIVO_KONTIT_DIR/asetukset. Oikea tiedosto on vain isannalla.
+# Mallina asetukset.esimerkki (vain RFC 5737 -dokumentaatio-osoitteita).
 
 if [ -z "${BASH_VERSION:-}" ]; then
   echo "Aja bashilla: bash $0" >&2
@@ -34,6 +38,54 @@ PCT_ON=""
 command -v pct >/dev/null 2>&1 && PCT_ON=1
 
 virhe() { echo "VIRHE: $*"; exit 1; }
+# Parametrivirhe ennen lokia: paluukoodi 2.
+parametrivirhe() { echo "VIRHE: $*"; exit 2; }
+
+# ---------- asetustiedosto ----------
+# Sallitut nimet. Tiedostoa ei ajeta (ei sourcea): rivit jasennetaan ja tarkistetaan.
+ASETUS_NIMET="OHJAUSSILTA AJOSILTA KOHDESILTA ULOSSILTA OHJAUS_IP OHJAUS_GW AJO_IP AJO_GW KOHDE_IP KOHDE_GW VALITTAJA_PORTTI VARATUT NIMIPALVELIN INTERNET_TESTI"
+ASETUKSET=${ASETUKSET:-}
+# lue_asetukset: lukee NIMI=arvo- ja NIMI="arvo arvo" -rivit. Ymparistomuuttuja voittaa
+# tiedoston arvon. Tyhja arvo = ei asetettu. Tuntematon nimi tai vaara rivi -> paluukoodi 2.
+# Jos --asetukset puuttuu eika oletustiedostoa ole, ei lueta mitaan (arvot ymparistosta).
+lue_asetukset() {
+  local tiedosto=${ASETUKSET:-$AIVO_KONTIT_DIR/asetukset} rivi nimi arvo n=0
+  local lainattu='^([A-Z][A-Z0-9_]*)="([A-Za-z0-9./:_ -]*)"[[:space:]]*$'
+  local paljas='^([A-Z][A-Z0-9_]*)=([A-Za-z0-9./:_-]*)[[:space:]]*$'
+  if [ ! -e "$tiedosto" ]; then
+    [ -z "$ASETUKSET" ] || parametrivirhe "asetustiedostoa $tiedosto ei ole"
+    return 0
+  fi
+  [ -f "$tiedosto" ] && [ -r "$tiedosto" ] || parametrivirhe "asetustiedosto $tiedosto ei ole luettava tiedosto"
+  while IFS= read -r rivi || [ -n "$rivi" ]; do
+    n=$((n + 1))
+    [[ $rivi =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    if [[ $rivi =~ $lainattu ]] || [[ $rivi =~ $paljas ]]; then
+      nimi=${BASH_REMATCH[1]}; arvo=${BASH_REMATCH[2]}
+    else
+      parametrivirhe "$tiedosto:$n: rivi ei ole muotoa NIMI=arvo (sallitut merkit A-Z a-z 0-9 . / : _ -)"
+    fi
+    [[ " $ASETUS_NIMET " == *" $nimi "* ]] || parametrivirhe "$tiedosto:$n: tuntematon asetus $nimi"
+    if [ -z "${!nimi:-}" ] && [ -n "$arvo" ]; then printf -v "$nimi" '%s' "$arvo"; fi
+  done <"$tiedosto"
+  echo "asetukset: $tiedosto"
+}
+
+# RFC 5737 -dokumentaatio-osoite (esimerkkitiedoston osoitteet).
+dokumentaatio_ip() {
+  [[ $1 =~ ^(192\.0\.2|198\.51\.100|203\.0\.113)\.([0-9]{1,3})$ ]] && [ "${BASH_REMATCH[2]}" -le 255 ]
+}
+
+# vaadi_osoite NIMI: muuttujassa on IPv4-osoite. Esimerkkiosoite kelpaa vain kuiva-ajoon.
+# Puuttuva tai vaara arvo -> paluukoodi 2 ennen mitaan muutosta.
+vaadi_osoite() {
+  local nimi=$1 arvo=${!1:-} o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [ -n "$arvo" ] || parametrivirhe "$nimi puuttuu (asetustiedosto tai ymparistomuuttuja, ei oletusta)"
+  [[ $arvo =~ ^$o\.$o\.$o\.$o$ ]] || parametrivirhe "$nimi '$arvo' ei ole IPv4-osoite"
+  if [ "${TILA:-}" = --aja ] && dokumentaatio_ip "$arvo"; then
+    parametrivirhe "$nimi $arvo on esimerkkiosoite (RFC 5737): kelpaa vain --kuiva-ajoon"
+  fi
+}
 huom() { echo "HUOM: $*"; }
 
 # Tulostaa komennon aina. Ajaa sen vain, jos --aja.

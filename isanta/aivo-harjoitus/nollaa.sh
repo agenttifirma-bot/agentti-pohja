@@ -1,6 +1,8 @@
 #!/bin/bash
 # Nollaa ajo- ja kohdekontin tilannekuvaan "puhdas" (suunnitelma 1 "Nollaus").
-# Kaytto: AJOSILTA=vmbrX KOHDESILTA=vmbrY bash nollaa.sh --ajo CT --kohde CT --kuiva|--aja
+# Kaytto: bash nollaa.sh [--asetukset TIEDOSTO] --ajo CT --kohde CT --kuiva|--aja
+# Asetukset (oletus $AIVO_KONTIT_DIR/asetukset, malli asetukset.esimerkki): AJOSILTA KOHDESILTA
+#   AJO_IP AJO_GW KOHDE_IP KOHDE_GW INTERNET_TESTI. Ymparistomuuttuja voittaa tiedoston arvon.
 # Kulku: mitatoi kontin 122 tunniste -> pysayta -> pct rollback puhdas -> kaynnista
 #   -> uusi kertakayttoinen nollaustunniste ajokonttiin ja konttiin 122.
 # Kontti 122 aloittaa ajon vain, jos valittaja ilmoittaa saman kayttamattoman
@@ -15,9 +17,11 @@ while [ $# -gt 0 ]; do
     --ajo) AJO=${2:-}; shift 2 ;;
     --kohde) KOHDE=${2:-}; shift 2 ;;
     --kuiva|--aja) TILA=$1; shift ;;
+    --asetukset) ASETUKSET=${2:-}; [ -n "$ASETUKSET" ] || parametrivirhe "--asetukset vaatii tiedoston"; shift 2 ;;
     *) echo "tuntematon: $1"; exit 2 ;;
   esac
 done
+lue_asetukset
 tarkista_ct_numero "$AJO"; tarkista_ct_numero "$KOHDE"; tarkista_ct_numero "$CT_122"
 [ "$AJO" != "$KOHDE" ] || { echo "ajo ja kohde samat"; exit 2; }
 for x in "$AJO" "$KOHDE"; do
@@ -25,6 +29,7 @@ for x in "$AJO" "$KOHDE"; do
 done
 : "${AJOSILTA:?AJOSILTA puuttuu}" "${KOHDESILTA:?KOHDESILTA puuttuu}"
 : "${AJO_IP:?AJO_IP puuttuu}" "${AJO_GW:?AJO_GW puuttuu}" "${KOHDE_IP:?KOHDE_IP puuttuu}" "${KOHDE_GW:?KOHDE_GW puuttuu}"
+vaadi_osoite INTERNET_TESTI
 NIMI=puhdas
 
 aloita nollaa
@@ -71,12 +76,12 @@ aja pct start "$KOHDE"
 aja pct start "$AJO"
 odota_verkko "$AJO"
 if [ -z "$KUIVA" ]; then
-  if tcp_kontista "$AJO" 9.9.9.9 443; then
+  if tcp_kontista "$AJO" "$INTERNET_TESTI" 443; then
     pct stop "$AJO"; virhe "ajokontista paasee internetiin - kontti pysaytetty, tunnistetta ei kirjoitettu"
   fi
-  echo "OK ajokontista ei internetia (9.9.9.9:443 estetty)"
+  echo "OK ajokontista ei internetia ($INTERNET_TESTI:443 estetty)"
 else
-  echo "KUIVA: ajokontista 9.9.9.9:443 estetty"
+  echo "KUIVA: ajokontista $INTERNET_TESTI:443 estetty"
 fi
 
 echo "== 5 uusi kertakayttoinen nollaustunniste"

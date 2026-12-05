@@ -6,15 +6,17 @@
 #   KOHDESILTA   kohdekontti + isanta
 # Taulu sallii vain: 122 -> ajokontin valittajaportti (TCP) ja paluu, ajokontti -> kohdekontti
 # ja paluu seka erikseen avattavan asennusikkunan (joukko NFT_ASENNUS, alkiot vanhenevat itsestaan)
-# ajokontista internetiin TCP 80/443 ja nimipalvelu 9.9.9.9. Kaikki muu silloista ja siltoihin hylataan,
+# ajokontista internetiin TCP 80/443 ja nimipalvelu NIMIPALVELIN:53. Kaikki muu silloista ja siltoihin hylataan,
 # eika silloista paase isantaan. Muihin tauluihin ja olemassa oleviin tiedostoihin ei kosketa.
 #
 # Kaytto (rootina isannalla, vain bashilla):
-#   OHJAUSSILTA=vmbr5 AJOSILTA=vmbr6 KOHDESILTA=vmbr7 \
-#   OHJAUS_IP=10.98.3.2/24 OHJAUS_GW=10.98.3.1 AJO_IP=10.98.1.2/24 AJO_GW=10.98.1.1 \
-#   KOHDE_IP=10.98.2.2/24 KOHDE_GW=10.98.2.1 VALITTAJA_PORTTI=<portti> \
-#   bash luo-ajoverkko.sh --kuiva|--aja
+#   bash luo-ajoverkko.sh [--asetukset TIEDOSTO] --kuiva|--aja
+# Asetukset (oletus $AIVO_KONTIT_DIR/asetukset, malli asetukset.esimerkki): OHJAUSSILTA AJOSILTA
+#   KOHDESILTA OHJAUS_IP OHJAUS_GW AJO_IP AJO_GW KOHDE_IP KOHDE_GW VALITTAJA_PORTTI VARATUT NIMIPALVELIN.
+#   Ymparistomuuttuja voittaa tiedoston arvon. Pakollisilla ei ole oletuksia (paluukoodi 2).
 # *_IP = kontin osoite/peite, *_GW = isannan osoite samassa sillassa (kontin yhdyskaytava).
+# VARATUT = isannan tunnetut verkot (a.b.c.d/nn valilyonnein), joihin uudet aliverkot eivat saa osua.
+# NIMIPALVELIN = ainoa nimipalvelin, jonka asennusikkuna sallii (UDP 53); sama arvo luo-ajokontti.sh:lle.
 # OHJAUS_IP on kontin 122 osoite ohjaussillassa. Valinnaiset: NFT_TAULU (aivo_ajoverkko),
 # NFT_ASENNUS (asennus), ULOSSILTA (vmbr0), CT_122 (122), AIVO_KONTIT_DIR (/root/aivo-kontit).
 # Luodut tiedostot: /etc/network/interfaces.d/aivo-ajoverkko ja /etc/<taulu>.nft (merkki "luo-ajoverkko.sh").
@@ -31,23 +33,29 @@ TILA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --kuiva|--aja) TILA=$1; shift ;;
+    --asetukset) ASETUKSET=${2:-}; [ -n "$ASETUKSET" ] || parametrivirhe "--asetukset vaatii tiedoston"; shift 2 ;;
     *) echo "tuntematon: $1"; exit 2 ;;
   esac
 done
+lue_asetukset
 
 : "${OHJAUSSILTA:?OHJAUSSILTA puuttuu}" "${AJOSILTA:?AJOSILTA puuttuu}" "${KOHDESILTA:?KOHDESILTA puuttuu}"
 : "${OHJAUS_IP:?OHJAUS_IP puuttuu}" "${OHJAUS_GW:?OHJAUS_GW puuttuu}"
 : "${AJO_IP:?AJO_IP puuttuu}" "${AJO_GW:?AJO_GW puuttuu}"
 : "${KOHDE_IP:?KOHDE_IP puuttuu}" "${KOHDE_GW:?KOHDE_GW puuttuu}"
 : "${VALITTAJA_PORTTI:?VALITTAJA_PORTTI puuttuu}"
+: "${VARATUT:?VARATUT puuttuu (isannan tunnetut verkot, asetustiedosto)}"
+vaadi_osoite NIMIPALVELIN
+for r in $VARATUT; do
+  [[ $r =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || parametrivirhe "VARATUT: '$r' ei ole muotoa a.b.c.d/nn"
+done
 ULOSSILTA=${ULOSSILTA:-vmbr0}
 MERKKI="luo-ajoverkko.sh"
 IF_TIEDOSTO=/etc/network/interfaces.d/aivo-ajoverkko
 NFT_TIEDOSTO="/etc/${NFT_TAULU//_/-}.nft"
 SILLAT="$OHJAUSSILTA $AJOSILTA $KOHDESILTA"
-# Tunnetut verkot (tonylle.md, kontit-nat-siirto-2026-11.md, hiekkalaatikko/README.md).
-# Lisaksi ajohetkella tarkistetaan isannan kaikki osoitteet, reitit ja interfaces-tiedostot.
-VARATUT="10.96.0.0/24 10.97.0.0/24 10.98.0.0/24 10.99.0.0/24 100.64.0.0/10"
+# Tunnetut verkot tulevat asetuksesta VARATUT (tonylle.md, kontit-nat-siirto-2026-11.md,
+# hiekkalaatikko/README.md). Lisaksi ajohetkella tarkistetaan isannan osoitteet, reitit ja interfaces.
 VARATUT_SILLAT="vmbr0 vmbr1 vmbr2 vmbr3 vmbr4 $ULOSSILTA"
 
 trap '' HUP   # ennen aloita-kutsua, jotta myos lokin tee perii taman (aja silti mieluiten tmuxissa)
@@ -122,7 +130,14 @@ tarkista_pari() {
   for n in "$ip" "$gw"; do
     [ "$(ip2int "$n")" != "$v" ] && [ "$(ip2int "$n")" != "$b" ] || virhe "$nimi: $n on verkko- tai yleislahetysosoite"
   done
-  paallekkain "$(int2ip "$v")/$p" 10.0.0.0/8 && [ "$p" -ge 8 ] || virhe "$nimi: aliverkon pitaa olla 10.0.0.0/8:n sisalla"
+  if ! paallekkain "$(int2ip "$v")/$p" 10.0.0.0/8; then
+    # Esimerkkitiedoston RFC 5737 -osoitteet kelpaavat vain kuiva-ajoon.
+    if [ -n "$KUIVA" ] && [ "$p" -ge 24 ] && dokumentaatio_ip "$ip" && dokumentaatio_ip "$gw"; then
+      huom "$nimi: esimerkkiosoite (RFC 5737), kelpaa vain kuiva-ajoon"
+    else
+      virhe "$nimi: aliverkon pitaa olla 10.0.0.0/8:n sisalla"
+    fi
+  fi
   printf -v "${nimi}_VERKKO" '%s/%s' "$(int2ip "$v")" "$p"
   echo "OK $nimi: kontti $ipp, isanta $gw, aliverkko $(int2ip "$v")/$p"
 }
@@ -229,7 +244,7 @@ S="\"$OHJAUSSILTA\", \"$AJOSILTA\", \"$KOHDESILTA\""
 cat >"$TMPD/taulu.nft" <<EOF
 # $MERKKI $(date -Is): Aivon ajoverkko. Ladataan siltojen post-up-rivilla. Poisto: peru-ajoverkko.sh
 # Sallittu vain: CT$CT_122 ($IP122) -> valittaja $AJO:$VALITTAJA_PORTTI/tcp, ajokontti $AJO -> kohde $KOHDE,
-# asennusikkuna (joukko $NFT_ASENNUS) ajokontista internetiin TCP 80/443 ja 9.9.9.9:53. Muu pois.
+# asennusikkuna (joukko $NFT_ASENNUS) ajokontista internetiin TCP 80/443 ja $NIMIPALVELIN:53. Muu pois.
 table inet $NFT_TAULU
 delete table inet $NFT_TAULU
 table inet $NFT_TAULU {
@@ -249,7 +264,7 @@ table inet $NFT_TAULU {
 		iifname "$AJOSILTA" oifname "$KOHDESILTA" ip saddr $AJO ip daddr $KOHDE ct state new,established,related counter accept comment "ajo -> kohde"
 		iifname "$KOHDESILTA" oifname "$AJOSILTA" ip saddr $KOHDE ip daddr $AJO ct direction reply ct state established,related accept comment "kohde -> ajo paluu"
 		iifname "$AJOSILTA" oifname "$ULOSSILTA" ip saddr $AJO ip saddr @$NFT_ASENNUS ip daddr != { $KIELLETYT4 } tcp dport { 80, 443 } ct state new,established counter accept comment "asennusikkuna 80/443"
-		iifname "$AJOSILTA" oifname "$ULOSSILTA" ip saddr $AJO ip saddr @$NFT_ASENNUS ip daddr 9.9.9.9 udp dport 53 counter accept comment "asennusikkuna nimipalvelu"
+		iifname "$AJOSILTA" oifname "$ULOSSILTA" ip saddr $AJO ip saddr @$NFT_ASENNUS ip daddr $NIMIPALVELIN udp dport 53 counter accept comment "asennusikkuna nimipalvelu"
 		iifname "$ULOSSILTA" oifname "$AJOSILTA" ip daddr $AJO ip daddr @$NFT_ASENNUS ct direction reply ct state established,related accept comment "asennusikkuna paluu"
 		iifname { $S } counter drop comment "$MERKKI: muu silloista pois"
 		oifname { $S } counter drop comment "$MERKKI: muu siltoihin pois"

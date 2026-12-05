@@ -46,24 +46,28 @@ Ennen ensimmäistä `--aja`-ajoa ota tilannekuva kontista 122, esimerkiksi `pct 
 
 Lokit menevät kansioon `/root/aivo-kontit/loki/` (muutettavissa muuttujalla `AIVO_KONTIT_DIR`). Ajolukko estää kahden skriptin yhtäaikaisen ajon.
 
-## Pakolliset parametrit
+## Asetukset ja pakolliset parametrit
 
-Parametrit annetaan ympäristömuuttujina. Pakollisilla parametreilla ei ole oletuksia. Esimerkkiarvot ovat tuloksista 06, 08 ja 09. Tarkista oikeat arvot isännältä ennen ajoa.
+Verkot, osoitteet ja nimipalvelin ovat yhdessä asetustiedostossa. Oikea tiedosto on vain isännällä (oletus `/root/aivo-kontit/asetukset`), eikä sitä viedä repoon. Skriptit lukevat sen valitsimella `--asetukset TIEDOSTO` tai oletuspolusta. Mallina on `asetukset.esimerkki`, jossa on vain RFC 5737 -dokumentaatio-osoitteita. Ne kelpaavat vain `--kuiva`-ajoon.
+
+Tiedostoa ei ajeta komentotulkissa. Skripti hyväksyy vain rivit `NIMI=arvo` ja `NIMI="arvo arvo"` sekä tunnetut nimet. Muu rivi pysäyttää ajon paluukoodilla 2. Ympäristömuuttuja voittaa tiedoston arvon. Pakollisilla parametreilla ei ole oletuksia.
+
+`NIMIPALVELIN` on mallissa tyhjä, koska valinta on Tonyn avoin päätös. `luo-ajoverkko.sh` käyttää sitä nft-säännössä ja `luo-ajokontti.sh` kontin nimipalvelimena. `luo-ajokontti.sh` tarkistaa lisäksi, että taulu sallii juuri tämän osoitteen. Ilman arvoa molemmat kieltäytyvät paluukoodilla 2.
 
 | Skripti | Pakolliset |
 |---|---|
-| `luo-ajoverkko.sh` | `OHJAUSSILTA`, `AJOSILTA`, `KOHDESILTA`, `OHJAUS_IP`, `OHJAUS_GW`, `AJO_IP`, `AJO_GW`, `KOHDE_IP`, `KOHDE_GW`, `VALITTAJA_PORTTI` |
-| `luo-ajokontti.sh` | `--ajo CT`, `AJOSILTA`, `AJO_IP`, `AJO_GW` |
-| `luo-kohdekontti.sh` | `--kohde CT`, `KOHDESILTA`, `KOHDE_IP`, `KOHDE_GW` |
-| `estotestit.sh` | `AJO_CT`, `KOHDE_CT`, `AJO_IP`, `KOHDE_IP`, `VALITTAJA_PORTTI`, `KIELLETTY_122`, `REITITIN`, `TAILNET`, `HAKUKONTTI`, `ISANTA` (suositus: myös `INTERNET_IP`) |
+| `luo-ajoverkko.sh` | `OHJAUSSILTA`, `AJOSILTA`, `KOHDESILTA`, `OHJAUS_IP`, `OHJAUS_GW`, `AJO_IP`, `AJO_GW`, `KOHDE_IP`, `KOHDE_GW`, `VALITTAJA_PORTTI`, `VARATUT`, `NIMIPALVELIN` |
+| `luo-ajokontti.sh` | `--ajo CT`, `AJOSILTA`, `AJO_IP`, `AJO_GW`, `NIMIPALVELIN`, `INTERNET_TESTI` |
+| `luo-kohdekontti.sh` | `--kohde CT`, `KOHDESILTA`, `KOHDE_IP`, `KOHDE_GW`, `INTERNET_TESTI` |
+| `estotestit.sh` | ympäristömuuttujina: `AJO_CT`, `KOHDE_CT`, `AJO_IP`, `KOHDE_IP`, `VALITTAJA_PORTTI`, `KIELLETTY_122`, `REITITIN`, `TAILNET`, `HAKUKONTTI`, `ISANTA` (suositus: myös `INTERNET_IP`) |
 | `puhdas.sh` | `--ajo CT`, `--kohde CT`, `AJOSILTA`, `KOHDESILTA` |
-| `nollaa.sh` | `--ajo CT`, `--kohde CT`, `AJOSILTA`, `KOHDESILTA`, `AJO_IP`, `AJO_GW`, `KOHDE_IP`, `KOHDE_GW` |
+| `nollaa.sh` | `--ajo CT`, `--kohde CT`, `AJOSILTA`, `KOHDESILTA`, `AJO_IP`, `AJO_GW`, `KOHDE_IP`, `KOHDE_GW`, `INTERNET_TESTI` |
 | `peru-kontit.sh` | `--ajo CT` ja/tai `--kohde CT` |
 | `peru-ajoverkko.sh` | ei pakollisia: sillat luetaan skriptin omasta interfaces-tiedostosta |
 
-`*_IP` on kontin osoite ja peite (muotoa `a.b.c.d/nn`, aliverkon pitää olla 10-alkuisessa yksityisessä verkossa). `*_GW` on isännän osoite samassa sillassa. Valinnaiset parametrit on kuvattu kunkin skriptin alun kommentissa.
+`*_IP` on kontin osoite ja peite (muotoa `a.b.c.d/nn`, `--aja`-tilassa aliverkon pitää olla 10-alkuisessa yksityisessä verkossa). `*_GW` on isännän osoite samassa sillassa. `VARATUT` on isännän tunnettujen verkkojen lista, johon uudet aliverkot eivät saa osua. `INTERNET_TESTI` on julkinen osoite, jonka TCP 443 -portin pitää olla estetty konteista. Valinnaiset parametrit on kuvattu kunkin skriptin alun kommentissa.
 
-Täydellinen esimerkki parametreineen on `luo-ajoverkko.sh`:n alun kommentissa (Kaytto). Testi ajaa juuri sen esimerkin kuivana, joten esimerkki pysyy toimivana. Muissa skripteissä käytetään samoja nimiä ja arvoja. Osoitteita ei kopioida tähän tiedostoon, koska repon testi `test_repo.test_ei_salaisuuksia_repossa` kieltää sisäverkon osoitteet .md- ja .py-tiedostoissa.
+Testi ajaa skriptit kuivana mallitiedostolla, joten malli pysyy toimivana.
 
 ## Turvarajat
 

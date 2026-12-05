@@ -1,7 +1,9 @@
 #!/bin/bash
 # Luo Aivon ajokontin (suunnitelma aivo-oppimistiimi-rakennus.md 1).
-# Kaytto: AJOSILTA=vmbrX AJO_IP=10.x.y.2/24 AJO_GW=10.x.y.1 \
-#         bash luo-ajokontti.sh --ajo CT --kuiva|--aja
+# Kaytto: bash luo-ajokontti.sh [--asetukset TIEDOSTO] --ajo CT --kuiva|--aja
+# Asetukset (oletus $AIVO_KONTIT_DIR/asetukset, malli asetukset.esimerkki): AJOSILTA AJO_IP AJO_GW
+#   NIMIPALVELIN (sama kuin luo-ajoverkko.sh:n nft-saannossa) INTERNET_TESTI (julkinen osoite,
+#   jonka 443-portin pitaa olla estetty ikkunan jalkeen). Ymparistomuuttuja voittaa tiedoston.
 # Edellyttaa: luo-ajoverkko.sh ajettu (silta + nft-taulu, jossa joukko asennus).
 # Tekee: unprivileged Debian 13, ei mp/dev/lxc./nestingia, onboot 0,
 #   verkko vain ajosillassa, asennusikkuna pakettivarastoon maaraajaksi,
@@ -15,17 +17,19 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ajo) CT=${2:-}; shift 2 ;;
     --kuiva|--aja) TILA=$1; shift ;;
+    --asetukset) ASETUKSET=${2:-}; [ -n "$ASETUKSET" ] || parametrivirhe "--asetukset vaatii tiedoston"; shift 2 ;;
     *) echo "tuntematon: $1"; exit 2 ;;
   esac
 done
+lue_asetukset
 tarkista_ct_numero "$CT"
 : "${AJOSILTA:?AJOSILTA puuttuu}" "${AJO_IP:?AJO_IP puuttuu}" "${AJO_GW:?AJO_GW puuttuu}"
 [[ $AJO_IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || { echo "AJO_IP muotoa a.b.c.d/nn"; exit 2; }
 IP=${AJO_IP%/*}
-NIMIPALVELIN=${NIMIPALVELIN:-9.9.9.9}
-# luo-ajoverkko.sh:n asennusikkuna sallii nimipalvelun vain osoitteeseen 9.9.9.9:53 (nft-saanto).
-# Muu arvo rikkoisi apt-get updaten hiljaa, joten se hylataan heti.
-[ "$NIMIPALVELIN" = 9.9.9.9 ] || { echo "NIMIPALVELIN: vain 9.9.9.9 (luo-ajoverkko.sh:n nft-saanto sallii vain sen)"; exit 2; }
+# NIMIPALVELIN tulee samasta asetuksesta kuin luo-ajoverkko.sh:n nft-saanto, joka sallii
+# asennusikkunassa nimipalvelun vain siihen osoitteeseen. Ei oletusta: puuttuva arvo -> paluukoodi 2.
+vaadi_osoite NIMIPALVELIN
+vaadi_osoite INTERNET_TESTI
 IKKUNA=${IKKUNA:-1h}
 TYOKALUT=${TYOKALUT:-nmap ffuf curl jq python3 netcat-openbsd dnsutils ca-certificates}
 LEVY_GT=${LEVY_GT:-16}
@@ -56,6 +60,10 @@ if voi_tarkistaa "joukko $NFT_ASENNUS"; then
   nft list set inet "$NFT_TAULU" "$NFT_ASENNUS" >/dev/null 2>&1 \
     || virhe "joukkoa $NFT_ASENNUS ei ole taulussa $NFT_TAULU"
   echo "OK joukko $NFT_ASENNUS"
+  # Taulun pitaa sallia juuri tama nimipalvelin, muuten apt-get update kaatuu ikkunassa.
+  grep -qE "ip daddr ${NIMIPALVELIN//./\\.} udp dport 53 " <<<"$(nft list table inet "$NFT_TAULU")" \
+    || virhe "taulu $NFT_TAULU ei salli nimipalvelinta $NIMIPALVELIN:53 - NIMIPALVELIN eri kuin luo-ajoverkko.sh:n ajossa"
+  echo "OK taulu sallii nimipalvelimen $NIMIPALVELIN:53"
 fi
 valitse_pohja
 
@@ -109,11 +117,11 @@ if [ -z "$KUIVA" ]; then
     virhe "kontissa on verkkotunneliohjelma"
   fi
   echo "OK ei tailscale/tor/wg/openvpn"
-  if tcp_kontista "$CT" 9.9.9.9 443; then virhe "internet auki ikkunan jalkeen"; fi
-  echo "OK ei internetia ikkunan sulkemisen jalkeen (9.9.9.9:443 estetty)"
+  if tcp_kontista "$CT" "$INTERNET_TESTI" 443; then virhe "internet auki ikkunan jalkeen"; fi
+  echo "OK ei internetia ikkunan sulkemisen jalkeen ($INTERNET_TESTI:443 estetty)"
   pct exec "$CT" -- sh -c 'nmap --version | head -n 1; ffuf -V 2>/dev/null || true'
 else
-  echo "KUIVA: tarkista_config, ei tunneliohjelmia, 9.9.9.9:443 estetty"
+  echo "KUIVA: tarkista_config, ei tunneliohjelmia, $INTERNET_TESTI:443 estetty"
 fi
 
 echo "== 6 pysaytys (puhdas.sh ottaa tilannekuvan pysaytetysta)"

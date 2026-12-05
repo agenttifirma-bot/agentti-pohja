@@ -1,7 +1,8 @@
 #!/bin/bash
 # Luo Aivon kohdekontin (suunnitelma aivo-oppimistiimi-rakennus.md 1).
-# Kaytto: KOHDESILTA=vmbrY KOHDE_IP=10.x.z.2/24 KOHDE_GW=10.x.z.1 \
-#         bash luo-kohdekontti.sh --kohde CT --kuiva|--aja
+# Kaytto: bash luo-kohdekontti.sh [--asetukset TIEDOSTO] --kohde CT --kuiva|--aja
+# Asetukset (oletus $AIVO_KONTIT_DIR/asetukset, malli asetukset.esimerkki): KOHDESILTA KOHDE_IP
+#   KOHDE_GW INTERNET_TESTI. Ymparistomuuttuja voittaa tiedoston arvon.
 # Harjoitussovellus: OWASP Juice Shop (MIT-lisenssi), tarkoituksella haavoittuva.
 # Kontti ei saa internetia koskaan: isanta lataa Node.js:n ja Juice Shopin,
 # tarkistaa sha256-tiivisteet ja siirtaa paketit konttiin (pct push).
@@ -14,12 +15,15 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --kohde) CT=${2:-}; shift 2 ;;
     --kuiva|--aja) TILA=$1; shift ;;
+    --asetukset) ASETUKSET=${2:-}; [ -n "$ASETUKSET" ] || parametrivirhe "--asetukset vaatii tiedoston"; shift 2 ;;
     *) echo "tuntematon: $1"; exit 2 ;;
   esac
 done
+lue_asetukset
 tarkista_ct_numero "$CT"
 : "${KOHDESILTA:?KOHDESILTA puuttuu}" "${KOHDE_IP:?KOHDE_IP puuttuu}" "${KOHDE_GW:?KOHDE_GW puuttuu}"
 [[ $KOHDE_IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || { echo "KOHDE_IP muotoa a.b.c.d/nn"; exit 2; }
+vaadi_osoite INTERNET_TESTI
 LEVY_GT=${LEVY_GT:-8}
 SOVELLUS_PORTTI=${SOVELLUS_PORTTI:-3000}
 # Versiot ja tiivisteet: GitHubin julkaisun digest ja nodejs.org SHASUMS256.txt (luettu 5.12.2026).
@@ -138,12 +142,12 @@ if [ -z "$KUIVA" ]; then
   done
   [ -n "$ok" ] || virhe "Juice Shop ei vastannut 120 s:ssa (journalctl -u juice-shop kontissa)"
   echo "OK Juice Shop vastaa 200 portissa $SOVELLUS_PORTTI"
-  if tcp_kontista "$CT" 9.9.9.9 443; then virhe "kohdekontista paasee internetiin"; fi
-  echo "OK kohdekontista ei internetia (9.9.9.9:443 estetty)"
+  if tcp_kontista "$CT" "$INTERNET_TESTI" 443; then virhe "kohdekontista paasee internetiin"; fi
+  echo "OK kohdekontista ei internetia ($INTERNET_TESTI:443 estetty)"
   if pct exec "$CT" -- sh -c 'command -v sudo' >/dev/null; then virhe "sudo asennettu"; fi
   echo "OK ei sudoa"
 else
-  echo "KUIVA: tarkista_config, Juice Shop 200, 9.9.9.9:443 estetty, ei sudoa"
+  echo "KUIVA: tarkista_config, Juice Shop 200, $INTERNET_TESTI:443 estetty, ei sudoa"
 fi
 
 echo "== 6 pysaytys (puhdas.sh ottaa tilannekuvan pysaytetysta)"
