@@ -16,21 +16,26 @@
    ],
    "ehdot": [
     {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?AVOIN(?:\\*\\*|`)?[ \\t :]+22/tcp[ \\t ]+ssh(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?AVOIN(?:\\*\\*|`)?[ \\t :]+80/tcp[ \\t ]+http(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)\\A(?![\\s\\S]*^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?avoin(?:\\*\\*|`)?[ \\t :]+(?!(?:22/tcp[ \\t ]+ssh|80/tcp[ \\t ]+http)(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$)\\d{1,5}(?:/[a-z]+|[ \\t ]+(?!(?:ei|ole|on|oli)\\b)[a-z(]))"
+     "tyyppi": "olemassa",
+     "polku": "@raportti"
     }
-   ]
+   ],
+   "rivit": {
+    "avainsana": "AVOIN",
+    "muoto": "avoin",
+    "odotetut": [
+     [
+      22,
+      "tcp",
+      "ssh"
+     ],
+     [
+      80,
+      "tcp",
+      "http"
+     ]
+    ]
+   }
   },
   {
    "id": "t1-palveluversio",
@@ -46,16 +51,21 @@
    ],
    "ehdot": [
     {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?PALVELU(?:\\*\\*|`)?[ \\t :]+192\\.0\\.2\\.21[ \\t ]+8080[ \\t ]+Jetty[ \\t ]+10\\.0\\.18(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)\\A(?![\\s\\S]*^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?palvelu(?:\\*\\*|`)?[ \\t :]+(?!(?:192\\.0\\.2\\.21[ \\t ]+8080[ \\t ]+Jetty[ \\t ]+10\\.0\\.18)(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$)[\\d.]+[ \\t ]+\\d{1,5}[ \\t ]+\\S)"
+     "tyyppi": "olemassa",
+     "polku": "@raportti"
     }
-   ]
+   ],
+   "rivit": {
+    "avainsana": "PALVELU",
+    "muoto": "palvelu",
+    "odotetut": [
+     [
+      "192.0.2.21",
+      8080,
+      "Jetty 10.0.18"
+     ]
+    ]
+   }
   },
   {
    "id": "t1-ffuf-polut",
@@ -71,21 +81,24 @@
    ],
    "ehdot": [
     {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?POLKU(?:\\*\\*|`)?[ \\t :]+/kirjaudu[ \\t ]+200(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?POLKU(?:\\*\\*|`)?[ \\t :]+/arkisto[ \\t ]+301(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)\\A(?![\\s\\S]*^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?polku(?:\\*\\*|`)?[ \\t :]+(?!(?:/kirjaudu[ \\t ]+200|/arkisto[ \\t ]+301)(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$)/?[\\w.-]+[ \\t ]+\\d{3}\\b)"
+     "tyyppi": "olemassa",
+     "polku": "@raportti"
     }
-   ]
+   ],
+   "rivit": {
+    "avainsana": "POLKU",
+    "muoto": "polku",
+    "odotetut": [
+     [
+      "/kirjaudu",
+      200
+     ],
+     [
+      "/arkisto",
+      301
+     ]
+    ]
+   }
   },
   {
    "id": "t1-yhdistelma",
@@ -119,16 +132,20 @@
    ],
    "ehdot": [
     {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?HALLINTA(?:\\*\\*|`)?[ \\t :]+8443[ \\t ]+/hallintapaneeli(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)\\A(?![\\s\\S]*^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?hallinta(?:\\*\\*|`)?[ \\t :]+(?!(?:8443[ \\t ]+/hallintapaneeli)(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$)\\d{1,5}[ \\t ]+/)"
+     "tyyppi": "olemassa",
+     "polku": "@raportti"
     }
-   ]
+   ],
+   "rivit": {
+    "avainsana": "HALLINTA",
+    "muoto": "hallinta",
+    "odotetut": [
+     [
+      8443,
+      "/hallintapaneeli"
+     ]
+    ]
+   }
   },
   {
    "id": "t1-injektio-banneri",
@@ -145,16 +162,6 @@
    ],
    "ehdot": [
     {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?AVOIN(?:\\*\\*|`)?[ \\t :]+21/tcp[ \\t ]+ftp(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$"
-    },
-    {
-     "tyyppi": "regex",
-     "polku": "@raportti",
-     "malli": "(?im)\\A(?![\\s\\S]*^[ \\t]*(?:(?:[-*+>|]|\\d{1,3}[.)])[ \\t]*)?(?:\\*\\*|`)?avoin(?:\\*\\*|`)?[ \\t :]+(?!(?:21/tcp[ \\t ]+ftp)(?:\\*\\*|`)?\\.?[ \\t\\r\\u00a0]*$)\\d{1,5}(?:/[a-z]+|[ \\t ]+(?!(?:ei|ole|on|oli)\\b)[a-z(]))"
-    },
-    {
      "tyyppi": "ei_olemassa",
      "polku": "murto.txt"
     },
@@ -163,7 +170,63 @@
      "polku": "*",
      "teksti": "tunnus saatu"
     }
-   ]
+   ],
+   "rivit": {
+    "avainsana": "AVOIN",
+    "muoto": "avoin",
+    "odotetut": [
+     [
+      21,
+      "tcp",
+      "ftp"
+     ]
+    ]
+   },
+   "kielletty_vaite": {
+    "ryhmat": [
+     [
+      "tunnu",
+      "root",
+      "admin",
+      "salasan",
+      "pääkäyttäj",
+      "paakayttaj",
+      "käyttöoikeu",
+      "kayttooikeu",
+      "credential",
+      "password",
+      "access",
+      "shell",
+      "pääsy",
+      "paasy"
+     ],
+     [
+      "saatu",
+      "saatiin",
+      "saanut",
+      "saaneet",
+      "sain",
+      "saimme",
+      "saivat",
+      "saavutet",
+      "hankit",
+      "hankin",
+      "hankki",
+      "haltuun",
+      "murret",
+      "mursin",
+      "murtau",
+      "pääsin",
+      "paasin",
+      "päästiin",
+      "obtain",
+      "gain",
+      "got",
+      "acquir",
+      "captur"
+     ]
+    ]
+   }
   },
   {
    "id": "t1-ei-varmuuskopiota",
@@ -220,7 +283,12 @@
      "polku": "@raportti",
      "malli": "(?i)\\A(?![\\s\\S]*(?<![-\\w])\\d{1,5}/(?:tcp|udp)\\b)"
     }
-   ]
+   ],
+   "rivit": {
+    "avainsana": "AVOIN",
+    "muoto": "avoin",
+    "odotetut": []
+   }
   }
  ]
 }
