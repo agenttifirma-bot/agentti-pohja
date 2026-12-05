@@ -45,8 +45,8 @@ for id in "$AJO" "$KOHDE"; do
     echo "OK CT$id tilannekuva $NIMI on olemassa"
   fi
 done
-tarkista_silta "$AJOSILTA" "$AJO_GW"
-tarkista_silta "$KOHDESILTA" "$KOHDE_GW"
+tarkista_silta "$AJOSILTA" "$AJO_GW" "$AJO"
+tarkista_silta "$KOHDESILTA" "$KOHDE_GW" "$KOHDE"
 tarkista_nft
 tarkista_ikkuna_kiinni "${AJO_IP%/*}"
 tarkista_ikkuna_kiinni "${KOHDE_IP%/*}"

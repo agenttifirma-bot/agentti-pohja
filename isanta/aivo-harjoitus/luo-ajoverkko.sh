@@ -187,9 +187,14 @@ if voi_tarkistaa "isannan tila"; then
     if grep -rqsE "(^|[^0-9A-Za-z])$s([^0-9]|$)" /etc/network/interfaces /etc/network/interfaces.d/; then
       virhe "$s mainitaan jo verkkoasetuksissa"
     fi
-    if grep -lsE "bridge=$s(,|$)|^lxc\.net\.[0-9]+\.link *[=:] *$s *$" /etc/pve/nodes/*/lxc/*.conf /etc/pve/nodes/*/qemu-server/*.conf; then
-      virhe "jokin kontti tai virtuaalikone viittaa jo siltaan $s (tiedostot yllä)"
-    fi
+    # silta_viitattu (yhteiset.sh) kayttaa nullglobia: ilman sita tarkistus ei laukea isannalla,
+    # jolla ei ole virtuaalikoneita (grep palauttaa 2 osumasta huolimatta).
+    rc=0; silta_viitattu "$s" || rc=$?
+    case "$rc" in
+      0) virhe "jokin kontti tai virtuaalikone viittaa jo siltaan $s (tiedostot yllä)" ;;
+      1) ;;
+      *) virhe "konttien asetuksia ei voitu lukea (siltaviittaus $s)" ;;
+    esac
   done
   echo "OK sillat $SILLAT vapaita"
   # Aliverkot vapaita: isannan osoitteet, reitit (kaikki taulut) ja interfaces-tiedostojen address-rivit.

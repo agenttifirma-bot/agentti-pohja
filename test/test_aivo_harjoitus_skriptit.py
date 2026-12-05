@@ -309,6 +309,113 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                 self.assertIn(viesti, r.stdout + r.stderr)
                 self.assertNotIn("KUIVA +", r.stdout + r.stderr)
 
+    def kirjasto(self, koodi, *argumentit, syote=None):
+        """Ajaa yhteiset.sh:n funktion suoraan (ei skriptia, ei --aja-tilaa)."""
+        env = {"PATH": self.path, "AIVO_KONTIT_DIR": str(self.kontit), "LANG": "C", "LC_ALL": "C"}
+        return subprocess.run([self.bash, "-c", '. "$0"; ' + koodi, str(KANSIO / KIRJASTO), *argumentit],
+                              env=env, input=syote, capture_output=True, text=True, timeout=30)
+
+    def test_luontikomennoissa_firewall_0(self):
+        # firewall=1 kytkisi kontin sillaan valisillan fwbr<CT>i<N> ja fwpr-portin kautta.
+        tapaukset = (("luo-ajokontti.sh", ["--ajo", "124"], "KUIVA + pct create"),
+                     ("luo-kohdekontti.sh", ["--kohde", "125"], "KUIVA + pct create"),
+                     ("liita-122.sh", [], "KUIVA + pct set"))
+        for nimi, argumentit, alku in tapaukset:
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, [*argumentit, "--kuiva"], VERKKO)
+                tuloste = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, tuloste[-2000:])
+                komennot = [x for x in tuloste.splitlines() if x.startswith(alku) and "bridge=" in x]
+                self.assertEqual(len(komennot), 1, komennot)
+                self.assertIn("firewall=0", komennot[0])
+                self.assertNotIn("firewall=1", tuloste)
+        for nimi in [*SKRIPTIT, KIRJASTO]:
+            with self.subTest(lahde=nimi):
+                for rivi in (KANSIO / nimi).read_text(encoding="utf-8").splitlines():
+                    if "bridge=" in rivi and re.search(r"pct (create|set)|--net0", rivi):
+                        self.assertIn("firewall=0", rivi)
+
+    def test_palomuuri_hylataan(self):
+        # tarkista_ei_palomuuria saa asetukset parametrina, joten pct:ta ei kutsuta.
+        koodi = 'PCT_ON=1; tarkista_ei_palomuuria 999 "$1" && echo hyvaksytty'
+        for net, odotus in (("net0: name=eth0,bridge=vmbr7,firewall=1,hwaddr=BC:24:11:00:00:01", 1),
+                            ("net0: name=eth0,bridge=vmbr7,ip=192.0.2.2/26,firewall=1", 1),
+                            ("net1: firewall=1,name=eth1,bridge=vmbr7", 1),
+                            ("net0: name=eth0,bridge=vmbr7,firewall=0,hwaddr=BC:24:11:00:00:01", 0),
+                            ("net0: name=eth0,bridge=vmbr7", 0)):
+            with self.subTest(net=net):
+                r = self.kirjasto(koodi, net)
+                self.assertEqual(r.returncode, odotus, r.stdout + r.stderr)
+                if odotus:
+                    self.assertIn("firewall=1", r.stdout)
+                else:
+                    self.assertIn("hyvaksytty", r.stdout)
+        # Valiliitantojen nimet: vain oman kontin fwbr/fwln/fwpr.
+        r = self.kirjasto('printf "%s\\n" fwbr125i0 fwln125i0 fwpr125p0 fwbr1250i0 veth125i0 fwpr12p0 tap125i0 '
+                          '| grep -E "$(palomuuriportti_re 125)"')
+        self.assertEqual(r.stdout.split(), ["fwbr125i0", "fwln125i0", "fwpr125p0"], r.stderr)
+
+    def test_estotestit_tarkistavat_palomuurin(self):
+        r = self.aja("estotestit.sh", ["--kuiva"], ESTO)
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        for ct in (ESTO["AJO_CT"], ESTO["KOHDE_CT"]):
+            self.assertIn("CT%s: firewall=0 ja sillan portit" % ct, tuloste)
+            self.assertIn("vain veth%si0" % ct, tuloste)
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        self.assertIn("firewall=1", teksti)
+        self.assertIn("fwpr${id}p", teksti)
+
+    def _pve_puu(self, viittaus=True):
+        juuri = Path(self.tmp.name) / "nodes"
+        (juuri / "n1" / "lxc").mkdir(parents=True)
+        silta = "vmbr7" if viittaus else "vmbr8"
+        (juuri / "n1" / "lxc" / "200.conf").write_text(
+            "net0: name=eth0,bridge=%s,firewall=0,type=veth\n" % silta, encoding="utf-8")
+        return juuri
+
+    def test_siltaviittaus_ilman_virtuaalikoneita(self):
+        # qemu-server-hakemistoa ei ole: vanha grep-ehto palautti 2 osumasta huolimatta.
+        juuri = self._pve_puu()
+        vanha = self.kirjasto('grep -lsE "bridge=vmbr7(,|$)" "$1"/*/lxc/*.conf "$1"/*/qemu-server/*.conf',
+                              str(juuri))
+        self.assertEqual(vanha.returncode, 2, "vian toisto: kirjaimellinen glob -> grep palauttaa 2")
+        r = self.kirjasto('silta_viitattu vmbr7 "$1"', str(juuri))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("200.conf", r.stdout)
+        r = self.kirjasto('silta_viitattu vmbr9 "$1"', str(juuri))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        # lxc.net.N.link -rivi tunnistetaan myos.
+        (juuri / "n1" / "lxc" / "201.conf").write_text("lxc.net.0.link = vmbr9\n", encoding="utf-8")
+        self.assertEqual(self.kirjasto('silta_viitattu vmbr9 "$1"', str(juuri)).returncode, 0)
+
+    def test_siltaviittaus_ilman_asetustiedostoja_ei_lue_syotetta(self):
+        # Tyhja lista ei saa paatya grepille: se lukisi silloin syotetta.
+        juuri = Path(self.tmp.name) / "tyhja"
+        juuri.mkdir()
+        r = self.kirjasto('silta_viitattu vmbr7 "$1"', str(juuri), syote="bridge=vmbr7\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_siltaviittaus_vm_ilman_kontteja(self):
+        juuri = Path(self.tmp.name) / "nodes"
+        (juuri / "n1" / "qemu-server").mkdir(parents=True)
+        (juuri / "n1" / "qemu-server" / "300.conf").write_text("net0: virtio=BC:24:11:00:00:02,bridge=vmbr7\n",
+                                                             encoding="utf-8")
+        r = self.kirjasto('silta_viitattu vmbr7 "$1"', str(juuri))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("300.conf", r.stdout)
+
+    def test_luo_ajoverkko_kayttaa_nullglob_tarkistusta(self):
+        teksti = (KANSIO / "luo-ajoverkko.sh").read_text(encoding="utf-8")
+        self.assertIn('silta_viitattu "$s"', teksti)
+        # Kirjaimellinen glob grepin argumenttina ei saa palata yhteenkaan skriptiin.
+        for nimi in [*SKRIPTIT, KIRJASTO]:
+            with self.subTest(nimi=nimi):
+                for rivi in (KANSIO / nimi).read_text(encoding="utf-8").splitlines():
+                    if re.search(r"\bgrep\b", rivi):
+                        self.assertNotIn("/etc/pve/nodes/*", rivi)
+
     def test_tuntematon_valitsin_kaatuu(self):
         for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
             with self.subTest(nimi=nimi):

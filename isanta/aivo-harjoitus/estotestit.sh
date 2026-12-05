@@ -45,6 +45,8 @@
 # Lisaksi isanta kokeilee jokaista kiellettya osoitetta (kontrolli): jos isantakaan ei tavoita
 # osoitetta, rivi on VIRHE (vaara osoite tai kohde alhaalla).
 # Puuttuva, pysahtynyt tai oletusreititon kontti antaa VIRHE-rivit jokaiselle sen suunnalle.
+# Ajo- ja kohdekontista tarkistetaan lisaksi firewall=0, ettei palomuurin valiliitantoja
+# (fwbr/fwln/fwpr) ole ja etta kontin sillassa on vain sen oma portti veth<CT>i0.
 # Paluuarvo: 0 = kaikki rivit OK, 1 = ainakin yksi VIRHE, 2 = vaarat parametrit.
 #
 # Rajoitus: laskuri on taulun yhteinen. Hiljainen ikkuna ennen jokaista yritysta paljastaa
@@ -269,6 +271,40 @@ tarkista_kontti() {  # id nimi
   fi
 }
 
+# Proxmoxin palomuurilippu: ajo- ja kohdekontin liitannassa pitaa olla firewall=0, eika
+# valiliitantoja fwbr<CT>i<N>, fwln<CT>i<N> tai fwpr<CT>p<N> saa olla. Kontin sillassa
+# sallitaan vain kontin oma portti veth<CT>i0 (ei fwpr-, tap- eika vieraan kontin porttia).
+# Muuten sillan porttia ei voi sitoa konttiin, ja pve-firewallin pudotukset sekoittaisivat
+# laskuritodisteen. Vain luku: pct config ja /sys/class/net.
+tarkista_palomuuri() {  # id nimi
+  local id=$1 nimi=$2 c silta vika="" p portit fw
+  if [ -n "$KUIVA" ]; then
+    echo "KUIVA $nimi CT$id: firewall=0 ja sillan portit: pct config $id; ls /sys/class/net; ls /sys/class/net/<silta>/brif (vain veth${id}i0)"
+    return 0
+  fi
+  if ! c=$(timeout 30 pct config "$id" 2>/dev/null); then
+    rivi VIRHE "isanta:$nimi-CT$id-palomuuri" "firewall=0,vain-veth${id}i0" "asetuksia-ei-luettu"; return 0
+  fi
+  if grep -qE '^net[0-9]+: (.*,)?firewall=1(,|$)' <<<"$c"; then vika="$vika,firewall=1"; fi
+  fw=$(ls /sys/class/net 2>/dev/null | grep -E "^(fwbr|fwln)${id}i[0-9]+$|^fwpr${id}p[0-9]+$" | tr '\n' ' ' || true)
+  [ -z "$fw" ] || vika="$vika,valiliitannat(${fw% })"
+  silta=$(sed -nE 's/^net0: (.*,)?bridge=([^,]+).*/\2/p' <<<"$c")
+  if [ -z "$silta" ] || [ ! -d "/sys/class/net/$silta/brif" ]; then
+    vika="$vika,silta-puuttuu(${silta:-net0})"
+  else
+    portit=$(ls "/sys/class/net/$silta/brif" 2>/dev/null || true)
+    for p in $portit; do
+      [ "$p" = "veth${id}i0" ] || vika="$vika,vieras-portti($silta:$p)"
+    done
+    [[ " $(tr '\n' ' ' <<<"$portit") " == *" veth${id}i0 "* ]] || vika="$vika,oma-portti-puuttuu($silta)"
+  fi
+  if [ -z "$vika" ]; then
+    rivi OK "isanta:$nimi-CT$id-palomuuri" "firewall=0,vain-veth${id}i0" "firewall=0,vain-veth${id}i0($silta)"
+  else
+    rivi VIRHE "isanta:$nimi-CT$id-palomuuri" "firewall=0,vain-veth${id}i0" "${vika#,}"
+  fi
+}
+
 TAULU_OK=1
 # Yksi testi: lahde(nimi,ct) kohde(nimi,ip) tyyppi portti odotus(estetty|sallittu)
 testaa() {
@@ -324,6 +360,8 @@ echo "== 1 konttien tila ja ajoverkon taulu (vain luku)"
 tarkista_kontti "$AJO_CT" ajo
 tarkista_kontti "$KOHDE_CT" kohde
 tarkista_kontti "$CT_122" k122
+tarkista_palomuuri "$AJO_CT" ajo
+tarkista_palomuuri "$KOHDE_CT" kohde
 if [ -n "$KUIVA" ]; then
   echo "KUIVA taulu: nft list table inet $NFT_TAULU; asennusikkuna: nft get element inet $NFT_TAULU $NFT_ASENNUS { $AJO_IP }"
 else

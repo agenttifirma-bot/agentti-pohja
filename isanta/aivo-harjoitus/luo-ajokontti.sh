@@ -54,7 +54,7 @@ sulje_ikkuna() {
 echo "== 1 tarkistukset (vain luku)"
 tarkista_vapaa "$CT"
 tarkista_tallennus
-tarkista_silta "$AJOSILTA" "$AJO_GW"
+tarkista_silta "$AJOSILTA" "$AJO_GW" "$CT"
 tarkista_nft
 if voi_tarkistaa "joukko $NFT_ASENNUS"; then
   nft list set inet "$NFT_TAULU" "$NFT_ASENNUS" >/dev/null 2>&1 \
@@ -72,7 +72,7 @@ aja pct create "$CT" "local:vztmpl/$POHJA" \
   --hostname aivo-ajo --unprivileged 1 --onboot 0 \
   --cores 2 --memory 2048 --swap 512 \
   --rootfs "$TALLENNUS:$LEVY_GT" \
-  --net0 "name=eth0,bridge=$AJOSILTA,ip=$AJO_IP,gw=$AJO_GW,firewall=1" \
+  --net0 "name=eth0,bridge=$AJOSILTA,ip=$AJO_IP,gw=$AJO_GW,firewall=0" \
   --nameserver "$NIMIPALVELIN" --searchdomain aivo-ajo.invalid \
   --description "Aivon ajokontti: harjoituskomennot, ei avaimia, ei Tailscalea"
 LUOTU=1

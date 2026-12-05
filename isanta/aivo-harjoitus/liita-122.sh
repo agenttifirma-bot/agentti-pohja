@@ -174,7 +174,7 @@ tarkista_lukko "$CT_122"
 if [ "$TOIMINTO" != irrotus ] && voi_tarkistaa "ajoverkko"; then
   grep -q "^# $MERKKI" "$IF_TIEDOSTO" 2>/dev/null && grep -qx "auto $OHJAUSSILTA" "$IF_TIEDOSTO" \
     || virhe "$OHJAUSSILTA ei ole luo-ajoverkko.sh:n silta ($IF_TIEDOSTO) - aja ensin luo-ajoverkko.sh"
-  tarkista_silta "$OHJAUSSILTA" "$OHJAUS_GW"
+  tarkista_silta "$OHJAUSSILTA" "$OHJAUS_GW" "$CT_122"
   ip -4 -o addr show dev "$OHJAUSSILTA" | grep -q " $OHJAUS_GW/${OHJAUS_IP#*/} " \
     || virhe "sillan $OHJAUSSILTA osoite ei ole $OHJAUS_GW/${OHJAUS_IP#*/} (asetukset eri kuin luo-ajoverkko.sh:n ajossa)"
   tarkista_nft
@@ -289,7 +289,7 @@ fi
 echo "== 2 muutos"
 if [ "$TOIMINTO" = liitos ]; then
   MUUTOS=1
-  aja pct set "$CT_122" --"$NET" "name=$LIITANTA,bridge=$OHJAUSSILTA,ip=$OHJAUS_IP,firewall=1"
+  aja pct set "$CT_122" --"$NET" "name=$LIITANTA,bridge=$OHJAUSSILTA,ip=$OHJAUS_IP,firewall=0"
   if [ -z "$KUIVA" ]; then
     for i in $(seq 1 15); do
       pct exec "$CT_122" -- ip -4 -o addr show dev "$LIITANTA" 2>/dev/null | grep -q " $OHJAUS_IP " && break

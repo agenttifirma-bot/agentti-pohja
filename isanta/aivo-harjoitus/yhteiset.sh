@@ -195,21 +195,58 @@ tarkista_config() {
   n=$(grep -cE '^net[0-9]+:' <<<"$c" || true)
   [ "$n" = 1 ] || virhe "CT$id: verkkoliitantoja $n (pitaa olla 1)"
   grep -qE "^net0: .*bridge=${silta}(,|$)" <<<"$c" || virhe "CT$id ei ole sillassa $silta"
-  echo "OK CT$id asetukset: unprivileged, ei mp/dev/lxc./features, onboot 0, vain $silta"
+  tarkista_ei_palomuuria "$id" "$c"
+  echo "OK CT$id asetukset: unprivileged, ei mp/dev/lxc./features, onboot 0, vain $silta, firewall=0"
+}
+
+# Proxmoxin palomuurilippu (firewall=1) kytkee kontin sillaan valisillan fwbr<CT>i<N> ja
+# veth-parin fwln/fwpr kautta. Silloin sillassa ei nay kontin omaa porttia, porttitarkistus ei
+# voi sitoa porttia konttiin, ja pve-firewallin saannot voivat pudottaa paketteja ennen
+# ajoverkon taulua (estotestien laskuritodiste sekoaisi). Siksi kontit ovat firewall=0.
+palomuuriportti_re() { echo "^(fwbr|fwln)${1}i[0-9]+$|^fwpr${1}p[0-9]+$"; }
+tarkista_ei_palomuuria() {
+  local id=$1 c=${2:-} l
+  voi_tarkistaa "CT$id firewall=0" || return 0
+  [ -n "$c" ] || c=$(pct config "$id")
+  if grep -qE '^net[0-9]+: (.*,)?firewall=1(,|$)' <<<"$c"; then
+    virhe "CT$id: verkkoliitannassa firewall=1 (pitaa olla 0, valisilta fwbr ohittaisi porttitarkistuksen)"
+  fi
+  l=$(ls /sys/class/net 2>/dev/null | grep -E "$(palomuuriportti_re "$id")" || true)
+  [ -z "$l" ] || virhe "CT$id: palomuurin valiliitanta olemassa: $(tr '\n' ' ' <<<"$l")"
+}
+
+# Siltaviittaus kontin tai virtuaalikoneen asetuksissa kaikissa solmuissa.
+# Paluu: 0 = viittaus loytyi (tiedostot tulostetaan), 1 = ei viittausta, 2 = lukuvirhe.
+# nullglob: ilman virtuaalikoneita kirjaimellinen glob antaisi grepille paluuarvon 2
+# osumasta huolimatta, eika if-ehto laukeaisi. Tyhja lista ei saa paatya grepille
+# (se lukisi silloin syotetta).
+silta_viitattu() {
+  local s=$1 juuri=${2:-/etc/pve/nodes} rc=0 out
+  local -a confit
+  mapfile -t confit < <(shopt -s nullglob; for f in "$juuri"/*/lxc/*.conf "$juuri"/*/qemu-server/*.conf; do echo "$f"; done)
+  [ "${#confit[@]}" -gt 0 ] || return 1
+  out=$(grep -lsE "bridge=$s(,|$)|^lxc\.net\.[0-9]+\.link *[=:] *$s *$" "${confit[@]}" </dev/null) || rc=$?
+  if [ -n "$out" ]; then echo "$out"; return 0; fi
+  [ "$rc" = 1 ] && return 1
+  return 2
 }
 
 # Silta: olemassa, ei fyysista porttia, isannan osoite = yhdyskaytava.
+# Kolmas parametri (valinnainen): kontit, joiden portit sillassa sallitaan. Portin pitaa
+# olla kontin oma veth<CT>i<N> (firewall=0): fwpr/fwln/tap ja vieraat kontit hylataan.
 tarkista_silta() {
-  local silta=$1 gw=$2 portit p
+  local silta=$1 gw=$2 sallitut=${3:-} portit p ct
   [ -n "$silta" ] || virhe "silta puuttuu (AJOSILTA/KOHDESILTA)"
   voi_tarkistaa "silta $silta" || return 0
   ip link show "$silta" >/dev/null 2>&1 || virhe "siltaa $silta ei ole - aja ensin luo-ajoverkko.sh"
   portit=$(ls "/sys/class/net/$silta/brif" 2>/dev/null || true)
   for p in $portit; do
-    case "$p" in
-      veth*|fwpr*|tap*) ;;
-      *) virhe "sillassa $silta on muu kuin konttiportti: $p" ;;
-    esac
+    [[ $p =~ ^veth([0-9]+)i[0-9]+$ ]] \
+      || virhe "sillassa $silta on muu kuin kontin oma portti: $p (sallittu vain veth<CT>i<N>, firewall=0)"
+    ct=${BASH_REMATCH[1]}
+    if [ -n "$sallitut" ] && [[ " $sallitut " != *" $ct "* ]]; then
+      virhe "sillassa $silta on vieraan kontin portti: $p (sallittu: $sallitut)"
+    fi
   done
   ip -4 -o addr show dev "$silta" | grep -q " ${gw}/" \
     || virhe "isannan osoite $gw ei ole sillassa $silta"

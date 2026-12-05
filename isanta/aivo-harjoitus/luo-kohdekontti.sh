@@ -68,7 +68,7 @@ lataa() {
 echo "== 1 tarkistukset (vain luku)"
 tarkista_vapaa "$CT"
 tarkista_tallennus
-tarkista_silta "$KOHDESILTA" "$KOHDE_GW"
+tarkista_silta "$KOHDESILTA" "$KOHDE_GW" "$CT"
 tarkista_nft
 valitse_pohja
 
@@ -83,7 +83,7 @@ aja pct create "$CT" "local:vztmpl/$POHJA" \
   --hostname aivo-kohde --unprivileged 1 --onboot 0 \
   --cores 2 --memory 2048 --swap 512 \
   --rootfs "$TALLENNUS:$LEVY_GT" \
-  --net0 "name=eth0,bridge=$KOHDESILTA,ip=$KOHDE_IP,gw=$KOHDE_GW,firewall=1" \
+  --net0 "name=eth0,bridge=$KOHDESILTA,ip=$KOHDE_IP,gw=$KOHDE_GW,firewall=0" \
   --nameserver 127.0.0.1 --searchdomain aivo-kohde.invalid \
   --description "Aivon kohdekontti: OWASP Juice Shop (MIT), tarkoituksella haavoittuva, ei internetia"
 LUOTU=1

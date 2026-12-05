@@ -73,7 +73,11 @@ Testi ajaa skriptit kuivana mallitiedostolla, joten malli pysyy toimivana.
 
 ## Turvarajat
 
-Skriptit tarkistavat siltojen nimet (vmbr0–vmbr4 ja ulosmenosilta on kielletty), aliverkkojen päällekkäisyyden, konttien asetukset ja lukot. Ne eivät poista kontteja eivätkä tilannekuvia. Näitä tarkistuksia ei saa poistaa ilman Tonyn päätöstä.
+Skriptit tarkistavat siltojen nimet (vmbr0–vmbr4 ja ulosmenosilta on kielletty), aliverkkojen päällekkäisyyden, konttien asetukset ja lukot.
+
+Ajo- ja kohdekontin sekä kontin 122 ohjausliitännän asetus on `firewall=0`. Asetus `firewall=1` ei kytke konttia suoraan siltaan, vaan Proxmoxin välisillan `fwbr<CT>i<N>` ja veth-parin `fwln`/`fwpr` kautta. Silloin sillassa näkyy vain portti `fwpr<CT>p<N>`, eikä porttitarkistus voi sitoa sitä tiettyyn konttiin. Lisäksi Proxmoxin palomuuri voisi pudottaa paketteja ennen ajoverkon taulua, jolloin estotestien laskuritodiste ei enää osoittaisi, että juuri taulu esti yhteyden. Rajat hoitaa ajoverkon nft-taulu. Siksi skriptit hylkäävät `firewall=1`:n ja `fwbr`-, `fwln`- ja `fwpr`-liitännät, ja sillassa sallitaan vain kontin oma portti `veth<CT>i<N>`. Estotestit tarkistavat saman ajo- ja kohdekontista.
+
+`luo-ajoverkko.sh` tarkistaa, ettei mikään kontti tai virtuaalikone viittaa uuteen siltaan. Tarkistus käyttää nullglobia (`silta_viitattu` tiedostossa `yhteiset.sh`). Ilman sitä tarkistus ei laukea isännällä, jolla ei ole virtuaalikoneita, koska grep palauttaa arvon 2 puuttuvasta tiedostosta myös osuman löytyessä. Ne eivät poista kontteja eivätkä tilannekuvia. Näitä tarkistuksia ei saa poistaa ilman Tonyn päätöstä.
 
 ## Testit
 
