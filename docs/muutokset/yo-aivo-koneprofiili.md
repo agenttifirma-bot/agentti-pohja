@@ -1,0 +1,1 @@
+- aivo: uusi deterministinen jäsentäjä `aivo/koneprofiili.py` muuttaa porttiskannauksen, HTTP-otsikot ja verkkopalvelimen lokirivit jäsennellyksi koneprofiiliksi (palvelut, versiot, havainnot, kokeillut polut toimi/ei). Vain stdlib, ei verkkoa eikä mallia; roskasyöte antaa tyhjän profiilin ilman poikkeusta ja tulos on aina standardia JSONia (luontikyky, vaihe 2 kohta 1).
