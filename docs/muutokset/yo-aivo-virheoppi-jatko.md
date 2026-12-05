@@ -1,0 +1,2 @@
+- aivo/virheoppi.py: virheista oppiminen (rakennus 2/3, osa 6). Epaonnistunut komento/askel kirjataan jasenneltyna (komento, paluukoodi, syy, korjaus) koneprofiilin viereen tiedostoon virheet.jsonl, ja suunnittelija lukee sen seuraavalla kerralla. Kirjaus on koodia; malli ei poista riveja.
+- aivo/jatko.py: jatko keskeytyksesta (rakennus 2/3, osa 7). Rajaan/keskeytykseen osuessa ajo jatkaa talletetusta minimitilasta (koneprofiili + suunnitelma + vaihe + virheloki + viimeiset askeleet) eika aloita alusta.
