@@ -3,7 +3,9 @@
 Muuttaa tekstimuotoisen tulosteen jasennellyksi koneprofiiliksi:
   - porttiskannaus (nmap-tyylinen taulukko "22/tcp open ssh OpenSSH 9.6"),
   - HTTP-vastauksen otsikot ("HTTP/1.1 200 OK" + "Nimi: arvo" -rivit),
-  - verkkopalvelimen lokirivit (Common/Combined Log Format).
+  - verkkopalvelimen lokirivit (Common/Combined Log Format),
+  - nmap-XML (nmap -oX) -> palvelut,
+  - ffuf-JSON (ffuf -of json) -> polut.
 
 Ei verkkoa, ei mallia, ei aliprosesseja: vain stdlib ja tekstin jasennys. Sama syote tuottaa aina saman
 tuloksen (listat jarjestetaan, kaksoiskappaleet poistetaan). Mikaan syote ei nosta poikkeusta ulos:
@@ -23,11 +25,18 @@ Rajaukset: yksi kutsu jasentaa yhden syotetyypin (tunnista() valitsee ensimmaise
 ensimmaisen vastauksen otsikot (toistuvasta otsikosta viimeinen). Arkaluonteiset otsikot (PEITETTAVAT) ja lokin
 kyselymerkkijonot peitetaan. Sekasyotteelle kutsu jasenna() osittain ja anna aiempi profiili parametrina.
 
-Kaytto komentorivilta: python3 -m aivo.koneprofiili [--tyyppi porttiskannaus|http|loki] < tuloste.txt
+nmap-XML: profiili on yhden koneen kuva. Jos skannauksessa on useita koneita, niiden portit yhdistetaan; samasta
+portista avoin tila voittaa muut, muuten ensimmainen kone voittaa, ja koneiden maara kirjataan huomioksi. Skriptien
+tulosteita (esim. banner) ei tallenneta: ne ovat kohteen hallitsemaa tekstia. XML-turva: syote hylataan, jos siina
+on <!ENTITY tai muu <!-julistus kuin kommentti tai sisaosaton <!DOCTYPE nmaprun> (ei sisaosaa [ eika SYSTEM/PUBLIC).
+ffuf-JSON: polku otetaan tuloksen url-kentasta (kysely peitetaan), metodi config.method-kentasta (oletus GET).
+
+Kaytto komentorivilta: python3 -m aivo.koneprofiili [--tyyppi porttiskannaus|http|loki|nmap-xml|ffuf-json] < tuloste.txt
 """
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 VERSIO = 1
 RAJA_SYOTE = 256 * 1024   # merkkia; ylimeneva osa jatetaan pois ja siita tulee huomio
@@ -36,7 +45,7 @@ RAJA_ALKIOT = 1000        # palveluita tai polkuja enintaan
 RAJA_ARVO = 200           # yksittaisen kentan pituus
 RAJA_HUOMIOT = 20
 
-TYYPIT = ("porttiskannaus", "http", "loki")
+TYYPIT = ("porttiskannaus", "http", "loki", "nmap-xml", "ffuf-json")
 
 # 22/tcp   open  ssh   OpenSSH 9.6p1 Ubuntu
 _PORTTIRIVI = re.compile(
@@ -95,9 +104,15 @@ def _rivit(teksti):
 
 
 def tunnista(teksti):
-    """Palauttaa syotetyypin (TYYPIT) tai None. Ensimmainen tunnistettava rivi ratkaisee."""
+    """Palauttaa syotetyypin (TYYPIT) tai None. XML- ja JSON-alku ratkaisevat ensin, muuten ensimmainen
+    tunnistettava rivi."""
     if not isinstance(teksti, str):
         return None
+    alku = teksti[:4096].lstrip("\ufeff \t\r\n")
+    if alku.startswith("<") and "<nmaprun" in alku:
+        return "nmap-xml"
+    if alku.startswith("{") and _FFUF_TUNNISTE.search(alku):
+        return "ffuf-json"
     for rivi in _rivit(teksti)[:200]:
         r = rivi.strip()
         if _PORTTIRIVI.fullmatch(r):
@@ -206,7 +221,181 @@ def _loki(teksti, profiili):
     return True
 
 
-_JASENTIMET = {"porttiskannaus": _porttiskannaus, "http": _http, "loki": _loki}
+# --- nmap-XML -------------------------------------------------------------------------------------------
+_SALLITTU_DOCTYPE = re.compile(r"<!DOCTYPE\s+nmaprun\s*>")
+_FFUF_TUNNISTE = re.compile(r'"(?:results|commandline)"\s*:')
+_NMAP_TILAT = frozenset(("open", "closed", "filtered", "unfiltered", "open|filtered", "closed|filtered"))
+
+
+def _xml_turvallinen(teksti):
+    """None, jos syote kelpaa jasennettavaksi; muuten hylkayksen syy (lyhyt, ei syotteen sisaltoa).
+
+    Entiteetit ja ulkoiset viitteet estetaan jo ennen jasennysta (entiteettipommi, XXE): sallittuja
+    <!-alkuisia rakenteita ovat vain kommentit ja tasmalleen <!DOCTYPE nmaprun> ilman sisaosaa.
+
+    Syote kaydaan lapi vasemmalta oikealle yhdella tokenisoivalla lapikaynnilla: kommentti (<!-- -->)
+    ja processing instruction (<? ?>) ohitetaan kokonaisina siita kohdasta, jossa ne alkavat. Nain
+    PI:n sisalla oleva '<!--' ei voi aloittaa kommenttia, joka nielisi perassa olevan julistuksen
+    (PR #542, tarkastajan loydos). Attribuuttiarvoissa ja tekstissa raaka '<' ei ole sallittu XML:ssa,
+    joten jokainen muu '<' aloittaa elementin tai julistuksen."""
+    if "<!ENTITY" in teksti.upper():
+        return "entiteettijulistus"
+    doctypeja = 0
+    i = teksti.find("<")
+    while i != -1:
+        if teksti.startswith("<!--", i):
+            loppu = teksti.find("-->", i + 4)
+            if loppu == -1:
+                return "katkennut kommentti"
+            i = teksti.find("<", loppu + 3)
+            continue
+        if teksti.startswith("<?", i):
+            loppu = teksti.find("?>", i + 2)
+            if loppu == -1:
+                return "katkennut processing instruction"
+            i = teksti.find("<", loppu + 2)
+            continue
+        if teksti.startswith("<!", i):
+            m = _SALLITTU_DOCTYPE.match(teksti, i)
+            if not m:
+                return "DOCTYPE-sisaosa, SYSTEM/PUBLIC tai muu julistus"
+            doctypeja += 1
+            if doctypeja > 1:
+                return "useita DOCTYPE-julistuksia"
+            i = teksti.find("<", m.end())
+            continue
+        i = teksti.find("<", i + 1)
+    return None
+
+
+def _nmap_xml(teksti, profiili):
+    syy = _xml_turvallinen(teksti)
+    if syy:
+        _huomio(profiili, "nmap-xml: syote hylatty (%s)" % syy)
+        return False
+    try:
+        juuri = ET.fromstring(teksti)
+    except ET.ParseError:
+        _huomio(profiili, "nmap-xml: XML ei jasenny (katkennut tai virheellinen)")
+        return False
+    if juuri.tag != "nmaprun":
+        _huomio(profiili, "nmap-xml: juurielementti ei ole nmaprun")
+        return False
+    loydetyt = {}
+    koneet = []
+    paallekkaisia = 0
+    taynna = False
+    for kone in juuri.findall("host"):
+        osoitteet = [a.get("addr") for a in kone.findall("address") if a.get("addrtype") != "mac" and a.get("addr")]
+        if osoitteet:
+            koneet.append(_lyhenna(osoitteet[0]))
+        for portti_el in kone.findall("ports/port"):
+            portti, protokolla = portti_el.get("portid", ""), portti_el.get("protocol", "")
+            if not (portti.isascii() and portti.isdigit() and len(portti) <= 5 and 1 <= int(portti) <= 65535):
+                _huomio(profiili, "porttinumero valilla 1-65535 ohitettu")
+                continue
+            if protokolla not in ("tcp", "udp", "sctp"):
+                _huomio(profiili, "nmap-xml: tuntematon protokolla ohitettu")
+                continue
+            tila_el = portti_el.find("state")
+            tila = tila_el.get("state", "") if tila_el is not None else ""
+            if tila not in _NMAP_TILAT:
+                _huomio(profiili, "nmap-xml: tuntematon porttitila ohitettu")
+                continue
+            palvelu_el = portti_el.find("service")
+            palvelu = versio = None
+            if palvelu_el is not None:
+                palvelu = _lyhenna(palvelu_el.get("name")) if palvelu_el.get("name") else None
+                osat = [palvelu_el.get(k) for k in ("product", "version", "extrainfo")]
+                versio = _lyhenna(" ".join(o.strip() for o in osat if o and o.strip())) or None
+            avain = (protokolla, int(portti))
+            uusi = {"portti": int(portti), "protokolla": protokolla, "tila": tila, "palvelu": palvelu,
+                    "versio": versio}
+            if avain in loydetyt:
+                paallekkaisia += 1
+                if loydetyt[avain]["tila"] != "open" and tila == "open":
+                    loydetyt[avain] = uusi
+                continue
+            if len(loydetyt) >= RAJA_ALKIOT:
+                taynna = True
+                break
+            loydetyt[avain] = uusi
+        if taynna:
+            _huomio(profiili, "palveluita yli %d, loput ohitettu" % RAJA_ALKIOT)
+            break
+        for muut in kone.findall("ports/extraports"):
+            maara = muut.get("count", "")
+            if maara.isascii() and maara.isdigit() and len(maara) <= 6:
+                _huomio(profiili, "nmap-xml: muita portteja tilassa %s: %s"
+                        % (_lyhenna(muut.get("state", "?"))[:20], maara))
+    if len(koneet) > 1:
+        _huomio(profiili, "nmap-xml: %d konetta yhdistetty yhteen profiiliin (%s); samasta portista avoin "
+                          "voittaa, muuten ensimmainen" % (len(koneet), _lyhenna(", ".join(koneet[:5]))))
+    if paallekkaisia:
+        _huomio(profiili, "nmap-xml: samoja portteja useasta koneesta: %d" % paallekkaisia)
+    if not juuri.findall("host"):
+        _huomio(profiili, "nmap-xml: skannauksessa ei koneita")
+    profiili["palvelut"].extend(loydetyt.values())
+    for p in loydetyt.values():
+        if p["tila"] == "open" and p["versio"] and _VERSIO.search(p["versio"]):
+            _loydos(profiili, "nmap-xml", "versio-nakyy",
+                    "palvelun versio nakyy: %s/%s %s" % (p["portti"], p["protokolla"], p["versio"]))
+    # Kelvollinen nmaprun on tulos silloinkin, kun avoimia portteja ei ole (esim. kaikki suodatettu).
+    return True
+
+
+# --- ffuf-JSON ------------------------------------------------------------------------------------------
+_URL_POLKU = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^/?#]*([^#]*)")
+_METODI = re.compile(r"[A-Z]{3,10}")
+
+
+def _ffuf_json(teksti, profiili):
+    try:
+        data = json.loads(teksti)
+    except (ValueError, RecursionError):   # JSONDecodeError on ValueError
+        _huomio(profiili, "ffuf-json: JSON ei jasenny (katkennut tai virheellinen)")
+        return False
+    if type(data) is not dict or type(data.get("results")) is not list:
+        _huomio(profiili, "ffuf-json: results-lista puuttuu")
+        return False
+    asetukset = data.get("config")
+    metodi = asetukset.get("method") if type(asetukset) is dict else None
+    if metodi is None:
+        metodi = "GET"
+    if type(metodi) is not str or not _METODI.fullmatch(metodi):
+        _huomio(profiili, "ffuf-json: config.method ei kelpaa, kaytettiin GET")
+        metodi = "GET"
+    polut = {}
+    ohitettu = 0
+    for tulos in data["results"]:
+        if type(tulos) is not dict:
+            ohitettu += 1
+            continue
+        tila, url = tulos.get("status"), tulos.get("url")
+        m = _URL_POLKU.fullmatch(url) if type(url) is str and len(url) <= 4096 else None
+        if not (type(tila) is int and 100 <= tila <= 999) or not m:
+            ohitettu += 1
+            continue
+        polku = _peita_kysely(m.group(1) or "/")
+        avain = (polku, metodi)
+        if avain not in polut and len(polut) >= RAJA_ALKIOT:
+            _huomio(profiili, "polkuja yli %d, loput ohitettu" % RAJA_ALKIOT)
+            break
+        polut[avain] = {"metodi": metodi, "polku": polku, "tila": tila, "toimi": 200 <= tila < 400}
+    if ohitettu:
+        _huomio(profiili, "ffuf-json: tuloksia ohitettu (muoto ei kelpaa): %d" % ohitettu)
+    if not polut:
+        if ohitettu:
+            return False
+        # Tyhja results-lista on kelvollinen tulos: mikaan sana ei osunut suodattimeen.
+        _huomio(profiili, "ffuf-json: ei tuloksia")
+        return True
+    profiili["polut"].extend(polut.values())
+    return True
+
+
+_JASENTIMET = {"porttiskannaus": _porttiskannaus, "http": _http, "loki": _loki,
+               "nmap-xml": _nmap_xml, "ffuf-json": _ffuf_json}
 
 
 def _jarjesta(profiili):
