@@ -32,6 +32,9 @@ Jo tiivistetyt rivit (alku TIIVISTETTY) eivat ole tyokalutuloksia, joten toistuv
 `tiivistetyt` laskee vain uudet tiivistykset (suoritusrivin maarakentta "tiivistykset" varten).
 
 Token-arvio kayttaa `aivo.kontekstiraja`n mallia (MERKKIA_PER_TOKEN, VIESTI_LISA, MARGINAALI); lukuja ei kopioida.
+Moduuli annetaan parametrina `arviomalli` (kutsuja tekee `from aivo import kontekstiraja`), koska rakennevartija
+test_agentti_tyokalut kieltaa aivo/agentti-moduuleja tuomasta muita aivo-moduuleja (A1072, A1101). Arviomalliksi
+kelpaa olio, jolla on arvioi_tokenit(merkit), viestien_merkit(viestit) ja MARGINAALI.
 Vain stdlib, puhtaat funktiot: ei tiedosto- eika verkko-I/O:ta, syotelistaa ei muuteta."""
 from __future__ import annotations
 
@@ -39,8 +42,7 @@ import json
 import re
 from typing import NamedTuple
 
-from aivo import kontekstiraja
-from aivo.agentti import protokolla
+from . import protokolla
 
 SUOJA_KONEPROFIILI = "[KONEPROFIILI]"
 SUOJA_SUUNNITELMA = "[SUUNNITELMA]"
@@ -62,15 +64,15 @@ class Tiivistys(NamedTuple):
     tiivistetyt: int    # tassa kutsussa tiivistettyjen tyokalutulosten maara
 
 
-def arvioi_tokenit(viestit) -> int:
-    """Viestilistan arvioitu koko tokeneina kontekstiraja-moduulin mallilla."""
-    return kontekstiraja.arvioi_tokenit(kontekstiraja.viestien_merkit(v for v in viestit if isinstance(v, dict)))
+def arvioi_tokenit(viestit, arviomalli) -> int:
+    """Viestilistan arvioitu koko tokeneina arviomallilla (aivo.kontekstiraja)."""
+    return arviomalli.arvioi_tokenit(arviomalli.viestien_merkit([v for v in viestit if isinstance(v, dict)]))
 
 
-def pitaako_tiivistaa(viestit, konteksti_tokenit: int) -> bool:
-    """Tosi, kun arvio ylittaa kontekstin, josta on vahennetty turvamarginaali (kontekstiraja.MARGINAALI)."""
-    raja = int(int(konteksti_tokenit) * (1 - kontekstiraja.MARGINAALI))
-    return arvioi_tokenit(viestit) > raja
+def pitaako_tiivistaa(viestit, konteksti_tokenit: int, arviomalli) -> bool:
+    """Tosi, kun arvio ylittaa kontekstin, josta on vahennetty turvamarginaali (arviomalli.MARGINAALI)."""
+    raja = int(int(konteksti_tokenit) * (1 - arviomalli.MARGINAALI))
+    return arvioi_tokenit(viestit, arviomalli) > raja
 
 
 def _sisalto(viesti) -> str:
@@ -137,16 +139,20 @@ def _tiivista_yksi(tulos, edellinen) -> dict:
     return {"role": "user", "content": rivi}
 
 
-def tiivista(viestit, sailyta: int = OLETUS_SAILYTA, suojatut=SUOJATUT, konteksti_tokenit=None) -> Tiivistys:
+def tiivista(viestit, sailyta: int = OLETUS_SAILYTA, suojatut=SUOJATUT, konteksti_tokenit=None,
+             arviomalli=None) -> Tiivistys:
     """Palauttaa uuden viestilistan, jossa vain viimeiset `sailyta` tyokalutulosta ovat taysina.
 
     Jos `konteksti_tokenit` on annettu ja lista mahtuu rajaan (pitaako_tiivistaa epatosi), lista palautuu
-    ennallaan (kopiona) ja tiivistettyja on 0. Syotelistaa eika sen viesteja muuteta."""
+    ennallaan (kopiona) ja tiivistettyja on 0; silloin `arviomalli` on pakollinen. Ilman rajaa tiivistetaan aina.
+    Syotelistaa eika sen viesteja muuteta."""
     if isinstance(sailyta, bool) or not isinstance(sailyta, int) or sailyta < 0:
         raise ValueError("sailyta pitaa olla kokonaisluku >= 0")
+    if konteksti_tokenit is not None and arviomalli is None:
+        raise ValueError("konteksti_tokenit vaatii arviomallin")
     suojatut = (suojatut,) if isinstance(suojatut, str) else tuple(suojatut)
     kopio = [dict(v) if isinstance(v, dict) else v for v in viestit]
-    if konteksti_tokenit is not None and not pitaako_tiivistaa(kopio, konteksti_tokenit):
+    if konteksti_tokenit is not None and not pitaako_tiivistaa(kopio, konteksti_tokenit, arviomalli):
         return Tiivistys(kopio, 0)
     tulokset = [i for i, v in enumerate(kopio) if not on_suojattu(v, suojatut) and on_tyokalutulos(v)]
     vanhat = tulokset[:max(0, len(tulokset) - sailyta)]

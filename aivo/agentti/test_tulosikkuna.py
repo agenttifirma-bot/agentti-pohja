@@ -1,10 +1,22 @@
-"""Testit: aivo.agentti.tulosikkuna (R6 tiivistys). Testidata on keksittya."""
+"""Testit: aivo.agentti.tulosikkuna (R6 tiivistys). Testidata on keksittya.
+
+Rakennevartija (test_agentti_tyokalut) kieltaa tassa kansiossa aivo-paketin tuonnit, joten arviomalli on
+testin oma korvike (Arvio). Oikean aivo.kontekstiraja-moduulin kanssa testataan tiedostossa
+aivo/test_agentti_tulosikkuna_kontekstiraja.py."""
 import copy
 import json
+import math
+import types
 import unittest
 
-from aivo import kontekstiraja
-from aivo.agentti import silmukka, tulosikkuna as ti
+from . import silmukka, tulosikkuna as ti
+
+# Korvike: sama rajapinta kuin aivo.kontekstirajalla (arvioi_tokenit, viestien_merkit, MARGINAALI).
+Arvio = types.SimpleNamespace(
+    MARGINAALI=0.25,
+    arvioi_tokenit=lambda merkit: int(math.ceil(max(0, merkit) / 4)),
+    viestien_merkit=lambda viestit: sum(len(str(v.get("content", ""))) + 10 for v in viestit),
+)
 
 JARJESTELMA = {"role": "system", "content": "Olet tekija. Noudata rajoja."}
 TEHTAVA = {"role": "user", "content": "Selvita harjoituskohteen palvelut."}
@@ -38,7 +50,7 @@ def _taydet(viestit):
 class Tulosikkuna(unittest.TestCase):
     def test_a_alle_rajan_ennallaan(self):
         viestit = _lista(10)
-        tulos = ti.tiivista(viestit, konteksti_tokenit=10_000_000)
+        tulos = ti.tiivista(viestit, konteksti_tokenit=10_000_000, arviomalli=Arvio)
         self.assertEqual(tulos.viestit, viestit)
         self.assertEqual(tulos.tiivistetyt, 0)
 
@@ -55,7 +67,7 @@ class Tulosikkuna(unittest.TestCase):
         self.assertIn("paluukoodi: 1", tiivistetyt[0]["content"])
         self.assertIn("loki: ajot/1.txt", tiivistetyt[0]["content"])
         self.assertIn('komento {"komento": "nmap -p 1 kohde"}', tiivistetyt[0]["content"])
-        self.assertLess(ti.arvioi_tokenit(tulos.viestit), ti.arvioi_tokenit(viestit))
+        self.assertLess(ti.arvioi_tokenit(tulos.viestit, Arvio), ti.arvioi_tokenit(viestit, Arvio))
 
     def test_b_toistuva_tiivistys_idempotentti(self):
         eka = ti.tiivista(_lista(40))
@@ -134,21 +146,24 @@ class Tulosikkuna(unittest.TestCase):
 
     def test_f_pitaako_tiivistaa_raja(self):
         viestit = _lista(5)
-        arvio = ti.arvioi_tokenit(viestit)
-        self.assertEqual(arvio, kontekstiraja.arvioi_tokenit(kontekstiraja.viestien_merkit(viestit)))
-        # raja = int(konteksti * 0.9); tiivistys kun arvio > raja
-        konteksti = arvio * 10 // 9 + 2
-        while int(konteksti * (1 - kontekstiraja.MARGINAALI)) >= arvio:
+        arvio = ti.arvioi_tokenit(viestit, Arvio)
+        self.assertEqual(arvio, Arvio.arvioi_tokenit(Arvio.viestien_merkit(viestit)))
+        # raja = int(konteksti * (1 - MARGINAALI)); tiivistys kun arvio > raja
+        konteksti = arvio * 2
+        while int(konteksti * (1 - Arvio.MARGINAALI)) >= arvio:
             konteksti -= 1
-        self.assertTrue(ti.pitaako_tiivistaa(viestit, konteksti))
-        self.assertFalse(ti.pitaako_tiivistaa(viestit, konteksti + 1))
-        self.assertEqual(ti.tiivista(viestit, sailyta=2, konteksti_tokenit=konteksti).tiivistetyt, 3)
-        self.assertEqual(ti.tiivista(viestit, sailyta=2, konteksti_tokenit=konteksti + 1).tiivistetyt, 0)
+        self.assertTrue(ti.pitaako_tiivistaa(viestit, konteksti, Arvio))
+        self.assertFalse(ti.pitaako_tiivistaa(viestit, konteksti + 1, Arvio))
+        self.assertEqual(ti.tiivista(viestit, sailyta=2, konteksti_tokenit=konteksti, arviomalli=Arvio).tiivistetyt, 3)
+        self.assertEqual(ti.tiivista(viestit, sailyta=2, konteksti_tokenit=konteksti + 1,
+                                     arviomalli=Arvio).tiivistetyt, 0)
+        with self.assertRaises(ValueError):
+            ti.tiivista(viestit, konteksti_tokenit=konteksti)
 
     def test_g_tyhja_ja_ilman_tuloksia(self):
         self.assertEqual(ti.tiivista([]), ti.Tiivistys([], 0))
-        self.assertFalse(ti.pitaako_tiivistaa([], 1000))
-        self.assertEqual(ti.arvioi_tokenit([]), 0)
+        self.assertFalse(ti.pitaako_tiivistaa([], 1000, Arvio))
+        self.assertEqual(ti.arvioi_tokenit([], Arvio), 0)
         ilman = [JARJESTELMA, TEHTAVA, {"role": "assistant", "content": "ei kutsua"}]
         self.assertEqual(ti.tiivista(ilman, sailyta=0), ti.Tiivistys(ilman, 0))
 
@@ -163,8 +178,8 @@ class Tulosikkuna(unittest.TestCase):
 
     def test_g_muu_kuin_dict_ei_kaada(self):
         viestit = _lista(2) + [None, "teksti"]
-        self.assertIsInstance(ti.pitaako_tiivistaa(viestit, 10), bool)
-        self.assertEqual(ti.tiivista(viestit, sailyta=1, konteksti_tokenit=10).tiivistetyt, 1)
+        self.assertIsInstance(ti.pitaako_tiivistaa(viestit, 10, Arvio), bool)
+        self.assertEqual(ti.tiivista(viestit, sailyta=1, konteksti_tokenit=10, arviomalli=Arvio).tiivistetyt, 1)
 
     def test_sailyta_virheellinen(self):
         for arvo in (-1, 1.5, True, "6"):
@@ -181,7 +196,7 @@ class Tulosikkuna(unittest.TestCase):
                 tuodut |= {a.name.split(".")[0] for a in solmu.names}
             elif isinstance(solmu, ast.ImportFrom):
                 tuodut.add((solmu.module or "").split(".")[0])
-        self.assertLessEqual(tuodut, {"__future__", "json", "re", "typing", "aivo"})
+        self.assertLessEqual(tuodut, {"__future__", "json", "re", "typing", ""})     # "" = from . import
         self.assertNotIn("open(", Path(ti.__file__).read_text(encoding="utf-8"))
 
 
