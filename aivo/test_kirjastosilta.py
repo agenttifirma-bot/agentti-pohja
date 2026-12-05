@@ -216,7 +216,7 @@ class Rakenne(unittest.TestCase):
             if tyokalut.puhdista(c) != c:          # minka sisainen tekee nakyvaksi, sen silta myos
                 self.assertEqual(ks.puhdista(c), tyokalut.puhdista(c), hex(i))
             self.assertLessEqual(len(("a" + ks.puhdista(c) + "b").splitlines()), 1, hex(i))
-        self.assertEqual(ks.puhdista("Hyvä työkalu: ÅÄÖ"), "Hyvä työkalu: ÅÄÖ")
+        self.assertEqual(ks.puhdista("Hyv\u00e4 ty\u00f6kalu: \u00c5\u00c4\u00d6"), "Hyv\u00e4 ty\u00f6kalu: \u00c5\u00c4\u00d6")
 
     def test_tuonnit_vain_vakiokirjasto_ja_tyokalukirjasto(self):
         puu = ast.parse(Path(ks.__file__).read_text(encoding="utf-8"))
