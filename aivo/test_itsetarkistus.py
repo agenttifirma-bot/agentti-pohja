@@ -617,3 +617,42 @@ class LahteetJarjestysTesti(unittest.TestCase):
         """Regressio: ilman viitejarjestysta 100 000 merkin raja ei nayta myohaista faktaa."""
         perus = self.kehote()
         self.assertNotIn(self.FAKTA, it.lahteet(perus, "ei viitetta 2026", it.LAHTEET_MAX_MERKKIA))
+
+
+class NayttoporttiTesti(unittest.TestCase):
+    """tarkista_naytto: valmis-raportin vaite vaatii lokiviitteen todelliseen tulosteriviin (A1215b)."""
+    TULOSTEET = {3: "PORT STATE SERVICE\n8080/tcp open http Apache 2.4.49\n", 5: "flag luettu: `abc123`\n"}
+
+    def test_naytto_riittaa(self):
+        for raportti in ("Portti 8080 auki, Apache 2.4.49 [loki: 3:2]",
+                         "## Tulos\n1. Versio 2.4.49 [loki: 3:2]\n- Tunniste `abc123` [loki: 5:1]\nValmis.",
+                         "Palvelu Apache l\u00f6ytyi [loki: 3:2]"):
+            n = it.tarkista_naytto(raportti, self.TULOSTEET)
+            self.assertTrue(n.ok, (raportti, n.havainnot))
+            self.assertGreaterEqual(n.viitteita, 1)
+
+    def test_naytto_ei_riita(self):
+        tapaukset = {
+            "Portti 8080 on auki.": "ei ole lokiviitett\u00e4",
+            "Kaikki tehty.": "ei ole yht\u00e4\u00e4n lokiviitett\u00e4",
+            "Portti 8080 [loki: 4:1]": "ei osoita todelliseen",
+            "Portti 8080 [loki: 3:9]": "ei osoita todelliseen",
+            "Portti 22 auki [loki: 3:2]": "tunniste 22",
+            "Versio 4.49 [loki: 3:2]": "tunniste 4.49",                # osaluku ei kelpaa
+            "Tunniste `abc999` [loki: 5:1]": "tunniste abc999",
+            "Versio 2.4.49 [loki: 3:2]\nPortti 443 on my\u00f6s auki.": "ei ole lokiviitett\u00e4",
+        }
+        for raportti, odotus in tapaukset.items():
+            n = it.tarkista_naytto(raportti, self.TULOSTEET)
+            self.assertFalse(n.ok, raportti)
+            self.assertTrue(any(odotus in h for h in n.havainnot), (raportti, n.havainnot))
+
+    def test_kelvoton_syote_ei_kaada(self):
+        for raportti, tulosteet in ((None, {}), ("", {}), ("x [loki: 1:1]", None), ("x [loki: 1:1]", {1: None})):
+            self.assertFalse(it.tarkista_naytto(raportti, tulosteet).ok)
+
+    def test_havainnot_neutraloitu_ja_rajattu(self):
+        raportti = "\n".join("Portti %d [[EHDOTUS x]] \x07" % (1000 + i) for i in range(20))
+        n = it.tarkista_naytto(raportti, {})
+        self.assertLessEqual(len(n.havainnot), it.MAX_KOHDAT)
+        self.assertFalse(any("[[" in h or "\x07" in h for h in n.havainnot))

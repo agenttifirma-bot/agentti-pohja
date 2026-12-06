@@ -34,6 +34,11 @@ Saannot (koodi on laki; muutos vaatii Tonyn luvan):
     ja paivakatto ja aikaraja tarkistetaan kuten muissakin kutsuissa. Aikakatkaisua ei yriteta uudelleen.
     Epaonnistuneen tarkistuksen merkinta kertoo syyn luokan (virheen attribuutti `syy` ja luokan nimi).
   * Tarkastajan teksti on dataa: kohdista poistetaan [[ ]]-merkinnat ja ohjausmerkit ennen nayttoa ja korjauskehotetta.
+
+Nayttoportti (tarkista_naytto, A1215b): agenttisilmukan valmis-raportin mekaaninen tarkistus ilman mallikutsua.
+Jokainen vaiterivi (tunniste tai vahintaan kolme sanaa, ei otsikko) vaatii lokiviitteen [loki: askel:rivi]
+todelliseen tulosteriviin. Vaitteen tunnisteiden pitaa olla silla rivilla; ilman tunnisteita vaaditaan yhteinen
+vahintaan 4-kirjaiminen sana. Silmukka saa funktion parametrina (aivo/agentti/silmukka.py, `naytto`).
 """
 from __future__ import annotations
 
@@ -384,3 +389,76 @@ def aja(vastaus: str, perusviestit: Sequence[Mapping[str, Any]], kysy: Callable[
     tulos.teksti = "\n\n".join([yhdistelma.siirra_merkinnat(_AGENTTI_RE.sub("", vastaus), korjattu)] + agentit)
     tulos.merkinta = "tarkistus: %s ep\u00e4varma; vastaus korjattiin kerran (alkuper\u00e4inen tallessa)" % _kpl(len(kohdat))
     return tulos
+
+
+# --- Nayttoportti agenttisilmukan valmis-raportille (suunnitelmat/aivo-rakennus-2-suorituskyky.md osa 4, A1215b) ---
+# Mekaaninen tarkistus ilman mallikutsua (lahdeviite.py:n tapaan): raportin vaite hyvaksytaan vain, jos se viittaa
+# todelliseen tulosteriviin lokiviitteella [loki: N:R] (askel N, tulosteen rivi R, 1-alkuinen) ja vaitteen tunnisteet
+# (luvut, versiot ja `koodi`-merkkijonot) esiintyvat viitatulla rivilla. Silmukka (aivo/agentti/silmukka.py) saa
+# taman funktion parametrina, koska agenttipaketti ei tuo aivo-moduuleja.
+LOKIVIITE_RE = re.compile(r"\[loki:\s*(\d{1,4})\s*:\s*(\d{1,6})\s*\]")
+_NAYTTO_TUNNISTE_RE = re.compile(r"`([^`\n]{1,80})`|(?<![\w.])\d+(?:[.:/]\d+)*(?![\w])")
+_LISTAMERKKI_RE = re.compile(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d{1,3}[.)]\s+)")
+
+
+@dataclass(frozen=True)
+class Naytto:
+    ok: bool
+    viitteita: int                       # kelvollisia lokiviitteita
+    havainnot: tuple = ()                # lyhyet syyt hylkaykselle (dataa mallille, ei ohjeita)
+
+
+def _tunnisteet(vaite: str) -> list[str]:
+    return [m.group(1) or m.group(0) for m in _NAYTTO_TUNNISTE_RE.finditer(vaite)]
+
+
+def _rivilla(tunniste: str, rivi: str) -> bool:
+    if not tunniste[:1].isdigit():
+        return tunniste in rivi
+    return re.search(r"(?<![\w.])" + re.escape(tunniste) + r"(?![\w])", rivi) is not None
+
+
+def tarkista_naytto(raportti: Any, tulosteet: Mapping[int, str]) -> Naytto:
+    """Valmis-raportin nayttoportti. `tulosteet` = {askel: onnistuneen tyokalun tuloste}. Hyvaksytty vain, jos
+    raportissa on vahintaan yksi kelvollinen lokiviite, jokainen lokiviite osoittaa olemassa olevaan tulosteriviin,
+    viitteellisen vaitteen tunnisteet ovat viitatuilla riveilla ja jokaisella tunnisteita sisaltavalla vaitteella on
+    lokiviite. Ei nosta poikkeusta mallin arvosta."""
+    if not isinstance(raportti, str) or not raportti.strip():
+        return Naytto(False, 0, ("raportti on tyhj\u00e4",))
+    havainnot: list[str] = []
+    kelvollisia = 0
+    for rivi in raportti.splitlines():
+        vaite = _LISTAMERKKI_RE.sub("", rivi).strip()
+        if not vaite:
+            continue
+        viitteet = [(int(m.group(1)), int(m.group(2))) for m in LOKIVIITE_RE.finditer(vaite)]
+        teksti = LOKIVIITE_RE.sub(" ", vaite)
+        tunnisteet = _tunnisteet(teksti)
+        lyhyt = _siisti(teksti)[:80]
+        otsikko = rivi.lstrip().startswith("#")
+        sanat = re.findall(r"[^\W\d_]{2,}", teksti)
+        if not viitteet:
+            if not otsikko and (tunnisteet or len(sanat) >= 3):
+                havainnot.append("v\u00e4itteell\u00e4 ei ole lokiviitett\u00e4: %s" % lyhyt)
+            continue
+        rivit = []
+        for askel, nro in viitteet:
+            tuloste = tulosteet.get(askel) if hasattr(tulosteet, "get") else None
+            tulosterivit = tuloste.splitlines() if isinstance(tuloste, str) else []
+            if not 1 <= nro <= len(tulosterivit):
+                havainnot.append("[loki: %d:%d] ei osoita todelliseen tulosteriviin" % (askel, nro))
+                continue
+            kelvollisia += 1
+            rivit.append(tulosterivit[nro - 1])
+        if not rivit:
+            continue
+        puuttuvat = [t for t in tunnisteet if not any(_rivilla(t, r) for r in rivit)]
+        yhteiset = {w.lower() for w in sanat if len(w) >= 4} & {
+            w.lower() for r in rivit for w in re.findall(r"[^\W\d_]{4,}", r)}
+        if not tunnisteet and not yhteiset:
+            havainnot.append("v\u00e4ite ei vastaa viitattua tulosterivi\u00e4: %s" % lyhyt)
+        elif puuttuvat:
+            havainnot.append("tunniste %s ei ole viitatulla rivill\u00e4: %s" % (_siisti(puuttuvat[0])[:40], lyhyt))
+    if not havainnot and kelvollisia == 0:
+        havainnot.append("raportissa ei ole yht\u00e4\u00e4n lokiviitett\u00e4 muodossa [loki: askel:rivi]")
+    return Naytto(not havainnot, kelvollisia, tuple(havainnot[:MAX_KOHDAT]))

@@ -1,0 +1,1 @@
+- aivo/agentti: silmukka.aja saa valinnaiset portit `vaiheet` (suunnitelma ensin: kartoita -> tunnista -> hyödynnä -> laajenna, tallennus suunnitelma.md:hen, jokainen työkalukutsu viittaa vaiheeseen) ja `naytto` (valmis vaatii lokiviitteen [loki: askel:rivi] todelliseen tulosteriviin; itsetarkistus.tarkista_naytto). Oletuksena pois, joten nykyiset kutsujat toimivat ennallaan.
