@@ -189,7 +189,7 @@ class TestVastaus(Pohja):
         ist, _ = self.istunto(http_virhe(409, b'{"virhe": "ei_istuntoa"}'),
                               http_virhe(500, b'{"virhe": "Salainen Teksti"}'),
                               http_virhe(502, b"<html>"),
-                              ConnectionRefusedError("osoite 10.0.0.1 ei vastaa"))
+                              ConnectionRefusedError("osoite ei vastaa"))
         for odotettu in ("ei_istuntoa", "http_500", "http_502", "yhteysvirhe (ConnectionRefusedError)"):
             with self.assertRaises(ki.KomentoVirhe) as cm:
                 ist.aja("echo x", 5)
