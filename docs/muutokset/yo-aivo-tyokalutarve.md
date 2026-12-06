@@ -1,0 +1,1 @@
+- aivo: uusi moduuli `tyokalutarve` normalisoi komennot kuvioiksi (ohjelma ja valitsimet ilman arvoja, argumentteja, osoitteita ja polkuja) ja tunnistaa työkaluehdokkaat, kun sama grep-, awk- tai sed-putki toistuu 30 päivässä vähintään kolmessa kohteessa (Aivo R8 osa 1, ei vielä kytketty silmukkaan)
