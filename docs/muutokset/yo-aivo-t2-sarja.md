@@ -1,0 +1,1 @@
+- aivo: T2-kohdesarjan sarjatiedosto (aivo/testidata/t2sarja/t2.json, 5 kohdetta valinnasta 2026-12-05-25), sarjan tunniste suoritusrivin versio.sarja-kenttaan ja lipputarkistin (aivo/t2sarja.py: tiiviste, hmac.compare_digest, ratkaistu / valmis-vaite / ei vaitetta), jotta R5:n ensimmainen T2-perustasoajo voi alkaa heti, kun kohdekontit on paatetty. Ei kontteja eika ajokytkentaa.

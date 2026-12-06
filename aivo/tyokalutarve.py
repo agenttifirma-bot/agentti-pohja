@@ -20,9 +20,9 @@ Ei verkkoa, ei mallikutsuja, vain stdlib. Ei kytketty agenttisilmukkaan (kytkent
 Rajattu pois tasta osasta: suunnitelman toinen laukaisin (sama jumikohta 3 ajossa, vaatii osan 2) ja
 tiedoston tyokaluehdotukset.jsonl kirjoitus CLI:sta (CLI vain tulostaa; kirjoita() on valmiina).
 
-Syoterivin kenttien nimet ovat vakioina alla (KENTTA_*). Komentolokin komennot.jsonl lopullinen muoto
-(R2, PR #533) ei ole viela mainissa: jos se poikkeaa, muunnos tehdaan yhdessa paikassa, funktiossa
-rivin_kentat().
+Syoterivin kenttien nimet ovat vakioina alla (KENTTA_*). Rivit kirjoittaa
+aivo.komentoistunto.Tulosteloki (R2), jonka aika on kokonaisluku (UTC epoch, sekunteja). Muunnos tehdaan
+yhdessa paikassa, funktiossa rivin_kentat(), ja test_komentoloki_sopimus.py estaa muotojen erkanemisen.
 """
 import argparse
 import json
@@ -33,7 +33,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Syoterivin kentat (oletus R2:n komentolokin muodosta; katso rivin_kentat).
+# Syoterivin kentat (komentoistunto.Tulosteloki; katso rivin_kentat).
 KENTTA_KOMENTO = "komento"
 KENTTA_KOHDE = "kohde"
 KENTTA_AIKA = "aika"
@@ -53,6 +53,8 @@ KAAREET = frozenset(("sudo", "doas", "env", "timeout", "nice", "nohup", "time", 
                      "watch", "proxychains", "proxychains4", "unbuffer", "exec", "command", "builtin"))
 KOMENTO_MAX = 4000          # merkkia; pidempi komento ohitetaan
 VAIHEET_MAX = 16
+EPOCH_MIN = 1577836800      # 2020-01-01 UTC; aikaisempi kokonaislukuaika hylataan
+EPOCH_MAX = 4102444800      # 2100-01-01 UTC; hylkaa myos millisekunnit
 VIITTEET_MAX = 20           # ajoviitteita per ehdokas
 IKKUNA_PV_MAX = 3660
 LUKU_RAJA = 20 * 1024 * 1024  # tavua, CLI:n syotetiedosto
@@ -211,7 +213,10 @@ def rivin_kentat(rivi):
         return None
     komento = rivi.get(KENTTA_KOMENTO)
     kohde = rivi.get(KENTTA_KOHDE)
-    aika = _aika(rivi.get(KENTTA_AIKA))
+    aika = rivi.get(KENTTA_AIKA)
+    if type(aika) is int and EPOCH_MIN <= aika <= EPOCH_MAX:  # ei bool; Tulostelokin UTC epoch
+        aika = datetime.fromtimestamp(aika, timezone.utc).isoformat()
+    aika = _aika(aika)
     if not isinstance(komento, str) or not isinstance(kohde, str) or not kohde.strip() or aika is None:
         return None
     ajo = rivi.get(KENTTA_AJO)
