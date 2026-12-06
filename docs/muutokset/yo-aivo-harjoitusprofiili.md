@@ -1,0 +1,1 @@
+- aivo/agentti: harjoitusprofiili omine rajoineen (A1237 K2: 100 mallikutsua, tekijä 90, ei korjauskierrosta, 3 h) ja ajurin asetus `palvelu --profiili harjoitus`, jotta harjoitusajo ei katkea tavallisen tehtävän rajoihin. Oletusprofiili ja nykyiset vakiot ovat ennallaan.
