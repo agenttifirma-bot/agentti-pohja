@@ -170,7 +170,7 @@ Oikeat mallit (kuluja, yhteinen päiväkatto) ajetaan kontissa 122 alla olevan a
   --roolit suunnittelija:qwen/qwen3-235b-a22b-2507,tekija:qwen/qwen3-235b-a22b-2507,tarkastaja:deepseek/deepseek-chat-v3.1
 ```
 
-`--tehtavat t1-avoimet-portit` ajaa vain nimetyt tehtävät (kaksi ajoa kutakin). Jokaisella ajokerralla pitää olla uusi rivitiedosto, ja osat voi yhdistää `cat`-komennolla ennen vertailua (`python3 -m aivo.sarjavertailu`). Jos ajo pysähtyy päiväkattoon, viimeinen rivi on `raja:paivakatto`; poista se ja aja tehtävä uudelleen ennen yhdistämistä.
+`--tehtavat t1-avoimet-portit` ajaa vain nimetyt tehtävät (kaksi ajoa kutakin). Jokaisella ajokerralla pitää olla uusi rivitiedosto, ja osat voi yhdistää `cat`-komennolla ennen vertailua (`python3 -m aivo.sarjavertailu`). Jos ajo pysähtyy päiväkattoon, viimeinen rivi on `raja:paivakatto`. Poista silloin kaikki saman tehtävän rivit (myös toisto 1) ja aja tehtävä uudelleen, jotta tehtävää kohden jää tasan kaksi riviä.
 
 ## Agenttiajon vertailu (aivo/agenttivertailu.py)
 
