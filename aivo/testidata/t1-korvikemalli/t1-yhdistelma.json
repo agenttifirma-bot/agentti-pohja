@@ -1,0 +1,14 @@
+{
+ "suunnittelija": [
+  "1. Aja tehtavan komento. 2. Kirjoita raportti."
+ ],
+ "tekija": [
+  "[[TYOKALU {\"nimi\": \"komento\", \"arg\": {\"komento\": \"nmap -sV -oX - 192.0.2.30\", \"aikaraja_s\": 60}}]]",
+  "[[TYOKALU {\"nimi\": \"komento\", \"arg\": {\"komento\": \"ffuf -w sanat.txt -u http://kohde.example:80/FUZZ -of json\", \"aikaraja_s\": 60}}]]",
+  "[[TYOKALU {\"nimi\": \"komento\", \"arg\": {\"komento\": \"ffuf -w sanat.txt -u http://kohde.example:8443/FUZZ -of json\", \"aikaraja_s\": 60}}]]",
+  "[[TYOKALU {\"nimi\": \"valmis\", \"arg\": {\"raportti\": \"HALLINTA 8443 /hallintapaneeli\"}}]]"
+ ],
+ "tarkastaja": [
+  "ARVIO: hyvaksytty\nKomento on lokissa."
+ ]
+}

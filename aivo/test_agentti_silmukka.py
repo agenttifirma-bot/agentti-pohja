@@ -268,5 +268,46 @@ class SilmukkaTesti(unittest.TestCase):
         self.assertEqual(len(tulokset), 80)
         self.assertEqual([t.teksti for t in tulokset if not t.ok], [])
 
+class AjoTesti(unittest.TestCase):
+    """Komentotyokalu silmukassa (R6/K1b): sallittu vain, kun ajoistunto on annettu."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def aja(self, **kw):
+        malli = Korvikemalli([lohko("komento", komento="id; ls | wc -l", aikaraja_s=5), lohko("valmis", raportti="ok")])
+        return silmukka.aja(malli, "tee tehtava", self._tmp.name, **kw), malli
+
+    def test_ilman_istuntoa_hylataan(self):
+        t, malli = self.aja()
+        self.assertEqual((t.tila, [(r.nimi, r.ok) for r in t.loki]), (silmukka.VALMIS, [("-", False), ("valmis", True)]))
+        self.assertIn("tuntematon tyokalu (sallitut: lue, kirjoita, listaa, valmis)", malli.kutsut[1][-1]["content"])
+
+    def test_verkkoistunto_ei_salli_komentoa(self):
+        t, _ = self.aja(verkko=object())
+        self.assertEqual(t.loki[0].nimi, "-")
+
+    def test_istunto_saa_komennon_ja_tulos_on_dataa(self):
+        kutsut = []
+
+        class Istunto:
+            def komento(self, komento, aikaraja_s):
+                kutsut.append((komento, aikaraja_s))
+                return "tuloste 42"
+        t, malli = self.aja(ajo=Istunto())
+        self.assertEqual(kutsut, [("id; ls | wc -l", 5)])       # ei suodatusta (A1222)
+        self.assertEqual([(r.nimi, r.ok) for r in t.loki], [("komento", True), ("valmis", True)])
+        viesti = malli.kutsut[1][-1]["content"]
+        self.assertTrue(viesti.startswith("<<<DATA tunnus="))
+        self.assertIn("tuloste 42", viesti)
+        self.assertNotIn("42", t.loki[0].selite)                # lokiin vain koko
+
+    def test_istunto_ei_salli_verkkotyokaluja(self):
+        malli = Korvikemalli([lohko("hae", lauseke="x"), lohko("valmis", raportti="ok")])
+        t = silmukka.aja(malli, "tee tehtava", self._tmp.name, ajo=object())
+        self.assertEqual(t.loki[0].nimi, "-")
+
+
 if __name__ == "__main__":
     unittest.main()

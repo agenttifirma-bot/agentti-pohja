@@ -19,13 +19,15 @@ AVAIN = "sk-testi-" + "y" * 30          # keksitty, ei oikea avain
 NYT = datetime(2026, 11, 23, 12, 0, tzinfo=ok.TZ)
 LOPPU = '[[TYOKALU {"nimi": "valmis", "arg": {"raportti": "Kirjoitin tiedoston tulos.md."}}]]'
 KIRJOITA = '[[TYOKALU {"nimi": "kirjoita", "arg": {"polku": "tulos.md", "sisalto": "hei"}}]]'
+AJO_LISAT = {"suunnittelija": am.SUUNNITTELIJA_AJO_LISA, "tekija": am.TEKIJA_AJO_LISA,
+             "tarkastaja": am.TARKASTAJA_AJO_LISA}
 
 
 def _rooli(runko):
     eka = runko["messages"][0]["content"]
     for rooli, kehote in (("suunnittelija", am.SUUNNITTELIJA_KEHOTE), ("tekija", am.TEKIJA_KEHOTE),
                           ("tarkastaja", am.TARKASTAJA_KEHOTE)):
-        if eka == kehote:
+        if eka in (kehote, kehote + AJO_LISAT[rooli]):
             return rooli
     raise AssertionError("tuntematon kehote")
 
@@ -469,6 +471,90 @@ class RoolitTesti(unittest.TestCase):
         with mock.patch.object(ok, "kutsu", side_effect=AssertionError("ei saa kutsua")):
             t = am.aja("x", "/ei-ole", "openai/gpt-4o")
         self.assertEqual(t.tila, am.VIRHE)
+
+
+class AjoTesti(Pohja):
+    """Ajoistunto (R6/K1b): malli.aja valittaa sen tekijan silmukalle, ja kehotteet kertovat komennosta vain silloin."""
+
+    class Istunto:
+        def __init__(self):
+            self.kutsut = []
+
+        def komento(self, komento, aikaraja_s):
+            self.kutsut.append((komento, aikaraja_s))
+            return "tuloste"
+
+    def setUp(self):
+        super().setUp()
+        self.vastaukset["tekija"] = ['[[TYOKALU {"nimi": "komento", "arg": {"komento": "id", "aikaraja_s": 5}}]]', LOPPU]
+
+    def kehotteet(self):
+        return [(rooli, runko["messages"][0]["content"]) for rooli, runko in self.rungot]
+
+    def test_ilman_istuntoa_kehotteet_ennallaan_ja_komento_hylataan(self):
+        t = self.aja()
+        self.assertEqual([(r.nimi, r.ok) for r in t.loki], [("-", False), ("valmis", True)])
+        perus = {"suunnittelija": am.SUUNNITTELIJA_KEHOTE, "tekija": am.TEKIJA_KEHOTE, "tarkastaja": am.TARKASTAJA_KEHOTE}
+        for rooli, kehote in self.kehotteet():
+            self.assertEqual(kehote, perus[rooli])
+            self.assertNotIn("komento", kehote)
+
+    def test_istunto_valitetaan_ja_kehotteet_kertovat(self):
+        istunto = self.Istunto()
+        t = self.aja(ajo=istunto)
+        self.assertEqual(t.tila, am.VALMIS)
+        self.assertEqual(istunto.kutsut, [("id", 5)])
+        self.assertEqual([(r.nimi, r.ok) for r in t.loki], [("komento", True), ("valmis", True)])
+        self.assertEqual({rooli for rooli, _ in self.kehotteet()}, set(am.ROOLIT))
+        for rooli, kehote in self.kehotteet():
+            self.assertTrue(kehote.endswith(AJO_LISAT[rooli]), rooli)
+
+    def test_korjauskierros_saa_saman_istunnon(self):
+        istunto = self.Istunto()
+        self.vastaukset["tekija"] = self.vastaukset["tekija"] * 2
+        self.vastaukset["tarkastaja"] = ["ARVIO: korjattava\nx", "ARVIO: hyvaksytty\nok"]
+        self.assertEqual(self.aja(ajo=istunto).tila, am.VALMIS)
+        self.assertEqual(len(istunto.kutsut), 2)
+
+    def test_rajat_ennallaan(self):
+        self.assertEqual(self.aja(ajo=self.Istunto()).rajat,
+                         {"askelraja": 30, "tekija_askelraja": 24, "korjaus_askelraja": 6, "aikaraja_s": 1200})
+
+    def _aikaraja_ajo(self, askel_s, **kw):
+        """Ajo, jossa jokainen mallikutsu vie askel_s ja komento koko saamansa aikarajan. Mallin pyynto on 600 s."""
+        self.aika[0], self.askel_s = 0.0, askel_s
+        self.vastaukset["tekija"] = [
+            '[[TYOKALU {"nimi": "komento", "arg": {"komento": "id", "aikaraja_s": 600}}]]', LOPPU]
+        istunto, perus = self.Istunto(), self.Istunto.komento
+
+        def komento(teksti, aikaraja_s):
+            self.aika[0] += aikaraja_s
+            return perus(istunto, teksti, aikaraja_s)
+        istunto.komento = komento
+        return self.aja(ajo=istunto, **kw), istunto.kutsut
+
+    def test_komennon_aikaraja_on_enintaan_jaljella_oleva_aika(self):
+        # komento alkaa kahden mallikutsun jalkeen: aikaa on jaljella aikaraja - 2 * askel_s
+        for profiili, askel_s, raja_s, odotettu in (("oletus", 400.0, 1200, 400), ("harjoitus", 5300.0, 10800, 200)):
+            with self.subTest(profiili):
+                t, kutsut = self._aikaraja_ajo(askel_s, profiili=profiili)
+                self.assertEqual(kutsut, [("id", odotettu)])
+                # komento kaytti kaiken ajan: ajo paattyy tasan aikarajaan ilman uutta mallikutsua
+                self.assertEqual((t.tila, t.syy, t.kesto_s, t.kutsuja), (am.KESKEYTETTY, "aikaraja", raja_s, 2))
+
+    def test_komennon_aikaraja_ennallaan_kun_aikaa_on(self):
+        t, kutsut = self._aikaraja_ajo(10.0)
+        self.assertEqual((t.tila, kutsut), (am.VALMIS, [("id", 600)]))
+
+    def test_aikarajan_tayttyessa_komentoa_ei_ajeta_ja_ajo_paattyy_hallitusti(self):
+        # 600 s: aikaa 0 s (silmukan aikaraja). 599.75 s: aikaa 0.5 s, malli saa virheen ja ehtii vastata kerran.
+        for askel_s, nimet in ((600.0, [("komento", False)]), (599.75, [("komento", False), ("valmis", True)])):
+            with self.subTest(askel_s):
+                t, kutsut = self._aikaraja_ajo(askel_s)
+                self.assertEqual((t.tila, t.syy, kutsut), (am.KESKEYTETTY, "aikaraja", []))
+                self.assertEqual([(r.nimi, r.ok) for r in t.loki], nimet)
+                self.assertEqual(t.loki[0].selite, "tehtavan aikaraja tayttyi; komentoa ei ajettu")
+        self.assertIn("virhe: tehtavan aikaraja tayttyi", self.rungot[-1][1]["messages"][-1]["content"])
 
 
 if __name__ == "__main__":
