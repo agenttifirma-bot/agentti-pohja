@@ -1,0 +1,1 @@
+- tyokalukirjasto: isanta/tyokalukirjasto/kayttoonotto.sh (asenna, kuittaa, savutesti, peruuta) ja eristyskoe ajoyksikölle. Miksi: käyttöönotto kontissa 122 yhdellä istumalla niin, että eristys todetaan ajamalla eikä yksikön tekstistä (A1256).
