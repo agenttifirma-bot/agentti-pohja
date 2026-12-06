@@ -1,0 +1,1 @@
+- yojono/tarkkailu: tarkkailijan ajattelulle oma tokeniraja (TARKKAILU_AJATTELU -> MAX_THINKING_TOKENS, oletus 2000), koska Claude Coden oletusajattelu (31 999 tokenia kutsua kohden) vei laaturoolin tulostokeneista noin 9/10 ja 0,80 USD:n budjetti loppui ennen raporttia (26.11. ja 5.12.). Budjettia, mallia tai kattoja ei muutettu.
