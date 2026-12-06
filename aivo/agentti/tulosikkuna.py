@@ -16,6 +16,10 @@ Suojatut viestit eivat koskaan putoa pois eivatka tiivisty:
     DATA-kehyksella, joten kohteen tuloste ei voi vaarentaa itseaan suojatuksi.
 Tiivistys koskee vain tyokalutuloksia: muut viestit (tehtava, mallin vastaukset) kopioidaan sellaisinaan.
 
+Tiivistetty rivi on "user"-viesti samassa DATA-kehyksessa kuin alkuperainen tyokalutulos (oma `_kehys`, sama
+muoto kuin `silmukka._kehys`, uusi satunnainen tunnus): kehyksen sisalla on yksi rivi, joka alkaa TIIVISTETTY.
+Rooli ja kehys pysyvat samoina kuin tyokalutuloksella, joten komento-osaan kopioitu kohteen teksti nakyy mallille
+datana eika kayttajan ohjeena (riippumaton tarkastus 5.12.2026, PR #536).
 Tiivistetty rivi ei sisalla tulosteen tekstia. Siihen tulee vain:
   * komento: tyokalun nimi ja argumentit JSON-muodossa edeltavasta mallin vastauksesta, enintaan
     KOMENTO_MAX (200) merkkia;
@@ -25,21 +29,26 @@ Tiivistetty rivi ei sisalla tulosteen tekstia. Siihen tulee vain:
     josta kohde voisi vaarentaa rivit, joten niille paluukoodi on "-" eika lokiviitetta ole.
 Rajoite: komento on mallin argumentit (enintaan 200 merkkia). Jos malli on kopioinut aiemman tuloksen tekstia
 argumenttiin (esim. kirjoita/sisalto), sita voi nakya rivilla; taman tuloksen omaa tulostetta rivilla ei ole.
+Siksi rivi on aina DATA-kehyksen sisalla: kohde ei voi paattaa kehysta, koska tunnus on satunnainen.
 Suojaus (`suojatut`) on erillinen varmistus: tiivistys koskee vain DATA-kehyksen tuloksia, ja suojattu viesti
 ohitetaan aina ennen sita tarkistusta, jotta kytkenta voi myohemmin muuttaa tulosten tunnistusta rikkomatta
 suojausta.
-Jo tiivistetyt rivit (alku TIIVISTETTY) eivat ole tyokalutuloksia, joten toistuva tiivistys on idempotentti ja
-`tiivistetyt` laskee vain uudet tiivistykset (suoritusrivin maarakentta "tiivistykset" varten).
+Jo tiivistetyt rivit eivat ole tyokalutuloksia (`on_tiivistetty`: koko sisalto on tasan kehys + yksi enintaan
+TIIVISTETTY_MAX merkin TIIVISTETTY-rivi), joten toistuva tiivistys on idempotentti ja `tiivistetyt` laskee vain
+uudet tiivistykset (suoritusrivin maarakentta "tiivistykset" varten). Kohde voi vaarentaa tallaisen muodon vain
+yhden lyhyen rivin tulosteella, joka jaa silloin taydeksi mutta pysyy kehyksessa; se ei kasvata kontekstia.
 
 Token-arvio kayttaa `aivo.kontekstiraja`n mallia (MERKKIA_PER_TOKEN, VIESTI_LISA, MARGINAALI); lukuja ei kopioida.
 Moduuli annetaan parametrina `arviomalli` (kutsuja tekee `from aivo import kontekstiraja`), koska rakennevartija
 test_agentti_tyokalut kieltaa aivo/agentti-moduuleja tuomasta muita aivo-moduuleja (A1072, A1101). Arviomalliksi
 kelpaa olio, jolla on arvioi_tokenit(merkit), viestien_merkit(viestit) ja MARGINAALI.
-Vain stdlib, puhtaat funktiot: ei tiedosto- eika verkko-I/O:ta, syotelistaa ei muuteta."""
+Vain stdlib: ei tiedosto- eika verkko-I/O:ta, syotelistaa ei muuteta. Ainoa ei-deterministinen osa on kehyksen
+satunnainen tunnus (secrets)."""
 from __future__ import annotations
 
 import json
 import re
+import secrets
 from typing import NamedTuple
 
 from . import protokolla
@@ -51,6 +60,9 @@ OLETUS_SAILYTA = 6
 KOMENTO_MAX = 200
 DATA_ALKU = "<<<DATA tunnus="        # silmukka._kehys
 TIIVISTETTY = "[tiivistetty tulos]"
+TIIVISTETTY_MAX = len(TIIVISTETTY) + KOMENTO_MAX + 64     # rivin enimmaispituus (komento + paluukoodi + loki)
+_TIIVISTETTY_RE = re.compile(r"<<<DATA tunnus=([0-9a-f]{16})>>>\n(%s[^\n]{0,%d})\n<<<LOPPU \1>>>"
+                             % (re.escape(TIIVISTETTY), TIIVISTETTY_MAX - len(TIIVISTETTY)))
 
 PALUUKOODI_RE = re.compile(r"paluukoodi: (-?[0-9]{1,6})")
 LOKI_RE = re.compile(r"loki: (ajot/[0-9]{1,6}\.txt)")
@@ -88,8 +100,27 @@ def on_suojattu(viesti, suojatut=SUOJATUT) -> bool:
     return rooli == "user" and any(_sisalto(viesti).startswith(m) for m in suojatut)
 
 
+def _kehys(teksti):
+    """Sama muoto kuin silmukka._kehys (ei tuoda: silmukka tuo tyokalut, jossa on I/O:ta)."""
+    t = secrets.token_hex(8)
+    return "<<<DATA tunnus=%s>>>\n%s\n<<<LOPPU %s>>>" % (t, teksti, t)
+
+
+def tiivistetty_rivi(viesti):
+    """Kehyksen sisainen tiivistetty rivi, tai None jos viesti ei ole tiivistetty tulos."""
+    if not isinstance(viesti, dict) or viesti.get("role") != "user":
+        return None
+    m = _TIIVISTETTY_RE.fullmatch(_sisalto(viesti))
+    return m.group(2) if m else None
+
+
+def on_tiivistetty(viesti) -> bool:
+    return tiivistetty_rivi(viesti) is not None
+
+
 def on_tyokalutulos(viesti) -> bool:
-    return isinstance(viesti, dict) and viesti.get("role") == "user" and _sisalto(viesti).startswith(DATA_ALKU)
+    return (isinstance(viesti, dict) and viesti.get("role") == "user" and _sisalto(viesti).startswith(DATA_ALKU)
+            and not on_tiivistetty(viesti))
 
 
 def _kutsu(edellinen):
@@ -130,7 +161,7 @@ def _tiivista_yksi(tulos, edellinen) -> dict:
     rivi = "%s komento: %s | paluukoodi: %s" % (TIIVISTETTY, _komento(kutsu), paluukoodi)
     if loki:
         rivi += " | loki: " + loki
-    return {"role": "user", "content": rivi}
+    return {"role": "user", "content": _kehys(rivi)}     # sama rooli ja kehys kuin tyokalutuloksella
 
 
 def tiivista(viestit, sailyta: int = OLETUS_SAILYTA, suojatut=SUOJATUT, konteksti_tokenit=None,
