@@ -1,0 +1,12 @@
+{
+ "suunnittelija": [
+  "1. Aja tehtavan komento. 2. Kirjoita raportti."
+ ],
+ "tekija": [
+  "[[TYOKALU {\"nimi\": \"komento\", \"arg\": {\"komento\": \"ffuf -w sanat.txt -u http://kohde.example/FUZZ -of json\", \"aikaraja_s\": 60}}]]",
+  "[[TYOKALU {\"nimi\": \"valmis\", \"arg\": {\"raportti\": \"POLKU /kirjaudu 200\\nPOLKU /arkisto 301\"}}]]"
+ ],
+ "tarkastaja": [
+  "ARVIO: hyvaksytty\nKomento on lokissa."
+ ]
+}

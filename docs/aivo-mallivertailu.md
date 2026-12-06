@@ -158,6 +158,20 @@ Tuloste sisältää kolme osaa. Ensin tulee päätaulukko, jossa ovat sarakkeet 
 
 Kuuden tehtävän otos on pieni: yhden tehtävän ero on noin 17 prosenttiyksikköä. Jos kaksi parasta ovat lähellä toisiaan, aja sarja uudestaan uuteen kansioon ennen roolimallien lukitsemista.
 
+## T1-harjoitussarja (aivo/t1ajo.py)
+
+T1 mittaa, lukeeko agentti komentotyökalun tulosteen oikein. Komentoja ei ajeta: korvikeistunto palauttaa sarjan keksityt tulosteet. Savutesti ilman verkkoa ja kuluja: `python3 -m aivo.t1ajo --korvikemalli aivo/testidata/t1-korvikemalli`.
+
+Oikeat mallit (kuluja, yhteinen päiväkatto) ajetaan kontissa 122 alla olevan agenttiajon `systemd-run`-komennolla. Vaihda siihen yksikön nimeksi `aivo-t1-ajo` ja viimeisiksi riveiksi:
+
+```
+  /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" \
+  --rivit /var/lib/aivo-agentit/suoritus/t1-perustaso.jsonl \
+  --roolit suunnittelija:qwen/qwen3-235b-a22b-2507,tekija:qwen/qwen3-235b-a22b-2507,tarkastaja:deepseek/deepseek-chat-v3.1
+```
+
+`--tehtavat t1-avoimet-portit` ajaa vain nimetyt tehtävät (kaksi ajoa kutakin). Jokaisella ajokerralla pitää olla uusi rivitiedosto, ja osat voi yhdistää `cat`-komennolla ennen vertailua (`python3 -m aivo.sarjavertailu`). Jos ajo pysähtyy päiväkattoon, viimeinen rivi on `raja:paivakatto`; poista se ja aja tehtävä uudelleen ennen yhdistämistä.
+
 ## Agenttiajon vertailu (aivo/agenttivertailu.py)
 
 Yllä oleva vertailu mittaa yksittäisiä kysymys–vastaus-kutsuja. Agenttiajon vertailu mittaa koko agenttitehtävän: suunnittelija, tekijä työkaluineen ja tarkastaja. Tulosten perusteella voi valita roolien mallit.
