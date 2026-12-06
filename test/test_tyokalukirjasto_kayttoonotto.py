@@ -100,7 +100,7 @@ class Kayttoonotto(unittest.TestCase):
         self.assertEqual(rc, 0, ulos)
 
     def kuittaa(self):
-        rc, ulos = self.aja("kuittaa", self.sha, syote="kyllä %s\n" % self.sha[:8])
+        rc, ulos = self.aja("kuittaa", self.sha, syote="kyll\u00e4 %s\n" % self.sha[:8])
         self.assertEqual(rc, 0, ulos)
 
     @property
