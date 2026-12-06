@@ -4,7 +4,7 @@ Skripti `isanta/tyokalukirjasto/kayttoonotto.sh` asentaa kuitatun työkalukirjas
 
 | Komento | Mitä se tekee |
 |---|---|
-| `asenna BUNDLE SHA --snapshot-otettu NIMI` | Luo ajokäyttäjän ja kansiot, kloonaa kirjaston rootin omistukseen git-bundlesta ja asentaa yksikön. Bundlen mainin pitää olla täsmälleen SHA (40 merkkiä). Ei kuittaa. |
+| `asenna BUNDLE SHA --snapshot-otettu NIMI` | Luo ajokäyttäjän ja kansiot, kloonaa kirjaston rootin omistukseen git-bundlesta ja asentaa yksikön. Ajaa eristyskokeen. Bundlen mainin pitää olla täsmälleen SHA (40 merkkiä). Ei kuittaa. |
 | `kuittaa SHA` | Kysyy `kyllä <sha8>` ja kirjoittaa koko shan kuittaustiedostoon. Vain päätteeltä. |
 | `savutesti` | Viisi koetta: lataaja, kuittaamattoman hylkäys, eristys, keksitty CSV ja työkansion ulkopuolisen polun hylkäys. |
 | `peruuta` | Siirtää kuittaukset ja yksikön pois käytöstä. Mitään ei poisteta. |

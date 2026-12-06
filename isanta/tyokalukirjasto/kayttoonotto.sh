@@ -48,6 +48,18 @@ tila() {
   else echo "yksikko: on, ERI kuin malli"; fi
 }
 
+# Sama yksikko, vain ExecStart vaihdettu. Ei aja kirjaston koodia, joten ei vaadi kuittausta.
+eristys() {
+  local rc=0
+  install -d -m 0755 "$(dirname "$KOEPOLKU")"
+  sed "s#^ExecStart=.*#ExecStart=/usr/bin/python3 -I $KOODI/isanta/tyokalukirjasto/eristyskoe.py#" "$YKSIKKOPOLKU" > "$KOEPOLKU" || virhe "koeyksikko"
+  systemctl daemon-reload
+  systemctl start "$KOE" || rc=$?
+  [ "$rc" = 0 ] || systemctl reset-failed "$KOE" 2>/dev/null
+  rm -f -- "$KOEPOLKU"; systemctl daemon-reload
+  [ "$rc" = 0 ] || virhe "eristys EI pida, ala ota kayttoon. Syy: journalctl -u $KOE -n 20"
+}
+
 asenna() {
   local bundle=${1:-} sha=${2:-} uusi=$KIRJASTO.uusi vanha
   sha_kelpaa "$sha"
@@ -55,7 +67,7 @@ asenna() {
   [ -f "$bundle" ] || esti "bundlea ei ole"
   [ ! -e "$uusi" ] || esti "$uusi on jo olemassa (keskeytynyt ajo): tarkista ja siirra pois"
   # 1. klooni sivuun; mitaan kaytossa olevaa ei kosketa ennen kuin sha tasmaa
-  kgit clone --quiet --template= --branch main "$bundle" "$uusi" 2>/dev/null || { rm -rf -- "$uusi"; esti "bundlea ei voi kloonata"; }
+  kgit -c transfer.fsckObjects=true clone --quiet --no-checkout --template= --branch main "$bundle" "$uusi" 2>/dev/null || { rm -rf -- "$uusi"; esti "bundlea ei voi kloonata"; }
   if [ "$(GIT_CONFIG_NOSYSTEM=1 HOME=/nonexistent git -C "$uusi" rev-parse HEAD 2>/dev/null)" != "$sha" ] \
      || ! GIT_CONFIG_NOSYSTEM=1 HOME=/nonexistent git -C "$uusi" fsck --strict --no-dangling >/dev/null 2>&1; then
     rm -rf -- "$uusi"; esti "bundlen main ei ole $sha"
@@ -71,6 +83,9 @@ asenna() {
   mv -- "$uusi" "$KIRJASTO" || virhe "kloonin siirto"
   chmod -R u=rwX,go=rX "$KIRJASTO"
   install -D -m 0644 "$MALLI" "$YKSIKKOPOLKU" && systemctl daemon-reload || virhe "yksikon asennus"
+  ajajana test -r aivo/tyokalukirjasto.py || virhe "$KAYTTAJA ei voi lukea kansiota $KOODI"
+  eristys
+  ok "eristys pitaa"
   tila
   ok "asennettu ${sha:0:8}, ei viela kuitattu"
 }
@@ -90,15 +105,15 @@ kuittaa() {
 }
 
 siivoa_savutesti() {
-  rm -f -- "$KOEPOLKU" "$AJO/tyo/savutesti.csv"
+  rm -f -- "$AJO/tyo/savutesti.csv"
   echo '{}' > "$AJO/syote.json"
-  systemctl daemon-reload
+  systemctl reset-failed "$YKSIKKO" 2>/dev/null || true
 }
 
 savutesti() {
   local rc ulos tulos tyhja sha
   [ -f "$YKSIKKOPOLKU" ] && [ -f "$AJO/syote.json" ] || esti "yksikkoa ei ole asennettu"
-  [ "$(cat "$AJO/syote.json")" = '{}' ] || esti "syote.json ei ole tyhja: toinen ajo voi olla kesken"
+  [ "$(cat "$AJO/syote.json")" = '{}' ] || esti "syote.json ei ole tyhja: toinen ajo voi olla kesken (jos ei ole: kirjoita tiedostoon {})"
   sha=$(sha_nyt) || esti "kirjastoa ei ole"
   trap siivoa_savutesti EXIT
   # a) lataaja ajokayttajana
@@ -109,11 +124,8 @@ savutesti() {
   ulos=$(kirjastokomento tarkista --kuittaus "$tyhja"); rc=$?; rm -f -- "$tyhja"
   [ "$rc" = 2 ] && [[ "$ulos" == *"ei ole kuitattu"* ]] || virhe "b) kuittaamaton meni lapi (paluu $rc)"
   ok "b) kuittaamaton hylattiin"
-  # c) eristys: sama yksikko, vain ExecStart vaihdettu
-  install -d -m 0755 "$(dirname "$KOEPOLKU")"
-  sed "s#^ExecStart=.*#ExecStart=/usr/bin/python3 -I $KOODI/isanta/tyokalukirjasto/eristyskoe.py#" "$YKSIKKOPOLKU" > "$KOEPOLKU" || virhe "c) koeyksikko"
-  systemctl daemon-reload
-  systemctl start "$KOE" || virhe "c) eristys EI pida, ala ota kayttoon. Syy: journalctl -u $KOE -n 20"
+  # c) eristys uudelleen
+  eristys
   ok "c) eristys pitaa (ei verkkoa, muiden kansiot eivat nay, ei kirjoitusta)"
   # d) keksitty CSV yksikon lapi
   # Ajokayttajana: kansio on sen oma, joten root ei kirjoita sinne (symlinkki voisi ohjata kirjoituksen muualle).

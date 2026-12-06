@@ -8,6 +8,8 @@ import sys
 
 SALLITTU_VAR_LIB = {"aivo-tyokalukirjasto", "aivo-tyokaluajo"}
 SALLITTU_OPT = {"agentti-pohja"}
+VAIN_LUKU = ("/usr", "/etc", "/opt", "/var/lib")   # liitoksen ro-lippu: tiedosto-oikeudet yksin eivat riita (ProtectSystem)
+EI_LUETTAVISSA = ("/home", "/root", "/etc/aivo")
 EI_KIRJOITUSTA = ("/var/lib", "/var/lib/aivo-tyokalukirjasto", "/opt/agentti-pohja", "/etc/aivo-tyokalu", "/etc")
 
 
@@ -34,6 +36,12 @@ def vuodot(juuri=""):
                 ulos.append("nakyy" + kansio.replace("/", "-"))
         except OSError:
             ulos.append("ei-voi-lukea" + kansio.replace("/", "-"))
+    for kansio in VAIN_LUKU:
+        if not os.statvfs(juuri + kansio).f_flag & os.ST_RDONLY:
+            ulos.append("ei-vain-luku" + kansio.replace("/", "-"))
+    for kansio in EI_LUETTAVISSA:
+        if os.access(juuri + kansio, os.R_OK) and os.listdir(juuri + kansio):
+            ulos.append("luettavissa" + kansio.replace("/", "-"))
     for kansio in EI_KIRJOITUSTA:
         if os.access(juuri + kansio, os.W_OK):
             ulos.append("kirjoitus" + kansio.replace("/", "-"))

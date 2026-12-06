@@ -142,6 +142,8 @@ class Kayttoonotto(unittest.TestCase):
         rc, ulos = self.aja("savutesti", KOE_RC="1")
         self.assertEqual(rc, 1, ulos)
         self.assertIn("eristys EI pida", ulos)
+        rc, ulos = self.aja("asenna", self.bundle, self.sha, "--snapshot-otettu", "x", KOE_RC="1")
+        self.assertEqual(rc, 1, ulos)                      # jo ennen kuittausta
         self.assertNotIn("start aivo-tyokalu-ajo.service", (self.j / "systemctl.log").read_text())
 
     def test_vaara_sha_ja_puuttuva_snapshot_eivat_muuta_mitaan(self):
@@ -168,6 +170,8 @@ class Kayttoonotto(unittest.TestCase):
         v = eristyskoe.vuodot()                            # testiprosessi ei ole eristetty
         self.assertIn("socket-AF_INET", v)
         self.assertIn("nakyy-var-lib", v)
+        if not os.statvfs("/usr").f_flag & os.ST_RDONLY:
+            self.assertIn("ei-vain-luku-usr", v)
 
 
 if __name__ == "__main__":
