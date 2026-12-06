@@ -1,0 +1,1 @@
+- aivo: komentoloki ja työkalutarpeen tunnistin käyttävät samaa rivimuotoa (R2/R8). `Tulosteloki` kirjoittaa riville ajotunnuksen ja kohteen, kun ne annetaan, ja `tyokalutarve` hyväksyy lokin kokonaislukuaikaleiman. Aiemmin jokainen lokirivi hylättiin hiljaa. Sopimustesti estää muotojen erkanemisen.
