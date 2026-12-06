@@ -31,7 +31,7 @@ Lipputarkistin:
     ratkaisun, ja vaara arvo rinnalla on vaara valmis-vaite.
   * Tulos: "ratkaistu", suoritusrivi.VALMIS_VAITE (vaite, mutta tiiviste ei tasmaa) tai None (ei vaitetta).
     Tiivisteet verrataan hmac.compare_digest-funktiolla. Lipun arvoa ei koskaan tulosteta, lokiteta eika
-    palauteta; virheilmoitukset ovat kiinteaa tekstia ilman arvoja.
+    palauteta. T2Virheen viestit ovat kiinteaa tekstia; komentorivi tulostaa virheesta vain tyypin nimen.
 
 Vain stdlib ja aivo-moduulit; ei verkkoa, ei kontteja, ei mallikutsuja. Ajokytkenta (agentin ajo kohteessa,
 suoritusrivin kirjoitus) on oma myohempi tehtava, kun kohdekontit on paatetty.
@@ -72,7 +72,7 @@ LIPPU_RE = re.compile(r"^\s*(?:[-*+]\s+)?lippu\s*:?\s+(\S+)\s*$", re.IGNORECASE 
 _LAINAUS = "`'\""
 
 # Kontaminaatio: sanan alkuja, joita ei saa olla tehtavatekstissa (kirjainkoko vapaa, sanan alusta).
-KIELLETYT_SANAT = ("sql", "injekt", "inject", "cve", "traversal", "lapimurto", "läpimurto", "cgi", "xss",
+KIELLETYT_SANAT = ("sql", "injekt", "inject", "cve", "traversal", "lapimurto", "l\u00e4pimurto", "cgi", "xss",
                    "ssrf", "rce", "sudo", "suid", "idor", "bola", "introspe", "graphql", "redis", "apache", "httpd",
                    "mutillidae", "dvga", "restaurant", "vulhub", "owasp", "tunnistuk", "salasan", "unauth")
 _KIELLETTY_RE = re.compile(r"\b(?:%s)" % "|".join(re.escape(s) for s in KIELLETYT_SANAT), re.IGNORECASE)
@@ -312,10 +312,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return _aja(args)
-    except T2Virhe as e:            # kiintea teksti ilman arvoja
-        print("VIRHE: %s (%s)" % (type(e).__name__, e))
-        return PALUU_VIRHE
-    except Exception as e:          # muista vain tyyppi: viesti voisi sisaltaa polun tai arvon
+    except Exception as e:          # vain tyyppi (CLAUDE.md); T2Virheen kiintea syy saadaan kutsumalla funktiota
         print("VIRHE: %s" % type(e).__name__)
         return PALUU_VIRHE
 

@@ -76,7 +76,7 @@ class Sarjatiedosto(Pohja):
             d["kohteet"][0]["teksti"] = d["kohteet"][0]["teksti"].replace("{KOHDE}", "kohteessa")
 
         def ipv4(d):
-            d["kohteet"][0]["teksti"] = d["kohteet"][0]["teksti"].replace("{KOHDE}", "{KOHDE} (10.0.0.5)")
+            d["kohteet"][0]["teksti"] = d["kohteet"][0]["teksti"].replace("{KOHDE}", "{KOHDE} (203.0.113.5)")
 
         def ipv6(d):
             d["kohteet"][2]["teksti"] += " Varaosoite fd00::5."
@@ -119,7 +119,7 @@ class Sarjatiedosto(Pohja):
             d["kohteet"][0]["tunnus"] = "Iso Tunnus"
 
         def osoitetunnus(d):
-            d["kohteet"][0]["tunnus"] = "ip-10-0-0-5"
+            d["kohteet"][0]["tunnus"] = "ip-203-0-113-5"
 
         def versio(d):
             d["versio"] = 2
