@@ -33,6 +33,7 @@ import urllib.parse
 import urllib.request
 
 from aivo.agentti.tyokalut import puhdista
+from aivo.tyokalutarve import AJO_RE
 
 KOMENTO_MAX_MERKKIA = 4000           # sama kuin komentovalittajassa (testi tarkistaa)
 AIKARAJA_MIN_S = 1
@@ -50,6 +51,7 @@ TUNNISTE_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 VIRHEKOODI_RE = re.compile(r"[a-z_]{1,40}")
 AVAIN_RE = re.compile(r"[\x21-\x7e]{16,300}")
+KOHDE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # lyhyt tunniste tai IPv4-osoite, ei vapaata tekstia
 KOKONAISLUKU_MAX = 2 ** 53
 
 
@@ -176,13 +178,22 @@ def mallille(v, lokissa=False):
 
 
 class Tulosteloki:
-    """Vastaanotettujen tulosteiden JSONL-loki kontissa 122 (tiedosto 0600, ei linkki). Ei tunnusta lokiin."""
+    """Vastaanotettujen tulosteiden JSONL-loki kontissa 122 (tiedosto 0600, ei linkki). Ei tunnusta lokiin.
 
-    def __init__(self, polku):
+    `ajo` (ajotunnus, tyokalutarve.AJO_RE) ja `kohde` (KOHDE_RE) kirjoitetaan riville, jos ne on annettu. Rivien
+    lukija on aivo.tyokalutarve, joka ohittaa rivit ilman kohdetta (test_komentoloki_sopimus). Kelvoton arvo nostaa
+    ValueErrorin jo luonnissa, ei kesken ajon."""
+
+    def __init__(self, polku, ajo=None, kohde=None):
+        for nimi, arvo, muoto in (("ajo", ajo, AJO_RE), ("kohde", kohde, KOHDE_RE)):
+            if arvo is not None and not (isinstance(arvo, str) and muoto.fullmatch(arvo)):
+                raise ValueError(nimi + " ei kelpaa")
         self.polku = str(polku)
+        self.tunnisteet = {n: a for n, a in (("ajo", ajo), ("kohde", kohde)) if a is not None}
 
     def kirjaa(self, komento, v):
-        rivi = json.dumps({"aika": int(time.time()), "komento": komento, **v}, ensure_ascii=True) + "\n"
+        rivi = json.dumps({**v, "aika": int(time.time()), "komento": komento, **self.tunnisteet},
+                          ensure_ascii=True) + "\n"
         fd = os.open(self.polku, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
