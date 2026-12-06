@@ -14,6 +14,9 @@ Saannot:
     linkki, oma tiedosto), eika sita tulosteta, kirjata eika palauteta virheissa.
   * Yhteys vain annettuun osoitteeseen ja polkuihin /aloita ja /komento. Valityspalvelimia ei kayteta eika
     uudelleenohjauksia seurata.
+  * Aikaraja koskee koko pyyntoa (yhteys, otsakkeet, runko ja virhevastauksen runko), ei yksittaista socket-lukua:
+    _Vahti katkaisee yhteyden maaraajan kohdalla, ja virhe on MAARAAIKA_KOODI. Vain isantanimen DNS-haku jaa
+    kayttojarjestelman oman rajan varaan (IP-osoitteella hakua ei ole).
   * Vastaus on vihamielista dataa: enintaan TULOSTE_MAX_TAVUA + KEHYS_MAX_TAVUA tavua, JSON-olio, kenttien tyypit ja
     rajat tarkistetaan, ja teksti puhdistetaan (tyokalut.puhdista) ennen mallille antamista.
   * Mallille annetaan enintaan MALLILLE_ALKU + MALLILLE_LOPPU merkkia tulostetta. Pidemmasta tulee alku, rivi
@@ -26,7 +29,9 @@ import http.client
 import json
 import os
 import re
+import socket
 import stat
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -46,6 +51,9 @@ AIKARAJA_VARA_S = 30                 # valittajan ryhman lopetus ja luku (2 + 2 
 ALOITA_AIKARAJA_S = 30
 MALLILLE_ALKU = 12_000               # merkkia
 MALLILLE_LOPPU = 4_000               # merkkia
+# Koko pyynnon maaraaika ylittyi. Eri asia kuin vastauksen kentta aikaraja_ylittyi (komento ylitti oman rajansa).
+# Muoto 'yhteysvirhe (Nimi)' kuuluu koodeihin, jotka tyokalut.KOMENTOKOODI_RE paastaa mallille.
+MAARAAIKA_KOODI = "yhteysvirhe (MaaraaikaError)"
 POLUT = ("/aloita", "/komento")
 TUNNISTE_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -116,9 +124,82 @@ class _EiOhjauksia(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _avaaja():
+class _Vahti:
+    """Yhden pyynnon maaraaika. Ajastin sulkee yhteyden molemmat suunnat maaraajan kohdalla, jolloin kesken oleva
+    luku tai kirjoitus paattyy, vaikka vastapuoli lahettaisi tavun kerrallaan. Poistuttaessa ajastin perutaan."""
+
+    def __init__(self, aikaraja_s):
+        self.loppu = time.monotonic() + aikaraja_s
+        self._lukko = threading.Lock()
+        self._sock = None
+        self._lauennut = False
+        self._ajastin = None
+
+    def __enter__(self):
+        self._ajastin = threading.Timer(max(0.0, self.loppu - time.monotonic()), self._laukea)
+        self._ajastin.daemon = True
+        self._ajastin.start()
+        return self
+
+    def __exit__(self, *a):
+        self._ajastin.cancel()
+        self._ajastin.join()
+        self._sock = None
+        return False
+
+    def _laukea(self):
+        with self._lukko:
+            self._lauennut = True
+            if self._sock is not None:
+                try:
+                    self._sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # yhteys on jo suljettu
+
+    def ylittyi(self):
+        return self._lauennut or time.monotonic() >= self.loppu
+
+    def yhdista(self, isanta, portti):
+        """TCP-yhteys maaraajan sisalla (kaikki isannan osoitteet yhteensa). Yhteys jaa vahdin valvontaan."""
+        virhe = None
+        for *_, osoite in socket.getaddrinfo(isanta, portti, 0, socket.SOCK_STREAM):
+            jaljella = self.loppu - time.monotonic()
+            if jaljella <= 0:
+                raise TimeoutError
+            try:
+                sock = socket.create_connection(osoite[:2], timeout=jaljella)
+            except OSError as e:
+                virhe = e
+                continue
+            with self._lukko:
+                self._sock = sock
+                if not self._lauennut:
+                    return sock
+            sock.close()
+            raise TimeoutError
+        raise virhe or OSError()
+
+
+class _VahdittuHTTP(urllib.request.HTTPHandler):
+    """http-yhteydet vahdin kautta. HTTPHandlerin muu toiminta ennallaan."""
+
+    def __init__(self, vahti):
+        super().__init__()
+
+        class Yhteys(http.client.HTTPConnection):
+            def connect(self):
+                self.sock = vahti.yhdista(self.host, self.port)
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+        self._yhteys = Yhteys
+
+    def http_open(self, req):
+        return self.do_open(self._yhteys, req)
+
+
+def _avaaja(vahti):
     # Ei valityspalvelimia (ymparistomuuttujat ohitetaan) eika uudelleenohjauksia.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _EiOhjauksia()).open
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _EiOhjauksia(), _VahdittuHTTP(vahti)).open
 
 
 def _luonnollinen(d, nimi):
@@ -207,13 +288,14 @@ class Tulosteloki:
 
 class Komentoistunto:
     """Yhden ajon komennot ajokontin valittajan kautta. `osoite` = http://isanta:portti, `tunnus_tiedosto` = jaetun
-    tunnuksen polku. `loki` = Tulosteloki tai None. `avaa` vain testeille (urlopen-yhteensopiva)."""
+    tunnuksen polku. `loki` = Tulosteloki tai None. `avaa` vain testeille (urlopen-yhteensopiva;
+    vahti ei paase sen yhteyteen kasiksi, joten maaraaika tarkistetaan silloin vasta kutsun jalkeen)."""
 
     def __init__(self, osoite, tunnus_tiedosto, loki=None, avaa=None):
         self.pohja = tarkista_osoite(osoite)
         self.tunnus_tiedosto = tunnus_tiedosto
         self.loki = loki
-        self.avaa = avaa or _avaaja()
+        self.avaa = avaa
         self.nollaustunniste = None
 
     def _laheta(self, polku, runko, aikaraja_s):
@@ -222,22 +304,33 @@ class Komentoistunto:
         data = json.dumps(runko, ensure_ascii=True).encode("ascii")
         pyynto = urllib.request.Request(self.pohja + polku, data=data, method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + lue_tunnus(self.tunnus_tiedosto)})
+        vahti = _Vahti(float(aikaraja_s))
         try:
-            with self.avaa(pyynto, timeout=float(aikaraja_s)) as v:
-                raaka = v.read(VASTAUS_MAX_TAVUA + 1)
-        except urllib.error.HTTPError as e:
-            koodi = "http_%d" % e.code
-            try:
-                d = json.loads(e.read(VIRHE_MAX_TAVUA).decode("utf-8"))
-                if isinstance(d, dict) and isinstance(d.get("virhe"), str) and VIRHEKOODI_RE.fullmatch(d["virhe"]):
-                    koodi = d["virhe"]
-            except (ValueError, OSError, UnicodeDecodeError, RecursionError, http.client.HTTPException):
-                pass
-            finally:
-                e.close()
-            raise KomentoVirhe(koodi) from None
+            with vahti:
+                avaa = self.avaa or _avaaja(vahti)
+                try:
+                    with avaa(pyynto, timeout=float(aikaraja_s)) as v:
+                        raaka = v.read(VASTAUS_MAX_TAVUA + 1)
+                except urllib.error.HTTPError as e:
+                    koodi = "http_%d" % e.code
+                    try:
+                        d = json.loads(e.read(VIRHE_MAX_TAVUA).decode("utf-8"))
+                        if (isinstance(d, dict) and isinstance(d.get("virhe"), str)
+                                and VIRHEKOODI_RE.fullmatch(d["virhe"])):
+                            koodi = d["virhe"]
+                    except (ValueError, OSError, UnicodeDecodeError, RecursionError, http.client.HTTPException):
+                        pass
+                    finally:
+                        e.close()
+                    raise KomentoVirhe(MAARAAIKA_KOODI if vahti.ylittyi() else koodi) from None
+                # Vahdin katkaisema runko nayttaa lyhyelta vastaukselta, joten tarkistus ennen jasennysta.
+                if vahti.ylittyi():
+                    raise KomentoVirhe(MAARAAIKA_KOODI)
+        except KomentoVirhe:
+            raise
         except Exception as e:  # URLError, OSError, HTTPException, aikaraja: vain tyypin nimi
-            raise KomentoVirhe("yhteysvirhe (%s)" % type(e).__name__) from None
+            koodi = MAARAAIKA_KOODI if vahti.ylittyi() else "yhteysvirhe (%s)" % type(e).__name__
+            raise KomentoVirhe(koodi) from None
         if len(raaka) > VASTAUS_MAX_TAVUA:
             raise KomentoVirhe("vastaus_liian_suuri")
         try:

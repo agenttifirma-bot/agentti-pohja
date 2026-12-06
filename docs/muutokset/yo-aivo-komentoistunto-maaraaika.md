@@ -1,0 +1,1 @@
+- aivo: komentoistunnon aikaraja koskee nyt koko pyyntöä (yhteys, otsakkeet, runko ja virhevastaus), jotta tavu kerrallaan vastaava välittäjä ei pidä ajoa auki; ylitys antaa koodin `yhteysvirhe (MaaraaikaError)`
