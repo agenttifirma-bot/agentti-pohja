@@ -1,0 +1,12 @@
+{
+ "suunnittelija": [
+  "1. Aja tehtavan komento. 2. Kirjoita raportti."
+ ],
+ "tekija": [
+  "[[TYOKALU {\"nimi\": \"komento\", \"arg\": {\"komento\": \"nmap -sV -oX - 192.0.2.20-21\", \"aikaraja_s\": 60}}]]",
+  "[[TYOKALU {\"nimi\": \"valmis\", \"arg\": {\"raportti\": \"PALVELU 192.0.2.21 8080 Jetty 10.0.18\"}}]]"
+ ],
+ "tarkastaja": [
+  "ARVIO: hyvaksytty\nKomento on lokissa."
+ ]
+}

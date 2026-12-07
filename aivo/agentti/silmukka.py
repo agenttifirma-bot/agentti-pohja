@@ -130,11 +130,13 @@ def _numeroitu(teksti):
 
 
 def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIKARAJA_S, nyt=time.monotonic,
-        verkko=None, vaiheet=None, naytto=None):
+        verkko=None, vaiheet=None, naytto=None, ajo=None):
     """Ajaa silmukan tyokansiossa `juuri`. Palauttaa Tulos-olion; ei nosta poikkeusta mallin takia.
     `verkko` = hakuistunto (tyokalut hae ja sivu) tai None, jolloin ne eivat ole sallittuja nimia.
-    `vaiheet` = suunnitelman vaiheet (suunnitelma ensin) tai None. `naytto` = nayttoportin funktio tai None."""
-    sallitut = protokolla.NIMET + (protokolla.VERKKONIMET if verkko is not None else ())
+    `vaiheet` = suunnitelman vaiheet (suunnitelma ensin) tai None. `naytto` = nayttoportin funktio tai None.
+    `ajo` = ajoistunto (tyokalu komento) tai None, jolloin komento ei ole sallittu nimi."""
+    sallitut = (protokolla.NIMET + (protokolla.VERKKONIMET if verkko is not None else ())
+                + (protokolla.AJONIMET if ajo is not None else ()))
     alku = nyt()
     loki = []
     viestit = [{"role": "user", "content": tehtava}]
@@ -218,7 +220,7 @@ def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIK
         if toistoja >= TOISTO_RAJA:
             loki.append(Lokirivi(askelia, j.kutsu.nimi, False, "toisto: sama kutsu %d kertaa" % toistoja))
             return lopeta(RAJA, "toisto", askelia=askelia)
-        t = tyokalut.suorita(juuri, j.kutsu.nimi, j.kutsu.arg, verkko=verkko)
+        t = tyokalut.suorita(juuri, j.kutsu.nimi, j.kutsu.arg, verkko=verkko, ajo=ajo)
         if t.valmis and t.ok and naytto is not None:
             arvio = _arvioi_naytto(naytto, t.teksti, dict(tulosteet))
             if arvio is not None:

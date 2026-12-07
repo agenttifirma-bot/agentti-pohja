@@ -1,0 +1,1 @@
+- aivo: komentotyökalu `komento` kytkettiin agenttisilmukkaan (Aivo R6/K1b). `silmukka.aja` ja `malli.aja` saivat valinnaisen ajoistunnon (`ajo`), jota ilman kulku ja kehotteet ovat ennallaan. `aivo/t1ajo.py` ajaa T1-sarjan `malli.aja`-kutsulla ja korvikeistunnolla: `--korvikemalli` on savutesti ilman verkkoa, ja `--roolit` käyttää oikeita malleja nykyisten rajojen sisällä.
