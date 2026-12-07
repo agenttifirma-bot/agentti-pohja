@@ -147,7 +147,7 @@ class Mainkautta(unittest.TestCase):
         self.assertIn("ffuf kaatui", ulos.getvalue())
 
 
-RIVINVAIHDOT = "\n\r\x0b\x0c\x1c\x1d\x1e\x85  "
+RIVINVAIHDOT = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 
 
 class VierasSisalto(unittest.TestCase):
@@ -298,9 +298,9 @@ class VierasSisalto(unittest.TestCase):
             b'{"aika": "2026-12-05T10:00:00+00:00", "id": 7, "kohdetyyppi": "web", "komento": "ffuf", '
             b'"korjattu": true, "korjaus": "sy\\u00f6", "paluukoodi": -2, "syy": "aika"}\r\n\n{"id": 8}')
         self.assertEqual(virheoppi.lue(self.kansio), [
-            virheoppi.Virhe(7, "2026-12-05T10:00:00+00:00", "web", "ffuf", -2, "aika", True, "syö"),
+            virheoppi.Virhe(7, "2026-12-05T10:00:00+00:00", "web", "ffuf", -2, "aika", True, "sy\xf6"),
             virheoppi.Virhe(8, "", None, "", None, "")])
-        self.assertIn("- [web] komento: ffuf rc=-2: aika -> korjattu: syö", virheoppi.kehoteteksti(self.kansio))
+        self.assertIn("- [web] komento: ffuf rc=-2: aika -> korjattu: sy\xf6", virheoppi.kehoteteksti(self.kansio))
 
     def test_main_lukuvirhe_ei_korvaa(self):
         import contextlib

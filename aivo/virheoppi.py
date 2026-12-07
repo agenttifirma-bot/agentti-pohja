@@ -305,7 +305,7 @@ def main(argv=None) -> int:
             return 0
         lue(a.kansio)          # nayta: kerro lukuvirhe (kehoteteksti palauttaisi vain tyhjan)
     except Lukuvirhe as e:
-        print("virhe: virheoppeja ei voi lukea: %s" % e, file=sys.stderr)
+        print("virhe: virheoppeja ei voi lukea (%s)" % type(e).__name__, file=sys.stderr)
         return 1
     teksti = kehoteteksti(a.kansio, kohdetyyppi=a.kohdetyyppi)
     print(teksti if teksti else "(ei kirjauksia)")
