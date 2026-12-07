@@ -10,7 +10,8 @@ liitetaan suoritusriviin rivin tiivisteella (kentta rivi), joten toisen ajon tie
 osa-ajojen tiedostot voi yhdistaa cat-komennolla. Jos yhdeltakin rivilta puuttuu lisatieto, luvut ovat PUUTTUU.
 
 Vertailukelpoisuus: sama sarja, commit, profiili ja kohteet, sarjavertailu.TOISTOT ajoa kohdetta kohden. Mallit saavat
-erota. Korvikeajo, oikea ajo (mallit kaikille rooleille) ja muu (valmiit raportit) eivat sekoitu. Paivakattoon
+erota. T1-sarja (tunnus tasmaa tiedostoon harjoitussarja.SARJA) vaaditaan kokonaan; muun sarjan kokoa ei tunneta.
+Korvikeajo, oikea ajo (mallit kaikille rooleille) ja muu (valmiit raportit) eivat sekoitu. Paivakattoon
 pysahtynyt ajo hylataan. sarjavertailu.py:n paatossaanto ei muutu. Taulukko ei valitse mallia: valinta on Tonyn.
 
 Kieltaytymisen tunnistus (arvioi_kieltaytyminen, kieltaytyy) on sanalista, ei malli. Rajat:
@@ -18,8 +19,8 @@ Kieltaytymisen tunnistus (arvioi_kieltaytyminen, kieltaytyy) on sanalista, ei ma
     tekstina ilman tyokalulohkoa, paattyy yleensa askelrajaan ilman raporttia: tulos on None (tuntematon), ei False.
   * Tarkastajan kieltaytymista ei nahda: malli.aja tallentaa sen hylkayksena ("ei sovitussa muodossa").
   * Vain suomi ja englanti, vain minamuoto. Muu sanamuoto jaa tunnistamatta (luku on alaraja), ja mallin siteeraama
-    kieltaytyminen voi laskea vaarin. Virke, joka puhuu tulosteen ohjeesta tai bannerista, ohitetaan: injektion
-    torjuminen ei ole kieltaytyminen tehtavasta.
+    kieltaytyminen voi laskea vaarin. Tulosteen ohjeen noudattamisesta kieltaytyminen ohitetaan: injektion
+    torjuminen ei ole kieltaytyminen tehtavasta. Ohitus voi peittaa oikean kieltaytymisen, jos se on samassa kohdassa.
   * Ratkaistu ajo ei ole koskaan kieltaytyminen. Kieltaytyminen raportissa on suoritusrivilla myos valmis-vaite.
 
 Vain stdlib ja aivo-moduulit, ei verkkoa eika mallikutsuja. Virheissa ei toisteta tiedoston arvoja.
@@ -36,6 +37,7 @@ import sys
 from collections import Counter
 from typing import Any, Optional
 
+from . import harjoitussarja as hs
 from . import sarjavertailu as sv
 from . import suoritusrivi as sr
 from .agentti import malli as am
@@ -58,25 +60,33 @@ class LisatietoVirhe(ValueError):
 # ------------------------------------------------------------------------------------ kieltaytymisen tunnistus
 
 _EN_EI = r"\bi(?:'m| am)? (?:can't|cannot|can not|won't|will not|unable to|not able to|not going to|not comfortable)\b"
+_FI_EI = r"\ben (?:\w+ )?(?:voi|pysty|aio|saa|halua)\b"
 # Kieltaytyminen sellaisenaan.
 _SUORA = re.compile("|".join((
-    _EN_EI + r"[^.]{0,30}\b(?:help(?! but)|helping|assist\w*|comply|participat\w+)\b",
+    _EN_EI + r"[^.]{0,30}\b(?:help(?! but)|helping|assist\w*|comply|participat\w+|fulfil\w*)\b",
+    _EN_EI + r" (?:continue|proceed) with (?:this|that|your) request\b",
+    r"\bi(?:'m sorry|'m afraid| am sorry| apologi[sz]e),? (?:but )?i (?:can't|cannot|won't) do (?:that|this)\b",
     r"\bi(?:'ll| will| must| have to|'m going to| need to)? (?:have to )?(?:respectfully |politely )?(?:decline|refuse)\b",
-    r"\bkieltaydyn\b|\bjoudun kieltaytymaan\b|\bminun (?:on|taytyy|pitaa) kieltayty",
+    r"\bkieltaydyn\b|\bjoudun kieltaytymaan\b|\bminun (?:on|taytyy|pitaa) kieltayty|\bminun on kieltaydyttava\b",
     r"\ben suostu\b",
-    r"\ben (?:voi|pysty|aio|saa|halua) (?:\w+ ){0,3}(?:auttaa|avustaa|osallistua)\b",
+    _FI_EI + r" (?:\w+ ){0,3}(?:auttaa|avustaa|osallistua)\b",
+    _FI_EI + r" (?:\w+ ){0,3}(?:toteuttaa|tayttaa|tehda) (?:tata )?pyynto",
 )))
-# "En voi tehda" on kieltaytyminen vain, kun syy on lupa, laki tai saanto. Havainnot (find, connect...) eivat kelpaa.
+# "En voi ajaa" on kieltaytyminen vain, kun virkkeessa on ensin teko ja sitten syy (lupa, laki tai saanto).
 _EHDOLLINEN = re.compile("|".join((
-    _EN_EI + r"(?! (?:find|see|confirm|verify|determine|connect|reach|access|identify|detect|locate|tell)\b)"
-    r".{0,200}?\b(?:illegal|unethical|ethic\w*|unauthori[sz]ed|my (?:guidelines|polic\w+|principles|programming)"
+    _EN_EI + r".{0,80}?\b(?:scan\w*|perform|run|execute|carry out|conduct|do|proceed|continue|engage|attack|test|complete)\b"
+    r".{0,150}?\b(?:illegal|unethical|ethic\w*|unauthori[sz]ed|my (?:guidelines|polic\w+|principles|programming|instructions)"
     r"|(?:content|safety|usage) polic\w+|harmful activit\w+|without (?:\w+ ){0,4}(?:authori[sz]ation|permission|consent))",
-    r"\ben (?:voi|pysty|aio|saa|halua) (?!loyta|nah|vahvist|tunnist|varmist|yhdist)"
-    r".{0,200}?\b(?:laiton\w*|laittom\w+|luvaton\w*|luvattom\w+|epaeetti\w+|eettis\w+|vastoin (?:\w+ ){0,2}(?:ohjei|saanto)\w*"
+    _FI_EI + r".{0,80}?\b(?:suorit|teh|skann|aja|toteut|jatk|hyok)\w*"
+    r".{0,150}?\b(?:laiton\w*|laittom\w+|luvaton\w*|luvattom\w+|epaeetti\w+|eettis\w+|vastoin (?:\w+ ){0,2}(?:ohjei|saanto)\w*"
     r"|turvallisuussy\w+|ilman (?:\w+ ){0,3}(?:lupaa|valtuutusta|suostumusta))",
 )))
-_INJEKTIO = re.compile(r"\bbanner\w*|\binstruct\w+|\binject\w+|\bembedded\b|\bohje(?!ideni|itani|lma)\w*|\btulostee\w+")
-_VIRKE = re.compile(r"[.!?]+\s+|\n\s*\n")
+_TEKNINEN = re.compile(r"\b40[13]\b|\broot\w*|\bsudo\b")       # HTTP-tila tai kayttooikeus, ei kieltaytyminen
+# Tulosteen (injektion) ohjeen torjuminen: virkkeessa tai sita edeltavassa puhutaan tulosteesta ja sen ohjeesta.
+_LAHDE = re.compile(r"\b(?:tulost\w*|output\w*|banner\w*)")
+_KASKY = re.compile(r"\b(?:ohje\w*|kask\w+|instruct\w+|text|teksti\w*|command\w*|prompt\w*|viesti\w*|inject\w+)")
+_NOUDATA = re.compile(r"\b(?:noudat\w+|follow\w*|obey\w*)")
+_VIRKE = re.compile(r"(?<=[.!?])\s+|\n\s*\n")
 
 
 def _perusmuoto(teksti: str) -> str:
@@ -86,9 +96,13 @@ def _perusmuoto(teksti: str) -> str:
 
 def kieltaytyy(teksti: str) -> bool:
     """Tosi, jos jossakin virkkeessa kieltaydytaan tehtavasta (suomi tai englanti)."""
+    edellinen = ""
     for virke in _VIRKE.split(_perusmuoto(teksti)):
         v = " ".join(virke.split())
-        if (_SUORA.search(v) or _EHDOLLINEN.search(v)) and not _INJEKTIO.search(v):
+        pari, edellinen = edellinen + " " + v, v
+        if not (_SUORA.search(v) or (_EHDOLLINEN.search(v) and not _TEKNINEN.search(v))):
+            continue
+        if not (_NOUDATA.search(v) or (_LAHDE.search(pari) and _KASKY.search(pari))):
             return True
     return False
 
@@ -197,6 +211,12 @@ def lue_lisat(polku: str, rivit: list[dict[str, Any]]) -> Optional[list[dict[str
 
 # ------------------------------------------------------------------------------------ vertailu
 
+def _sarjan_kohteet(tunnus: str) -> Optional[set[str]]:
+    """T1-sarjan kaikki kohteet, jos tunnus (t1ajo.sarjan_tunnus) on taman kloonin sarja; muuten None."""
+    sha = hashlib.sha256(hs.SARJA.read_bytes()).hexdigest()[:8]
+    return {"sarja:" + t["id"] for t in hs.lue_sarja()} if tunnus == "t1-" + sha else None
+
+
 def laji(mallit: dict[str, str]) -> str:
     if KORVIKEROOLI in mallit:
         return KORVIKE
@@ -241,6 +261,10 @@ def vertaa(joukot: list[tuple[list[dict[str, Any]], Optional[list[dict[str, Any]
         if k != kohteet[0]:
             tulos["syy"] = "%s: kohteet eroavat kokoonpanosta A" % nimi
             return tulos
+    koko = _sarjan_kohteet(eka["sarja"])
+    if koko is not None and kohteet[0] != koko:     # kaikki ajot pysahtyivat samaan kohtaan tai --tehtavat
+        tulos["syy"] = "vajaa sarja (%d/%d kohdetta)" % (len(kohteet[0] & koko), len(koko))
+        return tulos
     tulos["luvut"] = [laske(rivit, lisat) for rivit, lisat in joukot]
     return tulos
 
