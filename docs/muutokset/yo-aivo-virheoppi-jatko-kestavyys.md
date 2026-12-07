@@ -1,0 +1,1 @@
+- aivo: virheoppi ja jatkotila kestävät rikkinäisen ja vieraan tiedoston. Yksi rikkinäinen tavu tai lukuvirhe ei enää hävitä aiempia virheoppeja, kelvoton `jatko.json` on sama kuin puuttuva, ja kehotteessa jokainen tiedostosta tuleva teksti pysyy yhdellä rivillä.
