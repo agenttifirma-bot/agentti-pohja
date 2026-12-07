@@ -138,7 +138,7 @@ on_ip "$KOHDE_IP" || kaytto "KOHDE_IP '$KOHDE_IP' ei kelpaa"
 on_portti "$VALITTAJA_PORTTI" || kaytto "VALITTAJA_PORTTI '$VALITTAJA_PORTTI' ei kelpaa"
 on_portti "$KOHDE_PORTTI" || kaytto "KOHDE_PORTTI '$KOHDE_PORTTI' ei kelpaa"
 for p in $ESTO_PORTIT; do on_portti "$p" || kaytto "ESTO_PORTIT: '$p' ei kelpaa"; done
-[ -n "${ESTO_PORTIT// /}" ] || kaytto "ESTO_PORTIT on tyhja"
+[ -n "${ESTO_PORTIT//[[:space:]]/}" ] || kaytto "ESTO_PORTIT on tyhja"
 [[ $AIKARAJA =~ ^[1-9][0-9]?$ ]] || kaytto "AIKARAJA '$AIKARAJA' ei kelpaa (1-99 s)"
 [[ $ICMP =~ ^[01]$ ]] || kaytto "ICMP pitaa olla 0 tai 1"
 nft_nimi "$NFT_TAULU" || kaytto "NFT_TAULU '$NFT_TAULU' ei kelpaa"
@@ -313,6 +313,9 @@ tarkista_palomuuri() {  # id nimi
   # --current: odottava (pending) poisto ei saa piilottaa liitantaa, joka on yha kiinni.
   # Toinen liitanta (myos lxc.net) kiertaisi taulun: yhteyskokeet kattavat vain annetut osoitteet.
   [ "$(grep -cE '^(net[0-9]+:|lxc\.net)' <<<"$c" || true)" = 1 ] || vika="$vika,liitantoja-ei-tasan-1"
+  # Asetuksista poistettu liitanta voi olla yha kiinni kaynnissa olevassa kontissa.
+  fw=$(ls "$SYSNET" 2>/dev/null | grep -E "^veth${id}i[1-9][0-9]*$" | tr '\n' ' ' || true)
+  [ -z "$fw" ] || vika="$vika,ylimaarainen-liitanta(${fw% })"
   fw=$(ls /sys/class/net 2>/dev/null | grep -E "^(fwbr|fwln)${id}i[0-9]+$|^fwpr${id}p[0-9]+$" | tr '\n' ' ' || true)
   [ -z "$fw" ] || vika="$vika,valiliitannat(${fw% })"
   silta=$(sed -nE 's/^net0: (.*,)?bridge=([^,]+).*/\2/p' <<<"$c")

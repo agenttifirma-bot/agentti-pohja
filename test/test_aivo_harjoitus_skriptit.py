@@ -701,10 +701,25 @@ sleep() { SECONDS=$((SECONDS + $1)); for k in ${TAUSTA:-}; do kasvata "${k//+/ }
         teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
         f = re.search(r"^tarkista_palomuuri\(\) \{.*?^\}$", teksti, re.M | re.S).group(0)
         koodi = 'KUIVA=""; timeout() { shift; "$@"; }; pct() { echo "$ASETUS"; }; rivi() { echo "$4"; }; ' + f + "\ntarkista_palomuuri 124 ajo"
+        net = Path(self.tmp.name) / "net"
+        for laite in ("veth124i0", "veth125i1", "veth1241i1"):
+            (net / laite).mkdir(parents=True)
         for lisa, odotus in (("", False), ("\nnet1: name=eth1,bridge=vmbr9,firewall=0", True), ("\nlxc.net.1.link: vmbr9", True)):
             r = subprocess.run([self.bash, "-euo", "pipefail", "-c", koodi], capture_output=True, text=True, timeout=30,
-                               env={"PATH": self.path, "ASETUS": "net0: name=eth0,bridge=vmbr6,firewall=0" + lisa})
+                               env={"PATH": self.path, "SYSNET": str(net),
+                                    "ASETUS": "net0: name=eth0,bridge=vmbr6,firewall=0" + lisa})
             self.assertEqual("liitantoja-ei-tasan-1" in r.stdout, odotus, r.stdout + r.stderr)
+            self.assertNotIn("ylimaarainen-liitanta", r.stdout)
+        # asetuksista poistettu, mutta kaynnissa olevassa kontissa yha kiinni
+        (net / "veth124i1").mkdir()
+        r = subprocess.run([self.bash, "-euo", "pipefail", "-c", koodi], capture_output=True, text=True, timeout=30,
+                           env={"PATH": self.path, "SYSNET": str(net), "ASETUS": "net0: name=eth0,bridge=vmbr6,firewall=0"})
+        self.assertIn("ylimaarainen-liitanta(veth124i1)", r.stdout, r.stderr)
+
+    def test_estotestit_tyhja_porttilista(self):
+        r = self.aja("estotestit.sh", ["--kuiva"], dict(ESTO, ESTO_PORTIT="\t"))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ESTO_PORTIT on tyhja", r.stdout + r.stderr)
 
     def test_hakuverkko_ei_peita_ajoverkon_reikaa(self):
         kutsu = "if ajoverkko_estaa vmbr6 vmbr3; then echo estaa; else echo ei; fi"
