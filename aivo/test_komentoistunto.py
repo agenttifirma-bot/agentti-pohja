@@ -9,11 +9,14 @@ import json
 import os
 import pathlib
 import re
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+from unittest import mock
 
 from aivo import komentoistunto as ki
 from aivo import komentovalittaja as kv
@@ -351,6 +354,188 @@ class TestOikeaValittaja(Pohja):
         t = tyokalut.suorita(self.tyo, "komento", {"komento": "echo a", "aikaraja_s": 5}, ajo=ist)
         self.assertFalse(t.ok)
         self.assertTrue(t.teksti.startswith("komento: ei_istuntoa ("), t.teksti)
+
+
+class HidasPalvelin:
+    """Paikallinen TCP-palvelin (127.0.0.1): lukee pyynnon ja lahettaa `heti`, sitten `tippuen` tavun kerrallaan."""
+
+    def __init__(self, heti=b"", tippuen=b"", vali=0.05):
+        self.heti, self.tippuen, self.vali = heti, tippuen, vali
+        self.seis = threading.Event()
+        self.kuuntelija = socket.create_server(("127.0.0.1", 0))
+        self.osoite = "http://127.0.0.1:%d" % self.kuuntelija.getsockname()[1]
+        self.saie = threading.Thread(target=self._palvele, daemon=True)
+        self.saie.start()
+
+    def _palvele(self):
+        try:
+            yhteys, _ = self.kuuntelija.accept()
+        except OSError:
+            return
+        with yhteys:
+            yhteys.settimeout(10)
+            try:
+                self._lue_pyynto(yhteys)
+                yhteys.sendall(self.heti)
+                if not self.heti and not self.tippuen:
+                    self.seis.wait(TestMaaraaika.TIPUTUS_S)
+                for i in range(len(self.tippuen)):
+                    yhteys.sendall(self.tippuen[i:i + 1])
+                    if self.seis.wait(self.vali):
+                        return
+            except OSError:
+                pass  # asiakas katkaisi
+
+    @staticmethod
+    def _lue_pyynto(yhteys):
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += yhteys.recv(65536) or b"\r\n\r\n"
+        otsakkeet, runko = data.split(b"\r\n\r\n", 1)
+        osuma = re.findall(rb"(?i)content-length: *([0-9]+)", otsakkeet)
+        jaljella = int(osuma[0]) - len(runko) if osuma else 0
+        while jaljella > 0:
+            pala = yhteys.recv(65536)
+            if not pala:
+                return
+            jaljella -= len(pala)
+
+    def sulje(self):
+        self.seis.set()
+        try:
+            self.kuuntelija.shutdown(socket.SHUT_RDWR)  # heratta accept
+        except OSError:
+            pass
+        self.kuuntelija.close()
+        self.saie.join(10)
+
+
+class TestMaaraaika(Pohja):
+    """Aikaraja koskee koko pyyntoa. Raja 1 s, hidas palvelin noin 8 s, ylaraja 5 s: valja CI:lle."""
+
+    RAJA_S = 1
+    YLARAJA_S = 5
+    TIPUTUS_S = 8
+    VALI_S = 0.05
+    TAVUJA = int(TIPUTUS_S / VALI_S)
+
+    def setUp(self):
+        super().setUp()
+        for nimi, arvo in (("AIKARAJA_VARA_S", 0), ("ALOITA_AIKARAJA_S", self.RAJA_S)):
+            p = mock.patch.object(ki, nimi, arvo)
+            p.start()
+            self.addCleanup(p.stop)
+        self.socketit = []
+        alkuperainen = socket.create_connection
+
+        def tallenna(*a, **kw):
+            s = alkuperainen(*a, **kw)
+            self.socketit.append(s)
+            return s
+
+        p = mock.patch.object(socket, "create_connection", tallenna)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def palvelin(self, heti=b"", tippuen=b""):
+        p = HidasPalvelin(heti, tippuen, self.VALI_S)
+        self.addCleanup(p.sulje)
+        return p
+
+    def istunto_osoitteeseen(self, osoite):
+        ist = ki.Komentoistunto(osoite, self.tunnus)
+        ist.nollaustunniste = TUNNISTE
+        return ist
+
+    @staticmethod
+    def raaka(tila, runko):
+        return (b"HTTP/1.1 " + tila + b"\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(runko),
+                runko)
+
+    def tarkista_siisti(self):
+        self.assertEqual([s for s in threading.enumerate() if isinstance(s, threading.Timer)], [])
+        self.assertEqual([s.fileno() for s in self.socketit], [-1] * len(self.socketit))
+        self.assertEqual(len(self.socketit), 1)
+
+    def odota_maaraaika(self, kutsu):
+        alku = time.monotonic()
+        with self.assertRaises(ki.KomentoVirhe) as cm:
+            kutsu()
+        kesto = time.monotonic() - alku
+        self.assertEqual(str(cm.exception), ki.MAARAAIKA_KOODI)
+        self.assertGreaterEqual(kesto, self.RAJA_S * 0.9)
+        self.assertLess(kesto, self.YLARAJA_S)
+        self.tarkista_siisti()
+
+    def aja(self, palvelin):
+        return self.istunto_osoitteeseen(palvelin.osoite).aja("true", self.RAJA_S)
+
+    def test_runko_tippuu(self):
+        p = self.palvelin(*self.raaka(b"200 OK", json_tavut(vastaus(tuloste="a" * self.TAVUJA))))
+        self.odota_maaraaika(lambda: self.aja(p))
+
+    def test_runko_tippuu_ilman_pituutta(self):
+        # Ilman Content-Lengthia katkaistu runko nayttaa ehjalta: jo alussa tullut kelpo JSON ei saa kelvata.
+        p = self.palvelin(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + json_tavut(vastaus()), b" " * self.TAVUJA)
+        self.odota_maaraaika(lambda: self.aja(p))
+
+    def test_otsakkeet_tippuvat(self):
+        otsake, runko = self.raaka(b"200 OK", json_tavut(vastaus()))
+        loput = b"\r\n" + otsake.split(b"\r\n", 1)[1] + runko
+        p = self.palvelin(b"HTTP/1.1 200 OK\r\nX-Hidas: ", b"a" * self.TAVUJA + loput)
+        self.odota_maaraaika(lambda: self.aja(p))
+
+    def test_valivastaukset_tippuvat(self):
+        p = self.palvelin(b"", b"HTTP/1.1 100 Continue\r\n\r\n" * (self.TAVUJA // 25 + 1))
+        self.odota_maaraaika(lambda: self.aja(p))
+
+    def test_virhevastauksen_runko_tippuu(self):
+        runko = b'{"virhe": "ei_istuntoa"' + b" " * self.TAVUJA + b"}"
+        p = self.palvelin(*self.raaka(b"409 Conflict", runko))
+        self.odota_maaraaika(lambda: self.aja(p))
+
+    def test_palvelin_ei_vastaa(self):
+        p = self.palvelin()
+        self.odota_maaraaika(lambda: self.aja(p))
+
+    def test_aloita_noudattaa_maaraaikaa(self):
+        p = self.palvelin(*self.raaka(b"200 OK", b" " * self.TAVUJA + json_tavut({"nollaustunniste": TUNNISTE})))
+        ist = ki.Komentoistunto(p.osoite, self.tunnus)
+        self.odota_maaraaika(ist.aloita)
+        self.assertIsNone(ist.nollaustunniste)
+
+    def test_nopea_vastaus_ja_virhe_ennallaan(self):
+        with mock.patch.object(ki, "AIKARAJA_VARA_S", 30):
+            p = self.palvelin(b"".join(self.raaka(b"200 OK", json_tavut(vastaus()))))
+            self.assertEqual(self.aja(p)["tuloste"], "hei\n")
+            self.tarkista_siisti()
+            self.socketit.clear()
+            for tila, runko, koodi in ((b"409 Conflict", b'{"virhe": "ei_istuntoa"}', "ei_istuntoa"),
+                                       (b"307 Muualla\r\nLocation: http://127.0.0.1:9/komento", b"", "http_307")):
+                p = self.palvelin(b"".join(self.raaka(tila, runko)))
+                with self.assertRaises(ki.KomentoVirhe) as cm:
+                    self.aja(p)
+                self.assertEqual(str(cm.exception), koodi)
+                self.tarkista_siisti()
+                self.socketit.clear()
+
+    def test_valityspalvelinta_ei_kayteta(self):
+        ymp = {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, ymp), mock.patch.object(ki, "AIKARAJA_VARA_S", 30):
+            p = self.palvelin(b"".join(self.raaka(b"200 OK", json_tavut(vastaus()))))
+            self.assertEqual(self.aja(p)["paluukoodi"], 0)
+
+    def test_maaraajan_jalkeen_avattu_yhteys_suljetaan(self):
+        p = self.palvelin()
+        vahti = ki._Vahti(60)
+        vahti._laukea()
+        with self.assertRaises(TimeoutError):
+            vahti.yhdista("127.0.0.1", int(p.osoite.rsplit(":", 1)[1]))
+        self.tarkista_siisti()
+
+    def test_koodi_kelpaa_mallille_eika_sekoitu_komennon_aikarajaan(self):
+        self.assertTrue(tyokalut.KOMENTOKOODI_RE.fullmatch(ki.MAARAAIKA_KOODI))
+        self.assertNotIn("aikaraja_ylittyi", ki.MAARAAIKA_KOODI)
 
 
 class TestRakenne(unittest.TestCase):
