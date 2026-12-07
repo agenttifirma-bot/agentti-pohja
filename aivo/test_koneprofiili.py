@@ -779,5 +779,62 @@ class TestLyhennetty(unittest.TestCase):
                 _standardi_json(p)
 
 
+class TestRivinvaihdot(unittest.TestCase):
+    """CRLF-tuloste antaa saman profiilin kuin sama tuloste LF-rivinvaihdoilla (oikea komentoistunto.mallille)."""
+
+    HTTP = "HTTP/1.1 200 OK\nServer: nginx/1.25\nContent-Type: text/plain\n\nServer: Apache/9.9\nX-Runko: x\n"
+    # Lokirivi, joka paattyy tilakoodiin, ja versio rivin lopussa: CR ei saa tarttua arvoon.
+    LOKI_LYHYT = '192.0.2.1 - - [05/Dec/2026:10:00:01 +0000] "GET /a HTTP/1.1" 404\n' + _loki(n=2)
+    SYOTTEET = (("http", HTTP), ("porttiskannaus", PORTTISKANNAUS), ("loki", LOKI_LYHYT), ("nmap-xml", NMAP_XML),
+                ("ffuf-json", FFUF_JSON), ("ffuf-json", _ffuf(n=3)))
+    PITKAT = (("http", _vastaus()), ("porttiskannaus", _teksti()), ("loki", _loki()), ("nmap-xml", _xml()),
+              ("ffuf-json", _ffuf()), ("ffuf-json", _ffuf(n=200, indent=1)))
+
+    def samat(self, a, b):
+        # Ei assertEqual: isojen profiilien eron laskeminen kestaisi kaatuvassa testissa minuutteja.
+        self.assertTrue(a == b, "profiilit eroavat kentissa %s" % [k for k in a if a[k] != b[k]])
+
+    def vertaa(self, tyyppi, lf):
+        self.assertNotIn("\r", lf)
+        crlf = lf.replace("\n", "\r\n")
+        odotus = kp.jasenna(_mallille(lf))
+        self.assertEqual(odotus["lahteet"], [tyyppi])
+        for annettu in (None, tyyppi):
+            self.samat(kp.jasenna(_mallille(crlf), annettu), odotus)
+        return odotus
+
+    def test_kaikki_muodot(self):
+        self.assertEqual({t for t, _ in self.SYOTTEET}, set(kp.TYYPIT))
+        for tyyppi, lf in self.SYOTTEET:
+            with self.subTest(tyyppi=tyyppi):
+                self.assertNotIn(kp.HUOMIO_LYHENNETTY, self.vertaa(tyyppi, lf)["huomiot"])
+
+    def test_lyhennetty_kaikki_muodot(self):
+        self.assertEqual({t for t, _ in self.PITKAT}, set(kp.TYYPIT))
+        for tyyppi, lf in self.PITKAT:
+            with self.subTest(tyyppi=tyyppi):
+                self.assertIn(kp.HUOMIO_LYHENNETTY, self.vertaa(tyyppi, lf)["huomiot"])
+
+    def test_valittajan_alku_ja_loppu(self):
+        for tyyppi, lf in self.PITKAT:
+            with self.subTest(tyyppi=tyyppi):
+                alku, loppu = lf[:13000], lf[-5000:]
+                profiilit = [kp.jasenna(_mallille(*(o.replace("\n", vaihto) for o in (alku, loppu)), katkaistu=True))
+                             for vaihto in ("\n", "\r\n")]
+                self.assertEqual(profiilit[0]["lahteet"], [tyyppi])
+                self.samat(profiilit[0], profiilit[1])
+
+    def test_rungon_rivi_ei_ole_otsikko(self):
+        # curl -i: otsikot CRLF, runko LF.
+        otsikot, runko = self.HTTP.split("\n\n")
+        p = kp.jasenna(_mallille(otsikot.replace("\n", "\r\n") + "\r\n\r\n" + runko))
+        self.assertEqual(p["http"], {"tila": 200, "palvelin": "nginx/1.25",
+                                     "otsikot": {"server": "nginx/1.25", "content-type": "text/plain"}})
+
+    def test_yksinainen_cr_ei_luo_rivia(self):
+        p = kp.jasenna(_mallille("HTTP/1.1 200 OK\r\nServer: nginx\rX-Vale: 1\r\n\r\n"))
+        self.assertEqual(p["http"]["otsikot"], {"server": "nginx\\x0dX-Vale: 1"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -241,8 +241,10 @@ def tarkista_vastaus(d):
 def mallille(v, lokissa=False):
     """Tarkistettu vastaus -> mallille annettava teksti (puhdistettu, enintaan MALLILLE_ALKU + MALLILLE_LOPPU merkkia
     tulostetta seka otsake- ja katkaisurivi)."""
-    alku = puhdista(v["tuloste"])
-    loppu = puhdista(v["tuloste_loppu"])
+    # CRLF on tavallinen rivinvaihto (esim. HTTP-otsikot). Yksinainen CR jaa nakyviin tekstina \x0d, jotta silla ei voi
+    # piilottaa tekstia. Muutos koskee vain mallin tekstia: tulosteloki saa alkuperaisen tulosteen.
+    alku = puhdista(v["tuloste"].replace("\r\n", "\n"))
+    loppu = puhdista(v["tuloste_loppu"].replace("\r\n", "\n"))
     if v["katkaistu"] or loppu or len(alku) > MALLILLE_ALKU + MALLILLE_LOPPU:
         if loppu:
             hanta = loppu[-MALLILLE_LOPPU:]
