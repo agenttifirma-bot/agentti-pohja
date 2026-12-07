@@ -1,0 +1,1 @@
+- aivo: tulosikkuna (R6 tiivistys) tunnistaa komentotyökalun oikean tulosmuodon. Tiivistetyssä rivissä näkyvät nyt komennon paluukoodi ja aikarajan ylitys, ja myös näyttöportin numeroidut tulokset tiivistyvät niin, että askelnumero säilyy. Lokiviitteen muoto, jota mikään koodi ei kirjoittanut, poistettiin. Moduulia ei ole vielä kytketty silmukkaan.

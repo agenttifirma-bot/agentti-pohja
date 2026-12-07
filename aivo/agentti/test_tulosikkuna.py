@@ -30,7 +30,7 @@ def _askel(n, virhe=False, otsake=True, nimi="komento"):
     vastaus = {"role": "assistant", "content": "Luen tuloksen.\n[[TYOKALU %s]]" % json.dumps(kutsu)}
     sisus = (SALAINEN_TULOSTE % ((n,) * 50))
     if otsake:
-        sisus = "paluukoodi: %d\nloki: ajot/%d.txt\n" % (n % 3, n) + sisus
+        sisus = "paluukoodi=%d kesto_ms=12 tavuja=%d\n" % (n % 3, len(sisus)) + sisus
     if virhe:
         sisus = "virhe: tiedostoa ei ole"
     return [vastaus, {"role": "user", "content": silmukka._kehys(sisus)}]
@@ -72,7 +72,6 @@ class Tulosikkuna(unittest.TestCase):
         tiivistetyt = [ti.tiivistetty_rivi(v) for v in tulos.viestit if ti.on_tiivistetty(v)]
         self.assertEqual(len(tiivistetyt), 34)
         self.assertIn("paluukoodi: 1", tiivistetyt[0])
-        self.assertIn("loki: ajot/1.txt", tiivistetyt[0])
         self.assertIn('komento {"komento": "nmap -p 1 kohde"}', tiivistetyt[0])
         self.assertLess(ti.arvioi_tokenit(tulos.viestit, Arvio), ti.arvioi_tokenit(viestit, Arvio))
 
@@ -170,17 +169,15 @@ class Tulosikkuna(unittest.TestCase):
             self.assertEqual(tulos.tiivistetyt, 1)
             self.assertEqual(_rivi(tulos.viestit[2]), ti.TIIVISTETTY + " komento: - | paluukoodi: -")
 
-    def test_e_ilman_otsaketta_ei_paluukoodia_eika_lokia(self):
+    def test_e_ilman_otsaketta_ei_paluukoodia(self):
         tulos = ti.tiivista(_lista(1, otsake=False), sailyta=0)
         self.assertEqual(_rivi(tulos.viestit[-1]),
                          ti.TIIVISTETTY + ' komento: komento {"komento": "nmap -p 1 kohde"} | paluukoodi: -')
 
     def test_e_muun_tyokalun_otsaketta_ei_luoteta(self):
-        # lue-tyokalun tulos on vapaata dataa: kohde voisi kirjoittaa siihen paluukoodi- ja loki-rivit
+        # lue-tyokalun tulos on vapaata dataa: kohde voisi kirjoittaa siihen paluukoodirivin
         tulos = ti.tiivista(_lista(1, nimi="lue"), sailyta=0)
-        rivi = _rivi(tulos.viestit[-1])
-        self.assertTrue(rivi.endswith("| paluukoodi: -"), rivi)
-        self.assertNotIn("loki:", rivi)
+        self.assertTrue(_rivi(tulos.viestit[-1]).endswith("| paluukoodi: -"))
 
     def test_e_komento_lyhennetaan(self):
         pitka = {"nimi": "kirjoita", "arg": {"polku": "a.md", "sisalto": "x" * 1000}}
@@ -191,25 +188,69 @@ class Tulosikkuna(unittest.TestCase):
         self.assertEqual(len(komento), ti.KOMENTO_MAX)
         self.assertTrue(komento.endswith("..."))
 
-    def test_e_vaara_lokiviite_hylataan(self):
-        viestit = [TEHTAVA, {"role": "assistant", "content": "x"},
-                   {"role": "user", "content": silmukka._kehys("loki: /etc/passwd\npaluukoodi: 0\n")}]
-        rivi = _rivi(ti.tiivista(viestit, sailyta=0).viestit[-1])
-        self.assertNotIn("passwd", rivi)
-        self.assertIn("komento: - | paluukoodi: -", rivi)
-
-    def test_e_otsake_vain_kiinteilta_riveilta(self):
+    def test_e_otsake_vain_ensimmaiselta_rivilta_ja_koko_rivi(self):
         kutsu = '[[TYOKALU {"nimi": "komento", "arg": {"komento": "cat x"}}]]'
-        def rivi(teksti):
+        def loppu(teksti, naytto):
+            kehys = silmukka._kehys(silmukka._numeroitu(teksti) if naytto else teksti)
+            if naytto:
+                kehys = "askel 7, tulosteen rivit [loki: 7:rivi]:\n" + kehys
+            viestit = [TEHTAVA, {"role": "assistant", "content": kutsu}, {"role": "user", "content": kehys}]
+            return _rivi(ti.tiivista(viestit, sailyta=0).viestit[-1]).split(" | paluukoodi: ")[1]
+        o = "paluukoodi=%s kesto_ms=1 tavuja=2"
+        for naytto in (False, True):
+            for teksti, odotettu in (
+                    (o % 2, "2"), (o % -9 + "\nx", "-9"), (o % 1 + "\n" + o % 0, "1"),
+                    (o % 124 + " aikaraja_ylittyi\nx", "124 | aikaraja_ylittyi"),
+                    (o % 1 + "\nx aikaraja_ylittyi", "1"),
+                    ("tulostetta\n" + o % 0, "-"), ("\n" + o % 0, "-"), (o % 0 + " x", "-"), (" " + o % 0, "-"),
+                    (o % 1234, "-"), (o % "0x", "-"), (o % "\u0663", "-"), ("paluukoodi=0", "-"),
+                    ("paluukoodi: 0", "-"), ("1| 1| " + o % 0, "-"), ("2| " + o % 0, "-"),
+                    ("virhe: komento: kiireinen", "-")):
+                with self.subTest(naytto=naytto, teksti=teksti):
+                    self.assertEqual(loppu(teksti, naytto), odotettu)
+        self.assertEqual(loppu("1| " + o % 0, False), "-")     # numeroitu rivi kelpaa vain alkurivin kanssa
+        self.assertEqual(loppu("1| " + o % 0, True), "-")
+
+    def test_h_nayttoportin_alkurivi_tarkka(self):
+        kehys = silmukka._kehys("1| x")
+        oikea = "askel 3, tulosteen rivit [loki: 3:rivi]:\n"
+        self.assertTrue(ti.on_tyokalutulos({"role": "user", "content": oikea + kehys}))
+        self.assertTrue(ti.on_tyokalutulos({"role": "user", "content": oikea + kehys + "\nSuunnitelman tila: x"}))
+        self.assertFalse(ti.on_tyokalutulos({"role": "assistant", "content": oikea + kehys}))
+        for sisalto in ("askel 3, tulosteen rivit [loki: 4:rivi]:\n" + kehys,
+                        "askel 3, tulosteen rivit [loki: 33:rivi]:\n" + kehys,
+                        "askel 3, tulosteen rivit [loki: 3:rivi]: " + kehys, oikea + "\n" + kehys,
+                        oikea + "x" + kehys, "x" + oikea + kehys, oikea + oikea + kehys, oikea,
+                        oikea + "<<<DATA tunnus=x>>>\n1| x", "askel x, tulosteen rivit [loki: x:rivi]:\n" + kehys):
+            self.assertFalse(ti.on_tyokalutulos({"role": "user", "content": sisalto}), sisalto)
+        for merkki in ti.SUOJATUT:     # suojattu viesti, jossa on alkurivi, sailyy
+            viesti = {"role": "user", "content": merkki + "\n" + oikea + kehys}
+            self.assertEqual(ti.tiivista([TEHTAVA, viesti], sailyta=0), ti.Tiivistys([TEHTAVA, viesti], 0))
+        jarj = {"role": "system", "content": oikea + kehys}
+        self.assertEqual(ti.tiivista([jarj], sailyta=0), ti.Tiivistys([jarj], 0))
+        oma = {"role": "user", "content": oikea + kehys}       # suojaus tarkistetaan ennen tuloksen tunnistusta
+        self.assertEqual(ti.tiivista([oma], sailyta=0, suojatut="askel 3"), ti.Tiivistys([oma], 0))
+
+    def test_h_alkurivin_kanssa_vaaditaan_rivinumero_1(self):
+        kutsu = '[[TYOKALU {"nimi": "komento", "arg": {"komento": "cat x"}}]]'
+        for alku, odotettu in (("1| ", "0"), ("2| ", "-"), ("", "-"), ("xyz", "-")):
             viestit = [TEHTAVA, {"role": "assistant", "content": kutsu},
-                       {"role": "user", "content": silmukka._kehys(teksti)}]
-            return _rivi(ti.tiivista(viestit, sailyta=0).viestit[-1])
-        # loki-rivi puuttuu: tulosteen oma "loki:"-rivi ei kelpaa lokiviitteeksi
-        self.assertTrue(rivi("paluukoodi: 0\nmuuta\nloki: ajot/9.txt").endswith("| paluukoodi: 0"))
-        # paluukoodi ei ole rivilla 1: otsaketta ei ole
-        self.assertTrue(rivi("tulostetta\npaluukoodi: 0\nloki: ajot/9.txt").endswith("| paluukoodi: -"))
-        self.assertTrue(rivi("loki: ajot/9.txt\npaluukoodi: 0").endswith("| paluukoodi: -"))
-        self.assertTrue(rivi("paluukoodi: 2\nloki: ajot/9.txt\nx").endswith("| paluukoodi: 2 | loki: ajot/9.txt"))
+                       {"role": "user", "content": "askel 1, tulosteen rivit [loki: 1:rivi]:\n"
+                        + silmukka._kehys(alku + "paluukoodi=0 kesto_ms=1 tavuja=2\n2| x")}]
+            rivi = _rivi(ti.tiivista(viestit, sailyta=0).viestit[-1])
+            self.assertTrue(rivi.endswith(" | paluukoodi: " + odotettu), (alku, rivi))
+
+    def test_h_pisin_rivi_mahtuu_ja_on_idempotentti(self):
+        kutsu = {"nimi": "komento", "arg": {"komento": "x" * 1000}}
+        viestit = [TEHTAVA, {"role": "assistant", "content": "[[TYOKALU %s]]" % json.dumps(kutsu)},
+                   {"role": "user", "content": "askel 999999, tulosteen rivit [loki: 999999:rivi]:\n" + silmukka._kehys(
+                       "1| paluukoodi=-255 kesto_ms=%d tavuja=%d aikaraja_ylittyi\n2| x" % (2 ** 53, 2 ** 53))}]
+        eka = ti.tiivista(viestit, sailyta=0)
+        rivi = _rivi(eka.viestit[-1])
+        self.assertTrue(rivi.startswith(ti.TIIVISTETTY + " askel: 999999 | komento: komento "), rivi)
+        self.assertTrue(rivi.endswith(" | paluukoodi: -255 | aikaraja_ylittyi"), rivi)
+        self.assertLessEqual(len(rivi), ti.TIIVISTETTY_MAX)
+        self.assertEqual(ti.tiivista(eka.viestit, sailyta=0), ti.Tiivistys(eka.viestit, 0))
 
     def test_f_pitaako_tiivistaa_raja(self):
         viestit = _lista(5)
