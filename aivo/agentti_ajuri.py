@@ -31,6 +31,10 @@ kirjoitetaan kansioon <perus>/hakuloki (0700, 30 paivaa). Lausekkeet ja osoittee
 Paattelyn ylaraja: sama ymparistomuuttuja ja tarkistus kuin chatissa (AIVO_YKSITYINEN_PAATTELY_MAX, oletus 2 000,
 sallittu 0-6 000). Lapsiprosessi perii ympariston ja valittaa arvon funktiolle malli.aja. Palvelu ja tarkista
 hylkaavat kelvottoman arvon heti kaynnistyksessa (asetusvirhe), jottei jokainen tehtava paaty virheeseen.
+
+Rajaprofiili (A1237, K2): `palvelu --profiili harjoitus` ajaa jonon tehtavat agenttiytimen harjoitusrajoilla
+(malli.PROFIILIT). Oletus on "oletus". Profiili on vain palvelun komentoriviasetus: sita ei lueta ymparistosta eika
+pyynnosta, ja prosessin aikaraja on aina profiilin aikaraja + 60 s.
 """
 import argparse
 import fcntl
@@ -57,6 +61,7 @@ HAKUAVAIN = "haku-avain"
 HAKULOKI = "hakuloki"
 
 PROSESSIN_AIKARAJA_S = malli.AIKARAJA_S + 60   # agenttiytimen aikaraja + vara aliprosessin kaynnistykseen
+PROSESSIN_VARA_S = PROSESSIN_AIKARAJA_S - malli.AIKARAJA_S     # sama vara kaikille profiileille (60 s)
 ODOTUS_S = 10                                   # jonon tarkistusvali, kun jono on tyhja
 VERSIO = 1
 TUNNUS_RE = re.compile(r"[0-9a-f]{12}")
@@ -330,12 +335,12 @@ def _kopioi(kohde, juuri, lista):
     return kopioidut
 
 
-def perustulos(tunnus, keskustelu, tila, syy, mallit, kutsuja=0, kulu_tuntematon=False):
+def perustulos(tunnus, keskustelu, tila, syy, mallit, kutsuja=0, kulu_tuntematon=False, profiili=malli.OLETUS):
     """Tulos ilman agentin ajoa (pyynto hylatty, aikaraja tai keskeytys)."""
     return {"versio": VERSIO, "tunnus": tunnus, "keskustelu": keskustelu, "tila": tila, "syy": syy,
             "raportti": "", "tarkastus": {}, "tiedostot": [], "kutsuja": kutsuja, "askelia": 0, "kesto_s": 0.0,
             "kulu_eur": 0.0, "kulu_tuntematon": kulu_tuntematon, "mallit": dict(mallit or {}),
-            "rajat": dict(malli.RAJAT), "loki": [], "verkko": {}, "valmistui": ""}
+            "rajat": malli.tarkista_profiili(profiili), "loki": [], "verkko": {}, "valmistui": ""}
 
 
 def kirjoita_tulos(perus, tunnus, tulos):
@@ -363,7 +368,7 @@ def kirjoita_tulos(perus, tunnus, tulos):
     os.replace(valiaikainen, os.path.join(kansio, tunnus + ".json"))
 
 
-def palauta_keskeneraiset(perus, mallit):
+def palauta_keskeneraiset(perus, mallit, profiili=malli.OLETUS):
     """Kasitellyt pyynnot ilman tulosta (ajuri pysahtyi kesken) saavat tuloksen KESKEYTETTY. Palauttaa lukumaaran."""
     n = 0
     tulokset = os.path.join(perus, TULOKSET)
@@ -374,7 +379,7 @@ def palauta_keskeneraiset(perus, mallit):
         if not m or os.path.lexists(os.path.join(tulokset, nimi)):
             continue
         kirjoita_tulos(perus, m.group(1), perustulos(m.group(1), "", malli.KESKEYTETTY, SYY_PYSAHTYI, mallit,
-                                                     kulu_tuntematon=True))
+                                                     kulu_tuntematon=True, profiili=profiili))
         loki("tunnus=%s tila=%s syy=pysahtyi" % (m.group(1), malli.KESKEYTETTY))
         n += 1
     return n
@@ -382,10 +387,17 @@ def palauta_keskeneraiset(perus, mallit):
 
 # ------------------------------------------------------------------------------------------------- ajo
 
-def lapsikomento(juuri, roolit, haku_osoite=""):
+def prosessin_aikaraja(profiili=malli.OLETUS):
+    """Aliprosessin aikaraja: profiilin aikaraja + vara. Tuntematon profiili -> AgenttiVirhe."""
+    return malli.tarkista_profiili(profiili)["aikaraja_s"] + PROSESSIN_VARA_S
+
+
+def lapsikomento(juuri, roolit, haku_osoite="", profiili=malli.OLETUS):
     k = [sys.executable, "-m", "aivo.agentti_ajuri", "lapsi", "--juuri", juuri, "--roolit", roolit]
     if haku_osoite:
         k += ["--haku-osoite", haku_osoite]
+    if profiili != malli.OLETUS:
+        k += ["--profiili", profiili]
     return k
 
 
@@ -423,13 +435,16 @@ def aja_aliprosessina(komento, teksti, aikaraja_s):
     return d, ""
 
 
-def aja_seuraava(perus, roolit, komento=None, aikaraja_s=PROSESSIN_AIKARAJA_S, kello=time.monotonic, haku_osoite=""):
+def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monotonic, haku_osoite="",
+                 profiili=malli.OLETUS):
     """Ajaa jonon vanhimman pyynnon. Palauttaa tulos-sanakirjan tai None, jos jono on tyhja.
 
-    `komento` ja `aikaraja_s` ovat testeja varten; aikaraja voi vain pienentya (enintaan PROSESSIN_AIKARAJA_S).
+    `komento` ja `aikaraja_s` ovat testeja varten; aikaraja voi vain pienentya (enintaan profiilin
+    prosessin_aikaraja, oletusprofiililla PROSESSIN_AIKARAJA_S).
     """
     mallit = malli.tarkista_roolit(roolit)
-    aikaraja_s = min(aikaraja_s, PROSESSIN_AIKARAJA_S)
+    ylaraja = prosessin_aikaraja(profiili)
+    aikaraja_s = ylaraja if aikaraja_s is None else min(aikaraja_s, ylaraja)
     jono = jonossa(perus)
     if not jono:
         return None
@@ -456,18 +471,18 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=PROSESSIN_AIKARAJA_S, k
             if not t.ok:
                 raise SyoteVirhe("liite %d: %s" % (i, t.teksti))
     except SyoteVirhe as e:
-        tulos = perustulos(tunnus, keskustelu, malli.VIRHE, "pyynto: " + str(e), mallit)
+        tulos = perustulos(tunnus, keskustelu, malli.VIRHE, "pyynto: " + str(e), mallit, profiili=profiili)
     except OSError as e:
         tulos = perustulos(tunnus, keskustelu, malli.VIRHE, "tyokansiota ei voi luoda (%s)" % type(e).__name__,
-                           mallit)
+                           mallit, profiili=profiili)
     else:
-        d, syy = aja_aliprosessina(komento or lapsikomento(juuri, _roolit_teksti(mallit), haku_osoite), teksti,
-                                   aikaraja_s)
+        d, syy = aja_aliprosessina(komento or lapsikomento(juuri, _roolit_teksti(mallit), haku_osoite, profiili),
+                                   teksti, aikaraja_s)
         if d is None:
             tila = malli.KESKEYTETTY if syy == SYY_AIKARAJA else malli.VIRHE
-            tulos = perustulos(tunnus, keskustelu, tila, syy, mallit, kulu_tuntematon=True)
+            tulos = perustulos(tunnus, keskustelu, tila, syy, mallit, kulu_tuntematon=True, profiili=profiili)
         else:
-            tulos = perustulos(tunnus, keskustelu, d["tila"], "", mallit)
+            tulos = perustulos(tunnus, keskustelu, d["tila"], "", mallit, profiili=profiili)
             tulos.update({k: d[k] for k in KENTAT if k in d and k not in ("versio", "tunnus", "keskustelu",
                                                                          "tiedostot", "valmistui")})
         tulos["tiedostot"] = tiedostolista(juuri) if os.path.isdir(juuri) else []
@@ -487,9 +502,11 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=PROSESSIN_AIKARAJA_S, k
     return tulos
 
 
-def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, haku_osoite=""):
+def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, haku_osoite="",
+            profiili=malli.OLETUS):
     """Pitkaikainen silmukka: yksi tehtava kerrallaan. `kierroksia` ja `kulutila` ovat testeja varten."""
     mallit = malli.tarkista_roolit(roolit)
+    malli.tarkista_profiili(profiili)    # tuntematon -> AgenttiVirhe ennen jonon lukua
     paattely_max_ymparistosta()          # kelvoton arvo -> AgenttiVirhe (main: asetusvirhe, koodi 2)
     virheet = tarkista_kansiot(perus) + tarkista_kulukirjanpito(kulutila)
     if virheet:
@@ -498,7 +515,7 @@ def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, ha
         return 1
     lukko = Lukko(perus)
     try:
-        palauta_keskeneraiset(perus, mallit)
+        palauta_keskeneraiset(perus, mallit, profiili)
         nahty_kelvottomia = 0
         n = 0
         while kierroksia is None or n < kierroksia:
@@ -508,7 +525,7 @@ def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, ha
                 if kelvottomat:
                     loki("jonossa %d tiedostoa, joiden nimi ei kelpaa (ohitetaan)" % kelvottomat)
                 nahty_kelvottomia = kelvottomat
-            if aja_seuraava(perus, mallit, haku_osoite=haku_osoite) is None:
+            if aja_seuraava(perus, mallit, haku_osoite=haku_osoite, profiili=profiili) is None:
                 time.sleep(odotus_s)
         return 0
     finally:
@@ -539,6 +556,8 @@ def main(argv=None):
     p.add_argument("--roolit", required=True, help="malli tai suunnittelija:m,tekija:m,tarkastaja:m")
     p.add_argument("--haku-osoite", default=os.environ.get("AIVO_HAKU_OSOITE", ""),
                    help="hakuvalittajan osoite http://isanta:portti; tyhja = ei verkkotyokaluja (oletus)")
+    p.add_argument("--profiili", choices=tuple(malli.PROFIILIT), default=malli.OLETUS,
+                   help="agenttiytimen rajaprofiili (oletus: %(default)s)")
     t = ali.add_parser("tarkista", help="tarkista kansioiden oikeudet ja rooliasetus")
     t.add_argument("--perus", default=OLETUS_PERUS)
     t.add_argument("--roolit")
@@ -546,10 +565,12 @@ def main(argv=None):
     c.add_argument("--juuri", required=True)
     c.add_argument("--roolit", required=True)
     c.add_argument("--haku-osoite", default="")
+    c.add_argument("--profiili", choices=tuple(malli.PROFIILIT), default=malli.OLETUS)
     a = ap.parse_args(argv)
     try:
         if a.komento == "lapsi":
-            print(json.dumps(lapsi(a.juuri, a.roolit, haku_osoite=a.haku_osoite), ensure_ascii=True))
+            print(json.dumps(lapsi(a.juuri, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili),
+                             ensure_ascii=True))
             return 0
         if a.komento == "tarkista":
             virheet = tarkista_kansiot(a.perus) + tarkista_kulukirjanpito()
@@ -566,7 +587,7 @@ def main(argv=None):
                 print("VIRHE " + v)
             print("OK" if not virheet else "VIRHEITA %d" % len(virheet))
             return 0 if not virheet else 1
-        return palvelu(a.perus, a.roolit, haku_osoite=a.haku_osoite)
+        return palvelu(a.perus, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili)
     except malli.AgenttiVirhe as e:
         loki("asetusvirhe: %s" % e)
         return 2

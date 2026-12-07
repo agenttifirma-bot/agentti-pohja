@@ -51,10 +51,39 @@ def _osoite(cidr):
 
 ASETUKSET = _esimerkkiasetukset()
 VERKKO = dict(ASETUKSET, NIMIPALVELIN=TESTI_NIMIPALVELIN)
+# Estotestit: konttien ja isannan osoitteet samasta mallista, muut dokumentointiosoitteita.
+ESTO = {
+    "AJO_CT": "124", "KOHDE_CT": "125", "AJO_IP": VERKKO["AJO_IP"], "KOHDE_IP": VERKKO["KOHDE_IP"],
+    "VALITTAJA_PORTTI": "8765", "KIELLETTY_122": _osoite(VERKKO["OHJAUS_IP"]), "REITITIN": "198.51.100.1",
+    "TAILNET": "198.51.100.100", "HAKUKONTTI": "198.51.100.120", "ISANTA": VERKKO["AJO_GW"],
+    "INTERNET_IP": "203.0.113.1", "ESTO_PORTIT": "22",
+}
 
 # nimi -> (argumentit, ymparisto, pakolliset ymparistomuuttujat)
-SKRIPTIT = {}  # osat 2-4 lisaavat skriptit
+SKRIPTIT = {
+    "luo-ajoverkko.sh": ([], VERKKO, [k for k in VERKKO if k != "INTERNET_TESTI"]),
+    "peru-ajoverkko.sh": ([], {}, []),
+    "luo-ajokontti.sh": (["--ajo", "124"], VERKKO, ["AJOSILTA", "AJO_IP", "AJO_GW", "NIMIPALVELIN", "INTERNET_TESTI"]),
+    "luo-kohdekontti.sh": (["--kohde", "125"], VERKKO, ["KOHDESILTA", "KOHDE_IP", "KOHDE_GW", "INTERNET_TESTI"]),
+    "puhdas.sh": (["--ajo", "124", "--kohde", "125"], VERKKO, ["AJOSILTA", "KOHDESILTA"]),
+    "nollaa.sh": (["--ajo", "124", "--kohde", "125"], VERKKO,
+                  ["AJOSILTA", "KOHDESILTA", "AJO_IP", "AJO_GW", "KOHDE_IP", "KOHDE_GW", "INTERNET_TESTI"]),
+    "peru-kontit.sh": (["--ajo", "124", "--kohde", "125"], {}, []),
+    "liita-122.sh": ([], VERKKO, ["OHJAUSSILTA", "OHJAUS_IP", "OHJAUS_GW", "AJO_IP", "KOHDE_IP"]),
+    "estotestit.sh": ([], ESTO, ["AJO_CT", "KOHDE_CT", "AJO_IP", "KOHDE_IP", "VALITTAJA_PORTTI",
+                                 "KIELLETTY_122", "REITITIN", "TAILNET", "HAKUKONTTI", "ISANTA"]),
+}
 KIRJASTO = "yhteiset.sh"  # ladataan muista skripteista, ei ajeta itsenaisesti
+
+# Pakollinen komentoriviparametri: puuttuessaan ajon pitaa kaatua.
+# Arvo: lista (argumentit, odotettu virheteksti).
+PAKOLLISET_ARGUMENTIT = {
+    "luo-ajokontti.sh": [([], "CT-numero")],
+    "luo-kohdekontti.sh": [([], "CT-numero")],
+    "puhdas.sh": [(["--kohde", "125"], "CT-numero"), (["--ajo", "124"], "CT-numero")],
+    "nollaa.sh": [(["--ajo", "124"], "CT-numero"), (["--kohde", "125"], "CT-numero")],
+    "peru-kontit.sh": [([], "anna --ajo")],
+}
 
 
 def _rajattu_path(kohde: Path) -> str:
@@ -113,11 +142,48 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
         for nimi in PIILOTETUT:
             self.assertIsNone(shutil.which(nimi, path=self.path), nimi)
 
+    def test_kuiva_esimerkkiparametreilla(self):
+        for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, [*argumentit, "--kuiva"], ymparisto)
+                tuloste = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, tuloste[-2000:])
+                self.assertIn("KUIVA", tuloste)
+                # aja() tulostaa oikeassa ajossa "+ komento"; kuivana aina "KUIVA + komento".
+                self.assertIsNone(re.search(r"^\+ ", tuloste, re.M), "kuiva-ajo ajoi komennon")
+                lokit = list((self.kontit / "loki").glob(nimi[:-3] + ".*.txt"))
+                self.assertEqual(len(lokit), 1, "loki ei syntynyt valiaikaiseen kansioon")
+
     def test_kirjasto_ei_aja_mitaan(self):
         r = self.aja(KIRJASTO, [], {})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout + r.stderr, "")
         self.assertFalse(self.kontit.exists())
+
+    def test_pakollinen_ymparistomuuttuja_puuttuu(self):
+        for nimi, (argumentit, ymparisto, pakolliset) in SKRIPTIT.items():
+            for m in pakolliset:
+                with self.subTest(nimi=nimi, puuttuu=m):
+                    env = {k: v for k, v in ymparisto.items() if k != m}
+                    r = self.aja(nimi, [*argumentit, "--kuiva"], env)
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn(m, r.stdout + r.stderr)
+
+    def test_pakollinen_argumentti_puuttuu(self):
+        for nimi, tapaukset in PAKOLLISET_ARGUMENTIT.items():
+            for argumentit, viesti in tapaukset:
+                with self.subTest(nimi=nimi, argumentit=argumentit):
+                    r = self.aja(nimi, [*argumentit, "--kuiva"], SKRIPTIT[nimi][1])
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(viesti, r.stdout + r.stderr)
+
+    def test_ilman_tilan_valintaa_kaatuu(self):
+        for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, argumentit, ymparisto)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("--kuiva", r.stdout + r.stderr)
+                self.assertNotIn("KUIVA +", r.stdout + r.stderr)
 
     def test_esimerkissa_vain_dokumentaatio_osoitteita(self):
         teksti = ESIMERKKI.read_text(encoding="utf-8")
@@ -128,6 +194,47 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
             with self.subTest(osoite=o):
                 self.assertTrue(o.startswith(sallitut), o)
         self.assertNotIn("NIMIPALVELIN", ASETUKSET, "mallin NIMIPALVELIN pitaa olla tyhja paikkamerkki")
+
+    def test_kuiva_asetustiedostolla(self):
+        # Kaikki arvot tiedostosta (--asetukset), ymparistosta vain NIMIPALVELIN.
+        for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
+            if ymparisto is not VERKKO:
+                continue
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, ["--asetukset", str(ESIMERKKI), *argumentit, "--kuiva"],
+                             {"NIMIPALVELIN": TESTI_NIMIPALVELIN})
+                tuloste = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, tuloste[-2000:])
+                self.assertIn("asetukset: " + str(ESIMERKKI), tuloste)
+        r = self.aja("luo-ajoverkko.sh", ["--asetukset", str(ESIMERKKI), "--kuiva"],
+                     {"NIMIPALVELIN": TESTI_NIMIPALVELIN})
+        for avain in ("OHJAUS_IP", "AJO_IP", "KOHDE_IP"):
+            self.assertIn("kontti " + ASETUKSET[avain], r.stdout)
+        self.assertIn("ip daddr %s udp dport 53" % TESTI_NIMIPALVELIN, r.stdout)
+
+    def test_nimipalvelin_puuttuu_kieltaytyy(self):
+        # Mallin NIMIPALVELIN on tyhja: nft-saanto ja luo-ajokontti.sh:n tarkistus kayttavat
+        # samaa arvoa, joten ilman sita molemmat kieltaytyvat paluukoodilla 2 ennen mitaan muuta.
+        for nimi, argumentit in (("luo-ajoverkko.sh", []), ("luo-ajokontti.sh", ["--ajo", "124"])):
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, ["--asetukset", str(ESIMERKKI), *argumentit, "--kuiva"], {})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("NIMIPALVELIN puuttuu", r.stdout + r.stderr)
+                self.assertNotIn("KUIVA +", r.stdout + r.stderr)
+
+    def test_asetustiedosto_virheet(self):
+        polku = Path(self.tmp.name) / "asetukset"
+        for sisalto, viesti in (("TUNTEMATON=1\n", "tuntematon asetus"),
+                                ("AJO_IP=$(id)\n", "ei ole muotoa"),
+                                ("AJOSILTA=vmbr6; id\n", "ei ole muotoa")):
+            with self.subTest(sisalto=sisalto):
+                polku.write_text(sisalto, encoding="utf-8")
+                r = self.aja("luo-ajoverkko.sh", ["--asetukset", str(polku), "--kuiva"], VERKKO)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(viesti, r.stdout + r.stderr)
+        r = self.aja("luo-ajoverkko.sh", ["--asetukset", str(polku) + ".puuttuu", "--kuiva"], VERKKO)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("asetustiedostoa", r.stdout + r.stderr)
 
     def test_esimerkkiosoite_ei_kelpaa_aja_tilaan(self):
         # vaadi_osoite kutsutaan suoraan kirjastosta: skriptia ei ajeta --aja-tilassa.
@@ -148,11 +255,85 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                 for avain in ("OHJAUS_IP", "AJO_IP", "KOHDE_IP", "AJO_GW"):
                     self.assertNotIn(_osoite(ASETUKSET[avain]), teksti)
 
+    def test_liita_122_liitos_kuiva(self):
+        # Liitos: uusi liitanta ohjaussiltaan ilman yhdyskaytavaa, net0:aan ei kosketa.
+        r = self.aja("liita-122.sh", ["--kuiva"], VERKKO)
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        komennot = [x for x in tuloste.splitlines() if x.startswith("KUIVA + pct")]
+        self.assertEqual(len(komennot), 3, komennot)
+        self.assertIn("bridge=" + VERKKO["OHJAUSSILTA"], komennot[0])
+        self.assertIn("ip=" + VERKKO["OHJAUS_IP"], komennot[0])
+        for k in komennot:
+            self.assertNotIn("gw=", k)
+            self.assertNotIn("net0", k)
+            self.assertNotIn("--delete", k)
+        for k in komennot[1:]:
+            self.assertIn("route replace", k)
+            self.assertIn("via " + VERKKO["OHJAUS_GW"], k)
+
+    def test_liita_122_reitit_ja_irrotus_kuiva(self):
+        r = self.aja("liita-122.sh", ["--reitit", "--kuiva"], VERKKO)
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        self.assertNotIn("pct set", tuloste)
+        self.assertEqual(tuloste.count("route replace"), 2)
+        # Irrotus tarvitsee vain sillan nimen.
+        r = self.aja("liita-122.sh", ["--irrota", "--kuiva"], {"OHJAUSSILTA": VERKKO["OHJAUSSILTA"]})
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        komennot = [x for x in tuloste.splitlines() if x.startswith("KUIVA + ")]
+        self.assertEqual(len(komennot), 2, komennot)
+        self.assertIn("pct set 122 --delete", komennot[0])
+        self.assertNotIn("net0", komennot[0])
+        self.assertIsNone(re.search(r"^\+ ", tuloste, re.M))
+        r = self.aja("liita-122.sh", ["--irrota", "--kuiva"], {})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("OHJAUSSILTA puuttuu", r.stdout + r.stderr)
+
+    def test_liita_122_parametrivirheet(self):
+        for muutos, viesti in (({"OHJAUSSILTA": "vmbr4"}, "varattu"),
+                               ({"OHJAUSSILTA": "eth0"}, "ei kelpaa"),
+                               ({"OHJAUS_GW": VERKKO["AJO_GW"]}, "ei ole samassa aliverkossa"),
+                               ({"OHJAUS_GW": _osoite(VERKKO["OHJAUS_IP"])}, "sama osoite"),
+                               ({"OHJAUS_IP": _osoite(VERKKO["OHJAUS_IP"])}, "a.b.c.d/nn"),
+                               ({"AJO_IP": VERKKO["OHJAUS_IP"]}, "paallekkain ohjausverkon"),
+                               ({"OHJAUS_IP": _osoite(VERKKO["OHJAUS_IP"]) + "/24"}, "paallekkain ohjausverkon"),
+                               ({"KOHDE_IP": VERKKO["AJO_IP"]}, "ajo- ja kohdeverkko ovat paallekkain"),
+                               ({"KOHDE_IP": _osoite(VERKKO["KOHDE_IP"]) + "/31"}, "peite"),
+                               ({"OHJAUSSILTA": "vmbr9", "ULOSSILTA": "vmbr9"}, "varattu"),
+                               ({"CT_122": "12"}, "CT_122")):
+            with self.subTest(muutos=muutos):
+                r = self.aja("liita-122.sh", ["--kuiva"], dict(VERKKO, **muutos))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(viesti, r.stdout + r.stderr)
+                self.assertNotIn("KUIVA +", r.stdout + r.stderr)
+
     def kirjasto(self, koodi, *argumentit, syote=None):
         """Ajaa yhteiset.sh:n funktion suoraan (ei skriptia, ei --aja-tilaa)."""
         env = {"PATH": self.path, "AIVO_KONTIT_DIR": str(self.kontit), "LANG": "C", "LC_ALL": "C"}
         return subprocess.run([self.bash, "-c", '. "$0"; ' + koodi, str(KANSIO / KIRJASTO), *argumentit],
                               env=env, input=syote, capture_output=True, text=True, timeout=30)
+
+    def test_luontikomennoissa_firewall_0(self):
+        # firewall=1 kytkisi kontin sillaan valisillan fwbr<CT>i<N> ja fwpr-portin kautta.
+        tapaukset = (("luo-ajokontti.sh", ["--ajo", "124"], "KUIVA + pct create"),
+                     ("luo-kohdekontti.sh", ["--kohde", "125"], "KUIVA + pct create"),
+                     ("liita-122.sh", [], "KUIVA + pct set"))
+        for nimi, argumentit, alku in tapaukset:
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, [*argumentit, "--kuiva"], VERKKO)
+                tuloste = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, tuloste[-2000:])
+                komennot = [x for x in tuloste.splitlines() if x.startswith(alku) and "bridge=" in x]
+                self.assertEqual(len(komennot), 1, komennot)
+                self.assertIn("firewall=0", komennot[0])
+                self.assertNotIn("firewall=1", tuloste)
+        for nimi in [*SKRIPTIT, KIRJASTO]:
+            with self.subTest(lahde=nimi):
+                for rivi in (KANSIO / nimi).read_text(encoding="utf-8").splitlines():
+                    if "bridge=" in rivi and re.search(r"pct (create|set)|--net0", rivi):
+                        self.assertIn("firewall=0", rivi)
 
     def test_palomuuri_hylataan(self):
         # tarkista_ei_palomuuria saa asetukset parametrina, joten pct:ta ei kutsuta.
@@ -173,6 +354,17 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
         r = self.kirjasto('printf "%s\\n" fwbr125i0 fwln125i0 fwpr125p0 fwbr1250i0 veth125i0 fwpr12p0 tap125i0 '
                           '| grep -E "$(palomuuriportti_re 125)"')
         self.assertEqual(r.stdout.split(), ["fwbr125i0", "fwln125i0", "fwpr125p0"], r.stderr)
+
+    def test_estotestit_tarkistavat_palomuurin(self):
+        r = self.aja("estotestit.sh", ["--kuiva"], ESTO)
+        tuloste = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, tuloste[-2000:])
+        for ct in (ESTO["AJO_CT"], ESTO["KOHDE_CT"]):
+            self.assertIn("CT%s: firewall=0 ja sillan portit" % ct, tuloste)
+            self.assertIn("vain veth%si0" % ct, tuloste)
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        self.assertIn("firewall=1", teksti)
+        self.assertIn("fwpr${id}p", teksti)
 
     def _pve_puu(self, viittaus=True):
         juuri = Path(self.tmp.name) / "nodes"
@@ -214,6 +406,22 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("300.conf", r.stdout)
 
+    def test_luo_ajoverkko_kayttaa_nullglob_tarkistusta(self):
+        teksti = (KANSIO / "luo-ajoverkko.sh").read_text(encoding="utf-8")
+        self.assertIn('silta_viitattu "$s"', teksti)
+        # Kirjaimellinen glob grepin argumenttina ei saa palata yhteenkaan skriptiin.
+        for nimi in [*SKRIPTIT, KIRJASTO]:
+            with self.subTest(nimi=nimi):
+                for rivi in (KANSIO / nimi).read_text(encoding="utf-8").splitlines():
+                    if re.search(r"\bgrep\b", rivi):
+                        self.assertNotIn("/etc/pve/nodes/*", rivi)
+
+    def test_tuntematon_valitsin_kaatuu(self):
+        for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
+            with self.subTest(nimi=nimi):
+                r = self.aja(nimi, [*argumentit, "--tuntematon", "--kuiva"], ymparisto)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("tuntematon", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

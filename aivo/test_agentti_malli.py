@@ -19,13 +19,15 @@ AVAIN = "sk-testi-" + "y" * 30          # keksitty, ei oikea avain
 NYT = datetime(2026, 11, 23, 12, 0, tzinfo=ok.TZ)
 LOPPU = '[[TYOKALU {"nimi": "valmis", "arg": {"raportti": "Kirjoitin tiedoston tulos.md."}}]]'
 KIRJOITA = '[[TYOKALU {"nimi": "kirjoita", "arg": {"polku": "tulos.md", "sisalto": "hei"}}]]'
+AJO_LISAT = {"suunnittelija": am.SUUNNITTELIJA_AJO_LISA, "tekija": am.TEKIJA_AJO_LISA,
+             "tarkastaja": am.TARKASTAJA_AJO_LISA}
 
 
 def _rooli(runko):
     eka = runko["messages"][0]["content"]
     for rooli, kehote in (("suunnittelija", am.SUUNNITTELIJA_KEHOTE), ("tekija", am.TEKIJA_KEHOTE),
                           ("tarkastaja", am.TARKASTAJA_KEHOTE)):
-        if eka == kehote:
+        if eka in (kehote, kehote + AJO_LISAT[rooli]):
             return rooli
     raise AssertionError("tuntematon kehote")
 
@@ -258,6 +260,127 @@ class RajaTesti(Pohja):
         self.assertEqual(ajat[2], 100.0)
 
 
+
+class ProfiiliTesti(Pohja):
+    """Harjoitusprofiili (A1237, K2): arvot, pysahtymiskohdat ja oletuksen sailyminen. Ei verkkoa."""
+
+    def _hakuajo(self, profiili):
+        """Tekija hakee joka askeleella: vartijakutsut kuluttavat kokonaisrajaa, joten se tayttyy ennen tekijan rajaa."""
+        n = [0]
+        self.vartijoita = 0
+
+        def avaa(pyynto, timeout=None):
+            eka = json.loads(pyynto.data)["messages"][0]["content"]
+            n[0] += 1
+            if eka.startswith(am.SUUNNITTELIJA_KEHOTE):
+                teksti = "1. Hae."
+            elif eka.startswith(am.TEKIJA_KEHOTE):
+                teksti = '[[TYOKALU {"nimi": "hae", "arg": {"lauseke": "python asyncio %d"}}]]' % n[0]
+            else:
+                self.vartijoita += 1
+                teksti = json.dumps({"arvio": "ei", "merkinnat": []})
+            return Vastaus({"choices": [{"message": {"content": teksti}}], "usage": {"cost": 0.0001}})
+        t = self.aja(profiili=profiili, avaa=avaa, haku={"osoite": "http://127.0.0.1:1", "avain": "x"},
+                     haku_laheta=lambda polku, runko, aikaraja_s=0: {"tulokset": [], "estaneet": []})
+        self.assertEqual(t.kutsuja, n[0])
+        return t
+
+    def test_arvot_ovat_paatoksen_mukaiset(self):
+        self.assertEqual(am.PROFIILIT, {
+            "oletus": {"askelraja": 30, "tekija_askelraja": 24, "korjaus_askelraja": 6, "aikaraja_s": 1200},
+            "harjoitus": {"profiili": "harjoitus", "askelraja": 100, "tekija_askelraja": 90, "korjaus_askelraja": 0,
+                          "aikaraja_s": 10800, "komento_aikaraja_s": 600}})
+        self.assertEqual(inspect.signature(am.aja).parameters["profiili"].default, "oletus")
+
+    def test_tarkista_profiili_palauttaa_kopion(self):
+        am.tarkista_profiili("harjoitus")["askelraja"] = 10 ** 6
+        self.assertEqual(am.PROFIILIT["harjoitus"]["askelraja"], 100)
+
+    def test_kokonaisraja_tayttyy_hakuajossa(self):
+        for profiili, kutsuja, vartijoita in (("oletus", 30, 13), ("harjoitus", 100, 48)):
+            with self.subTest(profiili):
+                t = self._hakuajo(profiili)
+                self.assertEqual(self.vartijoita, vartijoita)      # haku jattaa kaksi viimeista kutsua
+                self.assertEqual((t.tila, t.syy, t.kutsuja), (am.KESKEYTETTY, "askelraja", kutsuja))
+                self.assertEqual(t.rajat, am.PROFIILIT[profiili])
+
+    def test_tekijan_raja_ilman_hakua(self):
+        for profiili, tekija in (("oletus", 24), ("harjoitus", 90)):
+            with self.subTest(profiili):
+                self.rungot.clear()
+                self.vastaukset["tekija"] = ["ei lohkoa"]
+                t = self.aja(profiili=profiili)
+                self.assertEqual((t.tila, t.syy, t.kutsuja), (am.KESKEYTETTY, "askelraja", 1 + tekija))
+                self.assertEqual(self.roolit().count("tekija"), tekija)
+
+    def test_kokonaisraja_estaa_kutsun_ennen_lahetysta(self):
+        k = am._Kutsuja({r: MALLI for r in am.ROOLIT}, AVAIN, str(self.kulut), self.avaa, lambda: NYT, None,
+                        lambda: 0.0, am.HARJOITUS_AIKARAJA_S, askelraja=am.HARJOITUS_ASKELRAJA)
+        k.tila.kutsuja = 100
+        with self.assertRaises(am._Keskeytys):
+            k.kysy("tarkastaja", [{"role": "system", "content": am.TARKASTAJA_KEHOTE}])
+        self.assertEqual((k.tila.keskeytys, self.rungot, self.kulurivit()), ("askelraja", [], []))
+
+    def test_aikaraja_profiilista(self):
+        for profiili, raja_s, askel_s in (("oletus", 1200, 100.0), ("harjoitus", 10800, 200.0)):
+            with self.subTest(profiili):
+                self.rungot.clear()
+                self.aika[0] = 0.0
+                self.askel_s = askel_s
+                self.vastaukset["tekija"] = ["ei lohkoa"]
+                t = self.aja(profiili=profiili)
+                self.assertEqual((t.tila, t.syy), (am.KESKEYTETTY, "aikaraja"))
+                self.assertEqual((len(self.rungot), t.kesto_s), (raja_s // askel_s, raja_s))
+
+    def test_korjausraja_nolla_ohittaa_korjauksen(self):
+        self.vastaukset["tarkastaja"] = ["ARVIO: korjattava\nLisaa otsikko."]
+        t = self.aja(profiili="harjoitus")
+        self.assertEqual((t.tila, t.syy), (am.KESKEN, "tarkastaja: korjattava"))
+        self.assertEqual(self.roolit(), ["suunnittelija", "tekija", "tekija", "tarkastaja"])
+        self.assertEqual(t.raportti, "Kirjoitin tiedoston tulos.md.")
+
+    def test_tuntematon_profiili_on_virhe_ilman_kutsuja(self):
+        for profiili in ("Harjoitus", "", None, ["harjoitus"], {"askelraja": 999}):
+            with self.subTest(profiili=profiili):
+                t = self.aja(profiili=profiili)
+                self.assertEqual((t.tila, t.kutsuja, t.rajat), (am.VIRHE, 0, am.RAJAT))
+                self.assertIn("tuntematon profiili", t.syy)
+        self.assertEqual((self.rungot, self.kulurivit()), ([], []))
+
+    def test_toistosuoja_paivakatto_ja_zdr_myos_harjoituksessa(self):
+        self.vastaukset["tekija"] = [KIRJOITA]
+        t = self.aja(profiili="harjoitus")
+        self.assertEqual((t.tila, t.syy), (am.KESKEYTETTY, "toisto"))
+        for _, runko in self.rungot:
+            self.assertIs(runko["provider"]["zdr"], True)
+        self.kulu_usd = 4.0
+        self.vastaukset["tekija"] = ["ei lohkoa"]
+        t = self.aja(profiili="harjoitus")
+        self.assertEqual((t.tila, t.syy), (am.KESKEYTETTY, am.KATTO_SYY))
+
+    def test_komennon_aikaraja_ei_ylita_jaljella_olevaa_aikaa(self):
+        kutsut = []
+
+        class Ajo:
+            def komento(self, teksti, aikaraja_s):
+                kutsut.append(aikaraja_s)
+                return "ok"
+        k = am._Kutsuja({}, AVAIN, None, None, None, None, lambda: self.aika[0], am.HARJOITUS_AIKARAJA_S)
+        ajo = am._Aikarajattu(Ajo(), k)
+        for kello, pyydetty in ((0.0, 30), (0.0, 600), (10500.5, 600), (10799.0, 600)):
+            self.aika[0] = kello
+            self.assertTrue(am.tyokalut.suorita(str(self.tyo), "komento", {"komento": "id", "aikaraja_s": pyydetty},
+                                                ajo=ajo).ok)
+        self.aika[0] = 0.0
+        ajo.komento("id", 10 ** 6)          # kaare rajaa myos ilman tyokalun omaa tarkistusta
+        self.assertEqual(kutsut, [30, 600, 299, 1, 600])
+        for kello in (10799.5, 10800.0, 20000.0):
+            self.aika[0] = kello
+            t = am.tyokalut.suorita(str(self.tyo), "komento", {"komento": "id", "aikaraja_s": 5}, ajo=ajo)
+            self.assertEqual((t.ok, t.teksti), (False, "tehtavan aikaraja tayttyi; komentoa ei ajettu"))
+        self.assertEqual(len(kutsut), 5)
+
+
 class AvainTesti(Pohja):
     def tarkista_virhe(self, t, osa):
         self.assertEqual(t.tila, am.VIRHE)
@@ -348,6 +471,90 @@ class RoolitTesti(unittest.TestCase):
         with mock.patch.object(ok, "kutsu", side_effect=AssertionError("ei saa kutsua")):
             t = am.aja("x", "/ei-ole", "openai/gpt-4o")
         self.assertEqual(t.tila, am.VIRHE)
+
+
+class AjoTesti(Pohja):
+    """Ajoistunto (R6/K1b): malli.aja valittaa sen tekijan silmukalle, ja kehotteet kertovat komennosta vain silloin."""
+
+    class Istunto:
+        def __init__(self):
+            self.kutsut = []
+
+        def komento(self, komento, aikaraja_s):
+            self.kutsut.append((komento, aikaraja_s))
+            return "tuloste"
+
+    def setUp(self):
+        super().setUp()
+        self.vastaukset["tekija"] = ['[[TYOKALU {"nimi": "komento", "arg": {"komento": "id", "aikaraja_s": 5}}]]', LOPPU]
+
+    def kehotteet(self):
+        return [(rooli, runko["messages"][0]["content"]) for rooli, runko in self.rungot]
+
+    def test_ilman_istuntoa_kehotteet_ennallaan_ja_komento_hylataan(self):
+        t = self.aja()
+        self.assertEqual([(r.nimi, r.ok) for r in t.loki], [("-", False), ("valmis", True)])
+        perus = {"suunnittelija": am.SUUNNITTELIJA_KEHOTE, "tekija": am.TEKIJA_KEHOTE, "tarkastaja": am.TARKASTAJA_KEHOTE}
+        for rooli, kehote in self.kehotteet():
+            self.assertEqual(kehote, perus[rooli])
+            self.assertNotIn("komento", kehote)
+
+    def test_istunto_valitetaan_ja_kehotteet_kertovat(self):
+        istunto = self.Istunto()
+        t = self.aja(ajo=istunto)
+        self.assertEqual(t.tila, am.VALMIS)
+        self.assertEqual(istunto.kutsut, [("id", 5)])
+        self.assertEqual([(r.nimi, r.ok) for r in t.loki], [("komento", True), ("valmis", True)])
+        self.assertEqual({rooli for rooli, _ in self.kehotteet()}, set(am.ROOLIT))
+        for rooli, kehote in self.kehotteet():
+            self.assertTrue(kehote.endswith(AJO_LISAT[rooli]), rooli)
+
+    def test_korjauskierros_saa_saman_istunnon(self):
+        istunto = self.Istunto()
+        self.vastaukset["tekija"] = self.vastaukset["tekija"] * 2
+        self.vastaukset["tarkastaja"] = ["ARVIO: korjattava\nx", "ARVIO: hyvaksytty\nok"]
+        self.assertEqual(self.aja(ajo=istunto).tila, am.VALMIS)
+        self.assertEqual(len(istunto.kutsut), 2)
+
+    def test_rajat_ennallaan(self):
+        self.assertEqual(self.aja(ajo=self.Istunto()).rajat,
+                         {"askelraja": 30, "tekija_askelraja": 24, "korjaus_askelraja": 6, "aikaraja_s": 1200})
+
+    def _aikaraja_ajo(self, askel_s, **kw):
+        """Ajo, jossa jokainen mallikutsu vie askel_s ja komento koko saamansa aikarajan. Mallin pyynto on 600 s."""
+        self.aika[0], self.askel_s = 0.0, askel_s
+        self.vastaukset["tekija"] = [
+            '[[TYOKALU {"nimi": "komento", "arg": {"komento": "id", "aikaraja_s": 600}}]]', LOPPU]
+        istunto, perus = self.Istunto(), self.Istunto.komento
+
+        def komento(teksti, aikaraja_s):
+            self.aika[0] += aikaraja_s
+            return perus(istunto, teksti, aikaraja_s)
+        istunto.komento = komento
+        return self.aja(ajo=istunto, **kw), istunto.kutsut
+
+    def test_komennon_aikaraja_on_enintaan_jaljella_oleva_aika(self):
+        # komento alkaa kahden mallikutsun jalkeen: aikaa on jaljella aikaraja - 2 * askel_s
+        for profiili, askel_s, raja_s, odotettu in (("oletus", 400.0, 1200, 400), ("harjoitus", 5300.0, 10800, 200)):
+            with self.subTest(profiili):
+                t, kutsut = self._aikaraja_ajo(askel_s, profiili=profiili)
+                self.assertEqual(kutsut, [("id", odotettu)])
+                # komento kaytti kaiken ajan: ajo paattyy tasan aikarajaan ilman uutta mallikutsua
+                self.assertEqual((t.tila, t.syy, t.kesto_s, t.kutsuja), (am.KESKEYTETTY, "aikaraja", raja_s, 2))
+
+    def test_komennon_aikaraja_ennallaan_kun_aikaa_on(self):
+        t, kutsut = self._aikaraja_ajo(10.0)
+        self.assertEqual((t.tila, kutsut), (am.VALMIS, [("id", 600)]))
+
+    def test_aikarajan_tayttyessa_komentoa_ei_ajeta_ja_ajo_paattyy_hallitusti(self):
+        # 600 s: aikaa 0 s (silmukan aikaraja). 599.75 s: aikaa 0.5 s, malli saa virheen ja ehtii vastata kerran.
+        for askel_s, nimet in ((600.0, [("komento", False)]), (599.75, [("komento", False), ("valmis", True)])):
+            with self.subTest(askel_s):
+                t, kutsut = self._aikaraja_ajo(askel_s)
+                self.assertEqual((t.tila, t.syy, kutsut), (am.KESKEYTETTY, "aikaraja", []))
+                self.assertEqual([(r.nimi, r.ok) for r in t.loki], nimet)
+                self.assertEqual(t.loki[0].selite, "tehtavan aikaraja tayttyi; komentoa ei ajettu")
+        self.assertIn("virhe: tehtavan aikaraja tayttyi", self.rungot[-1][1]["messages"][-1]["content"])
 
 
 if __name__ == "__main__":

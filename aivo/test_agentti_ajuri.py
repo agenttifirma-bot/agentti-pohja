@@ -447,6 +447,73 @@ class AjoTesti(Kansiot):
         self.assertEqual(t["mallit"], {r: MALLI for r in am.ROOLIT})
 
 
+
+class ProfiiliTesti(Kansiot):
+    """Rajaprofiili (A1237, K2): palvelun asetus, ei pyynnon eika ympariston."""
+
+    def _timeout(self, **kw):
+        self.laskuri = getattr(self, "laskuri", 0) + 1
+        self.jonoon("%012x" % self.laskuri)
+        with mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch.object(aj.subprocess, "run", side_effect=aj.subprocess.TimeoutExpired("x", 1)) as run:
+            t = aj.aja_seuraava(self.perus, MALLI, **kw)
+        return run.call_args, t
+
+    def test_prosessin_aikaraja_profiilista(self):
+        self.assertEqual((aj.prosessin_aikaraja(), aj.prosessin_aikaraja("harjoitus")), (1260, 3 * 3600 + 60))
+        for profiili, raja in (("oletus", 1260), ("harjoitus", 10860)):
+            for annettu, odotettu in ((None, raja), (10 ** 9, raja), (5, 5)):
+                with self.subTest(profiili=profiili, annettu=annettu):
+                    kutsu, t = self._timeout(profiili=profiili, aikaraja_s=annettu)
+                    self.assertEqual(kutsu.kwargs["timeout"], odotettu)
+                    self.assertEqual(t["rajat"], am.PROFIILIT[profiili])
+
+    def test_lapsi_saa_profiilin_vain_kun_se_ei_ole_oletus(self):
+        self.assertNotIn("--profiili", self._timeout()[0].args[0])
+        self.assertEqual(self._timeout(profiili="harjoitus")[0].args[0][-2:], ["--profiili", "harjoitus"])
+
+    def test_ymparisto_ei_vaihda_profiilia_eika_nosta_rajoja(self):
+        arvot = {n: "harjoitus" for n in ("AIVO_PROFIILI", "AIVO_AGENTTI_PROFIILI", "PROFIILI")}
+        arvot.update({n: "999999" for n in ("AIKARAJA_S", "PROSESSIN_AIKARAJA_S", "ASKELRAJA")})
+        with mock.patch.dict(os.environ, arvot), mock.patch.object(aj, "palvelu", return_value=0) as palvelu:
+            self.assertEqual(aj.main(["palvelu", "--perus", self.perus, "--roolit", MALLI]), 0)
+            self.assertEqual(palvelu.call_args.kwargs["profiili"], "oletus")
+            kutsu, t = self._timeout()
+        self.assertEqual((kutsu.kwargs["timeout"], t["rajat"]), (1260, am.RAJAT))
+
+    def test_pyynto_ei_voi_valita_profiilia(self):
+        with self.assertRaises(aj.SyoteVirhe):
+            aj.tarkista_syote({"versio": 1, "teksti": "x", "profiili": "harjoitus"})
+
+    def test_palvelu_valittaa_profiilin(self):
+        with mock.patch.object(aj, "palvelu", return_value=0) as palvelu:
+            aj.main(["palvelu", "--perus", self.perus, "--roolit", MALLI, "--profiili", "harjoitus"])
+        self.assertEqual(palvelu.call_args.kwargs["profiili"], "harjoitus")
+        with mock.patch.object(aj, "aja_seuraava", return_value={}) as ajo:
+            aj.palvelu(self.perus, MALLI, kierroksia=1, kulutila=self.kulutila(), profiili="harjoitus")
+        self.assertEqual(ajo.call_args.kwargs["profiili"], "harjoitus")
+
+    def test_tuntematon_profiili_hylataan_ennen_kasittelya(self):
+        self.jonoon(T1)
+        with self.assertRaises(am.AgenttiVirhe):
+            aj.aja_seuraava(self.perus, MALLI, profiili="rajaton")
+        with self.assertRaises(am.AgenttiVirhe):
+            aj.palvelu(self.perus, MALLI, kierroksia=1, kulutila=self.kulutila(), profiili="rajaton")
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            aj.main(["palvelu", "--roolit", MALLI, "--profiili", "rajaton"])
+        self.assertTrue(os.path.exists(self.p(aj.JONO, T1 + ".json")))
+
+    def test_oikea_aliprosessi_harjoitusprofiililla(self):
+        if os.path.lexists(am.OLETUS_AVAIN):
+            self.skipTest("palvelimella on oikea avaintiedosto")
+        self.jonoon(T1)
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            aj.aja_seuraava(self.perus, MALLI, profiili="harjoitus")
+        t = self.tulos(T1)
+        self.assertIn("avain", t["syy"])
+        self.assertEqual((t["kutsuja"], t["rajat"]), (0, am.PROFIILIT["harjoitus"]))
+
+
 class LapsiTesti(Pohja):
     def test_lapsi_ajaa_agentin_korvikemallilla(self):
         syote = io.StringIO(json.dumps({"teksti": "Kirjoita tiedosto tulos.md."}))
