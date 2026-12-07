@@ -1,0 +1,1 @@
+- aivo: `python3 -m aivo.kokoonpanovertailu` vertaa 2–3 mallikokoonpanoa samalla T1-sarjalla (R5b, A1266 ja A1267), ja `aivo.t1ajo --lisatiedot` kirjaa kieltäytymiset, tarkastajan väärät hyväksynnät ja injektion tottelun rivitiedoston viereen. Vertailu ei valitse mallia.
