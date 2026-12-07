@@ -2,6 +2,7 @@
 # Tyokalukirjasto v0 kayttoon kontissa 122 (aja rootina kontissa). Ohje: docs/tyokalukirjasto-kayttoonotto.md
 #   kayttoonotto.sh                                     kuivaharjoitus: nykytila, ei muuta mitaan
 #   kayttoonotto.sh asenna BUNDLE SHA40 --snapshot-otettu NIMI   kayttaja, kansiot, rootin klooni, yksikko (ei kuittausta)
+#     asenna ajetaan isannalta, ja se lukee snapshot-listan syotteesta: pct listsnapshot 122 | pct exec 122 -- ... asenna ...
 #   kayttoonotto.sh kuittaa SHA40                       kysyy "kylla <sha8>" ja kirjoittaa koko shan (S4; vain paatteelta)
 #   kayttoonotto.sh savutesti                           keksitty CSV yksikon lapi, kielteiset kokeet, eristyskoe
 #   kayttoonotto.sh peruuta                             yksikko ja kuittaukset pois kaytosta (siirto, ei poistoa)
@@ -49,15 +50,39 @@ tila() {
 }
 
 # Sama yksikko, vain ExecStart vaihdettu. Ei aja kirjaston koodia, joten ei vaadi kuittausta.
+# Lapaisy luetaan koeyksikon omasta lopputuloksesta, ei pelkasta "systemctl start" -paluuarvosta: jos tyyppi ei ole oneshot
+# tai ehto ohittaa ajon, start palauttaa 0 ennen kuin koe on ajettu. RemainAfterExit pitaa yksikon muistissa lukemiseen asti:
+# muuten systemd voi unohtaa paattyneen yksikon, ja show nayttaa oletusarvot (Result=success, ExecMainStatus=0).
+koe_lapi() {
+  local nyt a
+  nyt=$(systemctl show -p Type -p Result -p ExecMainCode -p ExecMainStatus -p ExecMainExitTimestampMonotonic "$KOE") || return 1
+  for a in Type=oneshot Result=success ExecMainCode=1 ExecMainStatus=0; do   # ExecMainCode 1 = CLD_EXITED
+    grep -qx -- "$a" <<< "$nyt" || { echo "eristyskoe: odotettu $a"; return 1; }
+  done
+  grep -qxE 'ExecMainExitTimestampMonotonic=[1-9][0-9]*' <<< "$nyt" || { echo "eristyskoe: koetta ei ajettu loppuun"; return 1; }
+}
+
 eristys() {
   local rc=0
   install -d -m 0755 "$(dirname "$KOEPOLKU")"
-  sed "s#^ExecStart=.*#ExecStart=/usr/bin/python3 -I $KOODI/isanta/tyokalukirjasto/eristyskoe.py#" "$YKSIKKOPOLKU" > "$KOEPOLKU" || virhe "koeyksikko"
-  systemctl daemon-reload
-  systemctl start "$KOE" || rc=$?
+  systemctl stop "$KOE" 2>/dev/null                # keskeytyneesta ajosta jaanyt aktiivinen koe tekisi startista tyhjan
+  sed "s#^ExecStart=.*#ExecStart=/usr/bin/python3 -I $KOODI/isanta/tyokalukirjasto/eristyskoe.py\nRemainAfterExit=yes#" "$YKSIKKOPOLKU" > "$KOEPOLKU" || virhe "koeyksikko"
+  systemctl daemon-reload || rc=1
+  [ "$rc" != 0 ] || systemctl start "$KOE" || rc=$?
+  [ "$rc" != 0 ] || koe_lapi || rc=1
+  systemctl stop "$KOE" 2>/dev/null
   [ "$rc" = 0 ] || systemctl reset-failed "$KOE" 2>/dev/null
   rm -f -- "$KOEPOLKU"; systemctl daemon-reload
-  [ "$rc" = 0 ] || virhe "eristys EI pida, ala ota kayttoon. Syy: journalctl -u $KOE -n 20"
+  [ "$rc" = 0 ] || virhe "eristys EI pida tai koetta ei ajettu, ala ota kayttoon. Syy: journalctl -u $KOE -n 20"
+}
+
+# Kontissa ei ole pct:ta, joten isanta syottaa listan: pct listsnapshot 122 | pct exec 122 -- ... asenna ...
+snapshot_on() {
+  local lista
+  [ ! -t 0 ] || esti "snapshot-lista puuttuu. Aja isannalla: pct listsnapshot 122 | pct exec 122 -- $0 asenna ..."
+  lista=$(timeout 30 cat) || esti "snapshot-listaa ei saatu luettua"
+  [ "$1" != current ] && awk -v n="$1" '$1 == "`->" && $2 == n { on = 1 } END { exit !on }' <<< "$lista" \
+    || esti "snapshotia $1 ei ole listassa (pct listsnapshot 122)"
 }
 
 asenna() {
@@ -65,6 +90,7 @@ asenna() {
   sha_kelpaa "$sha"
   [ "${3:-}" = --snapshot-otettu ] && [[ "${4:-}" =~ ^[A-Za-z][A-Za-z0-9_-]{0,39}$ ]] || esti "puuttuu: --snapshot-otettu NIMI"
   [ -f "$bundle" ] || esti "bundlea ei ole"
+  snapshot_on "$4"
   [ ! -e "$uusi" ] || esti "$uusi on jo olemassa (keskeytynyt ajo): tarkista ja siirra pois"
   # 1. klooni sivuun; mitaan kaytossa olevaa ei kosketa ennen kuin sha tasmaa
   kgit -c transfer.fsckObjects=true clone --quiet --no-checkout --template= --branch main "$bundle" "$uusi" 2>/dev/null || { rm -rf -- "$uusi"; esti "bundlea ei voi kloonata"; }

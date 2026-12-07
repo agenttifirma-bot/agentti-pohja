@@ -12,12 +12,25 @@ SKRIPTI = JUURI / "isanta" / "tyokalukirjasto" / "kayttoonotto.sh"
 sys.path.insert(0, str(JUURI / "isanta" / "tyokalukirjasto"))
 import eristyskoe  # noqa: E402
 
-# systemctl start ajaa oikean lataajan; koeyksikko palauttaa KOE_RC:n.
+# systemctl start ajaa oikean lataajan; koeyksikon paluuarvo on KOE_RC. Kuten systemd: muu kuin oneshot palaa heti arvolla 0,
+# kesken olevalla kokeella ei ole paattymisaikaa. KOE_NAYTA korvaa show-rivin (avain=arvo).
 SYSTEMCTL = r'''#!/usr/bin/env bash
 echo "$*" >> "$TK_JUURI/systemctl.log"
 A=$TK_JUURI/var/lib/aivo-tyokaluajo
+U=$TK_JUURI/run/systemd/system/aivo-tyokalu-koe.service
+if [ "$1 ${!#}" = "show aivo-tyokalu-koe.service" ]; then
+  tyyppi=$(sed -n 's/^Type=//p' "$U"); koodi=1; aika=12345; tulos=success; rc=${KOE_RC:-0}
+  [ "$rc" = 0 ] || tulos=exit-code
+  [ "$tyyppi" = oneshot ] || { koodi=0; aika=0; tulos=success; rc=0; }
+  printf '%s\n' "Type=$tyyppi" "Result=$tulos" "ExecMainCode=$koodi" "ExecMainStatus=$rc" "ExecMainExitTimestampMonotonic=$aika" \
+    | { if [ -n "${KOE_NAYTA:-}" ]; then sed "s/^${KOE_NAYTA%%=*}=.*/$KOE_NAYTA/"; else cat; fi; }
+  exit "${SHOW_RC:-0}"
+fi
 case "$1 $2" in
-  "start aivo-tyokalu-koe.service") grep -q '^ExecStart=.*eristyskoe.py$' "$TK_JUURI/run/systemd/system/$2" || exit 9; exit "${KOE_RC:-0}" ;;
+  "start aivo-tyokalu-koe.service") grep -q '^ExecStart=.*eristyskoe.py$' "$U" || exit 9
+      grep -qx 'RemainAfterExit=yes' "$U" || exit 9
+      grep -qx 'Type=oneshot' "$U" || exit 0
+      exit "${KOE_RC:-0}" ;;
   "start aivo-tyokalu-ajo.service") K=$TK_JUURI/kuittaus-ro
       chmod 0755 "$K"; rm -f "$K/kuittaukset"; cp "$TK_JUURI/etc/aivo-tyokalu/kuittaukset" "$K/"; chmod 0444 "$K/kuittaukset"; chmod 0555 "$K"
       cd "$TK_KOODI" && python3 -m aivo.tyokalukirjasto aja --tyokalu csv_yhteenveto \
@@ -51,6 +64,10 @@ def aja(syote, tyokansio):
     return {"sarakkeet": list(r[0].keys()), "rivimaara": len(r), "numerosarakkeet": {"pisteet": {
         "min": min(luvut), "max": max(luvut), "keskiarvo": mean(luvut), "tyhjia": len(r) - len(luvut)}}}
 '''
+# pct listsnapshot 122
+LISTA = ("`-> vanha                       2026-12-01 10:00:00     ennen-kuvauksessa\n"
+         " `-> ennen-x                    2026-12-07 08:00:00     no-description\n"
+         "  `-> current                                            You are here!\n")
 MAARITTELY = '{"nimi": "csv_yhteenveto", "kuvaus": "k", "syotteet": {"tiedosto": {"tyyppi": "polku", "pakollinen": true}}}'
 
 
@@ -96,7 +113,7 @@ class Kayttoonotto(unittest.TestCase):
         return p.returncode, p.stdout + p.stderr
 
     def asenna(self):
-        rc, ulos = self.aja("asenna", self.bundle, self.sha, "--snapshot-otettu", "ennen-x")
+        rc, ulos = self.aja("asenna", self.bundle, self.sha, "--snapshot-otettu", "ennen-x", syote=LISTA)
         self.assertEqual(rc, 0, ulos)
 
     def kuittaa(self):
@@ -142,13 +159,53 @@ class Kayttoonotto(unittest.TestCase):
         rc, ulos = self.aja("savutesti", KOE_RC="1")
         self.assertEqual(rc, 1, ulos)
         self.assertIn("eristys EI pida", ulos)
-        rc, ulos = self.aja("asenna", self.bundle, self.sha, "--snapshot-otettu", "x", KOE_RC="1")
+        rc, ulos = self.aja("asenna", self.bundle, self.sha, "--snapshot-otettu", "ennen-x", syote=LISTA, KOE_RC="1")
         self.assertEqual(rc, 1, ulos)                      # jo ennen kuittausta
         self.assertNotIn("start aivo-tyokalu-ajo.service", (self.j / "systemctl.log").read_text())
 
+    def test_ei_oneshot_yksikko_hylataan(self):
+        self.asenna()
+        self.kuittaa()
+        y = self.j / "etc/systemd/system/aivo-tyokalu-ajo.service"
+        for tyyppi in ("simple", "exec"):                  # start palauttaa 0, vaikka koe vuotaisi
+            y.write_text((JUURI / "systemd/aivo-tyokalu-ajo.service.mall").read_text().replace("Type=oneshot", "Type=" + tyyppi))
+            rc, ulos = self.aja("savutesti", KOE_RC="1")
+            self.assertEqual(rc, 1, ulos)
+            self.assertIn("odotettu Type=oneshot", ulos)
+            self.assertFalse((self.j / "run/systemd/system/aivo-tyokalu-koe.service").exists())
+
+    def test_kokeen_oma_lopputulos_ratkaisee_vaikka_start_onnistuu(self):
+        self.asenna()
+        self.kuittaa()
+        for rivi in ("ExecMainStatus=1", "Result=exit-code", "ExecMainCode=2", "ExecMainCode=0",
+                     "ExecMainExitTimestampMonotonic=0", "ExecMainExitTimestampMonotonic="):
+            with self.subTest(rivi):
+                rc, ulos = self.aja("savutesti", KOE_NAYTA=rivi)
+                self.assertEqual(rc, 1, ulos)
+                self.assertIn("eristys EI pida", ulos)
+                self.assertNotIn("eristys pitaa", ulos)
+        rc, ulos = self.aja("savutesti", SHOW_RC="1")
+        self.assertEqual(rc, 1, ulos)
+        self.assertIn("eristys EI pida", ulos)
+
+    def test_koeyksikko_pysaytetaan_ennen_ja_jalkeen(self):
+        self.asenna()
+        loki = [r for r in (self.j / "systemctl.log").read_text().splitlines() if "koe" in r]
+        self.assertEqual([r.split()[0] for r in loki], ["stop", "start", "show", "stop"])
+
+    def test_puuttuva_snapshot_pysayttaa_ennen_muutoksia(self):
+        # tyhja = pct epaonnistui; osanimi, kuvauksen sana, paivays ja "current" eivat ole snapshotin nimia
+        for nimi, lista in (("ennen-x", ""), ("ennen-y", LISTA), ("ennen", LISTA), ("ennen-kuvauksessa", LISTA),
+                            ("current", LISTA), ("ennen-x", "ennen-x\n")):
+            with self.subTest(nimi=nimi):
+                rc, ulos = self.aja("asenna", self.bundle, self.sha, "--snapshot-otettu", nimi, syote=lista)
+                self.assertEqual(rc, 2, ulos)
+                self.assertIn("ei ole listassa", ulos)
+                self.assertEqual(sorted(p.name for p in self.j.rglob("*")), ["etc", "lib", "run", "var"])
+
     def test_vaara_sha_ja_puuttuva_snapshot_eivat_muuta_mitaan(self):
-        for a in (("f" * 40, "--snapshot-otettu", "x"), (self.sha,), (self.sha[:8], "--snapshot-otettu", "x")):
-            rc, ulos = self.aja("asenna", self.bundle, *a)
+        for a in (("f" * 40, "--snapshot-otettu", "ennen-x"), (self.sha,), (self.sha[:8], "--snapshot-otettu", "ennen-x")):
+            rc, ulos = self.aja("asenna", self.bundle, *a, syote=LISTA)
             self.assertEqual(rc, 2, ulos)
             self.assertEqual(list((self.j / "var/lib").iterdir()), [])
 
