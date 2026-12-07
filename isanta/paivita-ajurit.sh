@@ -288,7 +288,7 @@ aja_testit() {                          # set -o pipefail: tee/tail ei peita tes
     fi
     info "testit: $(nimi "$k") ($mods) kayttajana ${TESTIKAYTTAJA:-$(id -un)}"
     ( cd "$kopio" && ${etuliite[@]+"${etuliite[@]}"} env -i HOME="$kopio" PATH="$PATH" LC_ALL=C.UTF-8 \
-        $PYTHON -B -m unittest $mods ) 2>&1 | tee "$T/testi-$k.log" | tail -n 4
+        $PYTHON -B -m unittest $mods ) 2>&1 </dev/null 7>&- 8>&- 9>&- | tee "$T/testi-$k.log" | tail -n 4
     rc=${PIPESTATUS[0]}
     if [ "$rc" != 0 ]; then
       grep -E '^(FAIL|ERROR):' "$T/testi-$k.log" | head -5
@@ -315,13 +315,15 @@ odota_hiljaisuutta() {
 # Ajaa komennon hakemistossa $1 palvelukayttajana (TESTIKAYTTAJA, runuser + env -i), ei rootina: savutesti suorittaa
 # vaihdetun uuden koodin (import ja `yojono tila`), joten sita ei saa ajaa root-oikeuksin. Ilman TESTIKAYTTAJAa
 # (vain testit, ei-root-ajo) komento ajetaan nykyisena kayttajana.
+# Agenttikoodi ei peri rootin paatetta (0, 7, 8) eika lukkoa (9). Sulkeminen on alikuoren perassa eika funktiokutsussa: kutsussa se
+# sulkisi kuvaajat myos paaskriptilta, ja signaalin kasittelijan (suojaa_lopetus) loppurivi katoaisi. Sama aja_testit-funktiossa.
 aja_kayttajana() {                      # $1 = hakemisto, loput = komento
   local hakem=$1 koti; shift
   if [ -n "$TESTIKAYTTAJA" ]; then
     koti=$(getent passwd "$TESTIKAYTTAJA" | cut -d: -f6); [ -d "${koti:-}" ] || koti=/nonexistent
-    ( cd "$hakem" && runuser -u "$TESTIKAYTTAJA" -- env -i HOME="$koti" PATH="$PATH" LC_ALL=C.UTF-8 "$@" )
+    ( cd "$hakem" && runuser -u "$TESTIKAYTTAJA" -- env -i HOME="$koti" PATH="$PATH" LC_ALL=C.UTF-8 "$@" ) </dev/null 7>&- 8>&- 9>&-
   else
-    ( cd "$hakem" && "$@" )
+    ( cd "$hakem" && "$@" ) </dev/null 7>&- 8>&- 9>&-
   fi
 }
 
@@ -429,7 +431,7 @@ paa() {
       *) echo "tuntematon valinta: $1" >&2; exit 2 ;;
     esac; shift
   done
-  exec 8>&1 7>&2                        # paatteen tuloste talteen (suojaa_lopetus)
+  exec 8>&1 7>&2                        # paatteen tuloste talteen (suojaa_lopetus); suljetaan agenttikoodilta (aja_kayttajana, aja_testit)
   trap 'keskeytys' INT TERM HUP PIPE
   trap 'poistuessa' EXIT
   mkdir -p "$(dirname "$LUKKO")" 2>/dev/null

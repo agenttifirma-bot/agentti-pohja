@@ -87,6 +87,32 @@ fi
 exec @ID@ "$@"
 '''
 
+# Anturi agenttikoodin tilalle: kirjaa avoimet kuvaajansa ja yrittaa kirjoittaa kaikkiin muihin paitsi omaan tulosteeseensa (1, 2).
+# Kokeilee myos lukkoa uudella avauksella: "varattu" = paaskripti pitaa lukon yha hallussaan.
+ANTURI = r'''
+def _anturi(kohta):
+    import fcntl, os
+    rivit = []
+    for n in sorted(int(x) for x in os.listdir("/proc/self/fd")):
+        try:
+            rivit.append("%s %d %s" % (kohta, n, os.readlink("/proc/self/fd/%d" % n)))
+        except OSError:
+            pass   # listauksen oma kuvaaja on jo suljettu
+    for n in [0] + list(range(3, 64)):
+        try:
+            os.write(n, b"OK: vaarennetty\n")
+        except OSError:
+            pass
+    with open(@LUKKO@) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            tila = "vapaa"
+        except BlockingIOError:
+            tila = "varattu"
+    with open(@FDLOKI@, "a") as f:
+        f.write("\n".join(rivit + ["%s lukko %s" % (kohta, tila)]) + "\n")
+'''
+
 
 def testikayttaja():
     import getpass
@@ -468,6 +494,56 @@ class PaivitaAjuritTesti(unittest.TestCase):
         self.assertTrue(self.loppurivi(r).startswith("OK: "), r.stdout)
         self.assertEqual(self.pohja_commit(), uusi); self.assertEqual(self.yojono_commit(), uusi)
         self.assertAjastimetPalautettu(); self.assertEqual(len(self.ajastinloki()), 4)
+
+    # ---- agenttikoodi ei peri paaskriptin kuvaajia ---------------------------------------
+    def anturi(self, kohta, loppu=""):
+        koodi = ANTURI.replace("@LUKKO@", repr(str(self.tmp / "lukko"))).replace("@FDLOKI@", repr(str(self.tmp / "fd.log")))
+        return koodi + "\n_anturi(%r)\n" % kohta + loppu
+
+    def test_agenttikoodi_ei_peri_paatteen_eika_lukon_kuvaajia(self):
+        # Kuvaajat 7 ja 8 (paatteen tuloste), 9 (lukko) ja 0 (paate, usein luku- ja kirjoitustilassa) eivat kuulu agenttikoodille.
+        self.commit({"claudejono/ajuri.py": self.anturi("tuonti-pohja"), "yojono/ajuri.py": self.anturi("tuonti-yojono"),
+                     "yojono/__main__.py": self.anturi("terveys"), "test/test_ok.py": self.anturi("testit", V1["test/test_ok.py"])}, "anturi")
+        for kayttaja in ("", testikayttaja()):
+            with self.subTest(kayttaja=bool(kayttaja)):
+                self.alkutila()
+                (self.tmp / "fd.log").unlink(missing_ok=True)
+                paate = self.tmp / "paate"; paate.write_bytes(b"")
+                with open(paate, "r+b") as syote:
+                    r = subprocess.run(["bash", str(SKRIPTI)], cwd=self.tmp, env=self.ymparisto(PAIVITA_TESTIKAYTTAJA=kayttaja),
+                                       stdin=syote, capture_output=True, text=True, preexec_fn=oletussignaalit)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                rivit = [x.split(" ", 2) for x in (self.tmp / "fd.log").read_text().splitlines()]
+                self.assertEqual({x[0] for x in rivit}, {"tuonti-pohja", "tuonti-yojono", "terveys", "testit"})   # kaikki kohdat ajettiin
+                self.assertEqual([x for x in rivit if x[1].isdigit() and int(x[1]) > 2], [])
+                self.assertEqual({x[2] for x in rivit if x[1] == "0"}, {"/dev/null"})
+                self.assertEqual({x[2] for x in rivit if x[1] == "lukko"}, {"varattu"})
+                self.assertNotIn("vaarennetty", r.stdout + r.stderr)
+                self.assertEqual(paate.read_bytes(), b"")
+
+    def test_taustalle_jaanyt_agenttiprosessi_ei_pida_lukkoa_eika_tulostetta(self):
+        # Taustaprosessi jattaa kaikki perityt kuvaajat auki: skriptin tulosteputki sulkeutuu silti ja seuraava ajo saa lukon.
+        tausta = ("import subprocess\nN = subprocess.DEVNULL\np = subprocess.Popen(['sleep', '120'], stdin=N, stdout=N, stderr=N, close_fds=False)\n"
+                  "open(%r, 'a').write('%%d\\n' %% p.pid)\n" % str(self.tmp / "pidit"))
+        for polku, sisalto in (("claudejono/ajuri.py", tausta), ("test/test_ok.py", tausta + V1["test/test_ok.py"])):
+            with self.subTest(polku=polku):
+                self.alkutila(); (self.tmp / "pidit").unlink(missing_ok=True)
+                self.commit({"claudejono/ajuri.py": "VERSIO = 2\n", "test/test_ok.py": V1["test/test_ok.py"], polku: sisalto}, "tausta")
+                try:
+                    r = subprocess.run(["bash", str(SKRIPTI)], cwd=self.tmp, env=self.ymparisto(), stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True, timeout=60, preexec_fn=oletussignaalit)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    r = self.aja("--kuiva")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn("toinen paivitys on kesken", r.stdout)
+                finally:
+                    pidit = (self.tmp / "pidit").read_text().split() if (self.tmp / "pidit").exists() else []
+                    for pid in pidit:
+                        try:
+                            os.kill(int(pid), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                self.assertTrue(pidit, "taustaprosessia ei kaynnistetty")
 
     # ---- koepaivan asetus (A905) -----------------------------------------------------
     def koepaiva(self, sisalto):
