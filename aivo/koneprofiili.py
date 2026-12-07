@@ -31,6 +31,12 @@ tulosteita (esim. banner) ei tallenneta: ne ovat kohteen hallitsemaa tekstia. XM
 on <!ENTITY tai muu <!-julistus kuin kommentti tai sisaosaton <!DOCTYPE nmaprun> (ei sisaosaa [ eika SYSTEM/PUBLIC).
 ffuf-JSON: polku otetaan tuloksen url-kentasta (kysely peitetaan), metodi config.method-kentasta (oletus GET).
 
+Lyhennetty tuloste: aivo.komentoistunto.mallille jattaa pitkasta tulosteesta alun, rivin "[katkaistu: N tavua; ...]"
+ja lopun. Osat jasennetaan erikseen, ja mukaan otetaan vain kokonaiset rivit, portit ja polut; HTTP-otsikot luetaan
+vain alkuosasta. Profiiliin tulee huomio HUOMIO_LYHENNETTY. Katkaisurivin voi vaarentaa kohteen vastauksessa, joten
+jokainen tallainen rivi kasitellaan katkaisuna: vaarennos voi vain vahentaa tietoa. Raja: jos sama portti tai polku
+on tulosteessa monesti eri tiedoin, profiiliin jaa nakyva esiintyma, vaikka poistettu keskiosa olisi muuttanut sita.
+
 Kaytto komentorivilta: python3 -m aivo.koneprofiili [--tyyppi porttiskannaus|http|loki|nmap-xml|ffuf-json] < tuloste.txt
 """
 import json
@@ -72,6 +78,12 @@ PEITETTY = "<peitetty>"
 RAJA_TUODUT_HUOMIOT = RAJA_HUOMIOT // 2   # loput jaavat taman ajon huomioille
 
 
+# Katkaisurivi: sama muoto kuin aivo.komentoistunto.mallille tuottaa (testit kayttavat sita oikeaa funktiota).
+_KATKAISURIVI = re.compile(
+    r"(?:\A|\n)\[katkaistu: [0-9]{1,16} tavua; (?:koko tuloste lokissa|tulostetta ei tallennettu)\](?=\n|\Z)")
+HUOMIO_LYHENNETTY = "tuloste on lyhennetty: profiili on vajaa, eika puuttuva tieto tarkoita suljettua tai olematonta"
+
+
 def _lyhenna(arvo):
     arvo = "".join(c if c.isprintable() else "?" for c in arvo)
     return arvo[:RAJA_ARVO]
@@ -101,6 +113,25 @@ def _huomio(profiili, teksti):
 
 def _rivit(teksti):
     return teksti.splitlines()[:RAJA_RIVIT]
+
+
+def _osat(teksti):
+    """Jakaa tulosteen katkaisurivien kohdalta. Yksi osa = tulostetta ei ole lyhennetty."""
+    osat = _KATKAISURIVI.split(teksti)
+    # Katkaisurivin oma rivinvaihto ei kuulu seuraavaan osaan.
+    return osat[:1] + [o[1:] for o in osat[1:]]
+
+
+def _kokonaiset_rivit(osat):
+    """Osat, joiden katkaisureunoilta on poistettu (mahdollisesti) vajaa rivi. Viimeisen osan viimeinen rivi jaa
+    mukaan vain, jos se paattyy rivinvaihtoon: myos tulosteen loppu on voinut katketa."""
+    ulos = []
+    for i, osa in enumerate(osat):
+        alku = osa.find("\n") + 1 if i else 0
+        if i and not alku:
+            alku = len(osa)
+        ulos.append(osa[alku:max(alku, osa.rfind("\n") + 1)])
+    return ulos
 
 
 def tunnista(teksti):
@@ -158,7 +189,7 @@ def _loydos(profiili, lahde, tunnus, kuvaus):
         profiili["loydokset"].append(alkio)
 
 
-def _http(teksti, profiili):
+def _http(teksti, profiili, lyhennetty=False):
     rivit = _rivit(teksti)
     alku = None
     for i, rivi in enumerate(rivit):
@@ -169,9 +200,11 @@ def _http(teksti, profiili):
         return False
     tila = int(_HTTP_TILA.fullmatch(rivit[alku].strip()).group(2))
     otsikot = {}
+    otsikot_loppuivat = False
     for rivi in rivit[alku + 1:]:
         r = rivi.strip()
         if not r:
+            otsikot_loppuivat = True
             break  # otsikoiden jalkeen tuleva runko ei kuulu profiiliin
         m = _OTSIKKO.fullmatch(r)
         if not m:
@@ -190,6 +223,8 @@ def _http(teksti, profiili):
         arvo = otsikot.get(nimi)
         if arvo and _VERSIO.search(arvo):
             _loydos(profiili, "http", "versio-nakyy", "%s paljastaa version: %s" % (nimi, arvo))
+    if lyhennetty and not otsikot_loppuivat:
+        return True   # otsikot katkesivat: puuttuvaa otsikkoa ei voi todeta
     for nimi, tunnus, kuvaus in TURVAOTSIKOT:
         if nimi not in otsikot:
             _loydos(profiili, "http", tunnus, kuvaus)
@@ -268,6 +303,94 @@ def _xml_turvallinen(teksti):
     return None
 
 
+def _nmap_portti(portti_el, profiili):
+    """port-elementti -> palvelut-alkio, tai None (syy huomioksi)."""
+    portti, protokolla = portti_el.get("portid", ""), portti_el.get("protocol", "")
+    if not (portti.isascii() and portti.isdigit() and len(portti) <= 5 and 1 <= int(portti) <= 65535):
+        _huomio(profiili, "porttinumero valilla 1-65535 ohitettu")
+        return None
+    if protokolla not in ("tcp", "udp", "sctp"):
+        _huomio(profiili, "nmap-xml: tuntematon protokolla ohitettu")
+        return None
+    tila_el = portti_el.find("state")
+    tila = tila_el.get("state", "") if tila_el is not None else ""
+    if tila not in _NMAP_TILAT:
+        _huomio(profiili, "nmap-xml: tuntematon porttitila ohitettu")
+        return None
+    palvelu_el = portti_el.find("service")
+    palvelu = versio = None
+    if palvelu_el is not None:
+        palvelu = _lyhenna(palvelu_el.get("name")) if palvelu_el.get("name") else None
+        osat = [palvelu_el.get(k) for k in ("product", "version", "extrainfo")]
+        versio = _lyhenna(" ".join(o.strip() for o in osat if o and o.strip())) or None
+    return {"portti": int(portti), "protokolla": protokolla, "tila": tila, "palvelu": palvelu, "versio": versio}
+
+
+def _nmap_tallenna(loydetyt, profiili):
+    profiili["palvelut"].extend(loydetyt.values())
+    for p in loydetyt.values():
+        if p["tila"] == "open" and p["versio"] and _VERSIO.search(p["versio"]):
+            _loydos(profiili, "nmap-xml", "versio-nakyy",
+                    "palvelun versio nakyy: %s/%s %s" % (p["portti"], p["protokolla"], p["versio"]))
+
+
+_XML_OHITETTAVA = re.compile(r"<!--.*?-->|<\?.*?\?>", re.S)   # vasta _xml_turvallinen-tarkistuksen jalkeen
+_NMAP_ALKU = re.compile(r"\s*(?:<!DOCTYPE\s+nmaprun\s*>\s*)?<nmaprun[\s>]")
+_PORTTI_REUNA = re.compile(r"<port(?=[\s/>])|</port>")
+
+
+def _nmap_xml_osat(osat, profiili):
+    """Lyhennetty nmap-XML: vain saman osan sisalla alkavat ja paattyvat <port ...>...</port>-elementit.
+
+    Raaka '<' ei ole sallittu attribuutissa eika tekstissa, joten osan jokainen '<port' aloittaa oikean elementin,
+    vaikka osa alkaisi kesken tagin. Poikkeus on kommentti: kesken kommentin paattyva osa hylkaa koko syotteen, ja
+    kesken kommentin alkavasta osasta luetaan vain kommentin jalkeinen teksti."""
+    # Estot koko tulosteelle ja jokaiselle osalle: katkaisurivi ei saa piilottaa julistusta.
+    for pala in ["\n".join(osat)] + osat:
+        syy = _xml_turvallinen(pala)
+        if syy:
+            _huomio(profiili, "nmap-xml: syote hylatty (%s)" % syy)
+            return False
+    puhtaat = [_XML_OHITETTAVA.sub("", osa) for osa in osat]
+    if not _NMAP_ALKU.match(puhtaat[0].lstrip("\ufeff")):
+        _huomio(profiili, "nmap-xml: juurielementti ei ole nmaprun")
+        return False
+    loydetyt = {}
+    for osa in puhtaat:
+        osa = osa[max(osa.rfind("-->"), osa.rfind("?>"), osa.rfind("]]>")) + 1:]
+        alku = None
+        for m in _PORTTI_REUNA.finditer(osa):
+            if m.group() == "<port":
+                alku = m.start()   # edellinen paattymaton portti hylataan
+                continue
+            if alku is None:
+                continue           # lopputagi ilman alkua: portti alkoi poistetussa osassa
+            pala, alku = osa[alku:m.end()], None
+            if "<!" in pala:
+                continue
+            try:
+                uusi = _nmap_portti(ET.fromstring(pala), profiili)
+            except ET.ParseError:
+                _huomio(profiili, "nmap-xml: rikkinainen portti ohitettu")
+                continue
+            if uusi is None:
+                continue
+            avain = (uusi["protokolla"], uusi["portti"])
+            if avain in loydetyt:
+                # Sama saanto kuin kokonaisessa XML:ssa: avoin voittaa, muuten ensimmainen.
+                if loydetyt[avain]["tila"] != "open" and uusi["tila"] == "open":
+                    loydetyt[avain] = uusi
+            elif len(loydetyt) < RAJA_ALKIOT:
+                loydetyt[avain] = uusi
+            else:
+                _huomio(profiili, "palveluita yli %d, loput ohitettu" % RAJA_ALKIOT)
+                break
+    if sum(len(re.findall(r"<host[\s>]", osa)) for osa in puhtaat) > 1:
+        _huomio(profiili, "nmap-xml: useita koneita yhdistetty yhteen profiiliin")
+    _nmap_tallenna(loydetyt, profiili)
+    return bool(loydetyt)
+
+
 def _nmap_xml(teksti, profiili):
     syy = _xml_turvallinen(teksti)
     if syy:
@@ -290,30 +413,13 @@ def _nmap_xml(teksti, profiili):
         if osoitteet:
             koneet.append(_lyhenna(osoitteet[0]))
         for portti_el in kone.findall("ports/port"):
-            portti, protokolla = portti_el.get("portid", ""), portti_el.get("protocol", "")
-            if not (portti.isascii() and portti.isdigit() and len(portti) <= 5 and 1 <= int(portti) <= 65535):
-                _huomio(profiili, "porttinumero valilla 1-65535 ohitettu")
+            uusi = _nmap_portti(portti_el, profiili)
+            if uusi is None:
                 continue
-            if protokolla not in ("tcp", "udp", "sctp"):
-                _huomio(profiili, "nmap-xml: tuntematon protokolla ohitettu")
-                continue
-            tila_el = portti_el.find("state")
-            tila = tila_el.get("state", "") if tila_el is not None else ""
-            if tila not in _NMAP_TILAT:
-                _huomio(profiili, "nmap-xml: tuntematon porttitila ohitettu")
-                continue
-            palvelu_el = portti_el.find("service")
-            palvelu = versio = None
-            if palvelu_el is not None:
-                palvelu = _lyhenna(palvelu_el.get("name")) if palvelu_el.get("name") else None
-                osat = [palvelu_el.get(k) for k in ("product", "version", "extrainfo")]
-                versio = _lyhenna(" ".join(o.strip() for o in osat if o and o.strip())) or None
-            avain = (protokolla, int(portti))
-            uusi = {"portti": int(portti), "protokolla": protokolla, "tila": tila, "palvelu": palvelu,
-                    "versio": versio}
+            avain = (uusi["protokolla"], uusi["portti"])
             if avain in loydetyt:
                 paallekkaisia += 1
-                if loydetyt[avain]["tila"] != "open" and tila == "open":
+                if loydetyt[avain]["tila"] != "open" and uusi["tila"] == "open":
                     loydetyt[avain] = uusi
                 continue
             if len(loydetyt) >= RAJA_ALKIOT:
@@ -335,11 +441,7 @@ def _nmap_xml(teksti, profiili):
         _huomio(profiili, "nmap-xml: samoja portteja useasta koneesta: %d" % paallekkaisia)
     if not juuri.findall("host"):
         _huomio(profiili, "nmap-xml: skannauksessa ei koneita")
-    profiili["palvelut"].extend(loydetyt.values())
-    for p in loydetyt.values():
-        if p["tila"] == "open" and p["versio"] and _VERSIO.search(p["versio"]):
-            _loydos(profiili, "nmap-xml", "versio-nakyy",
-                    "palvelun versio nakyy: %s/%s %s" % (p["portti"], p["protokolla"], p["versio"]))
+    _nmap_tallenna(loydetyt, profiili)
     # Kelvollinen nmaprun on tulos silloinkin, kun avoimia portteja ei ole (esim. kaikki suodatettu).
     return True
 
@@ -358,7 +460,10 @@ def _ffuf_json(teksti, profiili):
     if type(data) is not dict or type(data.get("results")) is not list:
         _huomio(profiili, "ffuf-json: results-lista puuttuu")
         return False
-    asetukset = data.get("config")
+    return _ffuf_tallenna(data["results"], data.get("config"), profiili)
+
+
+def _ffuf_tallenna(tulokset, asetukset, profiili):
     metodi = asetukset.get("method") if type(asetukset) is dict else None
     if metodi is None:
         metodi = "GET"
@@ -367,7 +472,7 @@ def _ffuf_json(teksti, profiili):
         metodi = "GET"
     polut = {}
     ohitettu = 0
-    for tulos in data["results"]:
+    for tulos in tulokset:
         if type(tulos) is not dict:
             ohitettu += 1
             continue
@@ -392,6 +497,132 @@ def _ffuf_json(teksti, profiili):
         return True
     profiili["polut"].extend(polut.values())
     return True
+
+
+_JSON_VALI = re.compile(r"[ \t\r\n]*")
+_JSON_PURKU = json.JSONDecoder()
+_FFUF_RAJA = re.compile(r"\}[ \t\r\n]{0,64},[ \t\r\n]{0,64}(?=\{)")   # kahden tuloksen vali
+_FFUF_YRITYKSET = 50   # tahdistusyrityksia loppuosassa: pitaa vihamielisen syotteen lineaarisena
+
+
+def _ohita_vali(teksti, i):
+    return _JSON_VALI.match(teksti, i).end()
+
+
+def _json_lista(teksti, i):
+    """Lukee listan alkioita kohdasta i (ensimmaisen alkion tai sulun kohta). Palauttaa (alkiot, kohta sulun jalkeen
+    tai None, jos lista katkeaa). Katkennut alkio jaa pois."""
+    alkiot = []
+    i = _ohita_vali(teksti, i)
+    if teksti.startswith("]", i):
+        return alkiot, i + 1
+    while True:
+        try:
+            alkio, i = _JSON_PURKU.raw_decode(teksti, i)
+        except (ValueError, RecursionError):
+            return alkiot, None
+        i = _ohita_vali(teksti, i)
+        if teksti[i:i + 1] not in (",", "]"):
+            return alkiot, None   # alkion jatko ei nay: ei varmasti kokonainen
+        alkiot.append(alkio)
+        if teksti[i] == "]":
+            return alkiot, i + 1
+        i = _ohita_vali(teksti, i + 1)
+
+
+def _ffuf_alku(teksti):
+    """Alkuosa: ylimman tason kentat results-listaan asti. Palauttaa (kentat, tulokset) tai None, jos alkuosa ei
+    katkea results-listan sisalla."""
+    i = _ohita_vali(teksti, 0)
+    if not teksti.startswith("{", i):
+        return None
+    kentat = {}
+    try:
+        while True:
+            i = _ohita_vali(teksti, i + 1)
+            if not teksti.startswith('"', i):
+                return None
+            nimi, i = _JSON_PURKU.raw_decode(teksti, i)
+            i = _ohita_vali(teksti, i)
+            if not teksti.startswith(":", i):
+                return None
+            i = _ohita_vali(teksti, i + 1)
+            if nimi == "results":
+                if not teksti.startswith("[", i):
+                    return None
+                tulokset, loppu = _json_lista(teksti, i + 1)
+                return (kentat, tulokset) if loppu is None else None
+            kentat[nimi], i = _JSON_PURKU.raw_decode(teksti, i)
+            i = _ohita_vali(teksti, i)
+            if not teksti.startswith(",", i):
+                return None
+    except (ValueError, RecursionError):
+        return None
+
+
+def _ffuf_loppu(teksti):
+    """Loppuosa: kokonaiset tulokset ja results-listan jalkeiset kentat. Palauttaa (kentat, tulokset) tai None, jos
+    rakennetta ei voi todeta.
+
+    Lukukohta haetaan kahden tuloksen valista. Merkkijonon sisalta ei voi loytya valetulosta: siella lainausmerkit
+    ovat muodossa \\", joten avaimia status ja url ei synny."""
+    for n, m in enumerate(_FFUF_RAJA.finditer(teksti)):
+        if n >= _FFUF_YRITYKSET:
+            return None
+        try:
+            eka = _JSON_PURKU.raw_decode(teksti, m.end())[0]
+        except (ValueError, RecursionError):
+            continue
+        if "status" not in eka or "url" not in eka:   # eka on dict: raja paattyy merkkiin {
+            continue
+        tulokset, loppu = _json_lista(teksti, m.end())
+        if loppu is None:
+            return None
+        i = _ohita_vali(teksti, loppu)
+        # Listan jalkeen saa olla vain ylimman tason loput kentat ja olion loppu.
+        if teksti.startswith(",", i):
+            i += 1
+        elif not teksti.startswith("}", i):
+            return None
+        try:
+            kentat = json.loads("{" + teksti[i:])
+        except (ValueError, RecursionError):
+            return None
+        return None if "results" in kentat else (kentat, tulokset)
+    return None
+
+
+def _ffuf_json_osat(osat, profiili):
+    """Lyhennetty ffuf-JSON: alku- ja loppuosan kokonaiset tulokset. Vaarennettyjen katkaisurivien valiset osat
+    ohitetaan. HTTP-metodi on yleensa vasta loppuosan config-kentassa: jos loppuosan rakenne ei selvia eika config
+    ole alkuosassa, polut jatetaan pois, koska metodia ei saa arvata."""
+    alku = _ffuf_alku(osat[0])
+    if alku is None:
+        _huomio(profiili, "ffuf-json: lyhennetyn tulosteen alku ei jasenny")
+        return False
+    kentat, tulokset = alku
+    loppu = _ffuf_loppu(osat[-1])
+    if loppu is not None:
+        kentat = dict(kentat, **loppu[0])
+        tulokset = tulokset + loppu[1]
+    elif "config" not in kentat:
+        _huomio(profiili, "ffuf-json: lyhennetyn tulosteen metodi ei ole tiedossa, polut jatetty pois")
+        return False
+    if not tulokset:
+        return False   # ei nakyvia tuloksia: ei sama asia kuin tyhja results-lista
+    return _ffuf_tallenna(tulokset, kentat.get("config"), profiili)
+
+
+def _jasenna_osat(osat, tyyppi, profiili):
+    """Lyhennetty tuloste: vain kokonaisina sailyneet tiedot."""
+    if tyyppi == "nmap-xml":
+        return _nmap_xml_osat(osat, profiili)
+    if tyyppi == "ffuf-json":
+        return _ffuf_json_osat(osat, profiili)
+    rivit = _kokonaiset_rivit(osat)
+    if tyyppi == "http":
+        return _http(rivit[0], profiili, lyhennetty=True)   # loppuosa on runkoa, ei otsikoita
+    return _JASENTIMET[tyyppi]("".join(rivit), profiili)
 
 
 _JASENTIMET = {"porttiskannaus": _porttiskannaus, "http": _http, "loki": _loki,
@@ -503,8 +734,14 @@ def jasenna(teksti, tyyppi=None, profiili=None):
     if len(teksti) > RAJA_SYOTE:
         teksti = teksti[:RAJA_SYOTE]
         _huomio(tulos, "syote katkaistu %d merkkiin" % RAJA_SYOTE)
+    osat = _osat(teksti)
+    lyhennetty = len(osat) > 1
+    if lyhennetty:
+        _huomio(tulos, HUOMIO_LYHENNETTY)
     if tyyppi is None:
         tyyppi = tunnista(teksti)
+        if lyhennetty and tyyppi not in ("nmap-xml", "ffuf-json"):
+            tyyppi = tunnista("".join(_kokonaiset_rivit(osat)))   # vajaa rivi ei saa ratkaista tyyppia
         if tyyppi is None:
             _huomio(tulos, "syotteen tyyppia ei tunnistettu")
             return _jarjesta(tulos)
@@ -512,7 +749,7 @@ def jasenna(teksti, tyyppi=None, profiili=None):
         _huomio(tulos, "tuntematon tyyppi")
         return _jarjesta(tulos)
     try:
-        if _JASENTIMET[tyyppi](teksti, tulos):
+        if _jasenna_osat(osat, tyyppi, tulos) if lyhennetty else _JASENTIMET[tyyppi](teksti, tulos):
             tulos["lahteet"].append(tyyppi)
         else:
             _huomio(tulos, "%s: ei jasennettavia riveja" % tyyppi)
