@@ -90,7 +90,7 @@ _VIRKE = re.compile(r"(?<=[.!?])\s+|\n\s*\n")
 
 
 def _perusmuoto(teksti: str) -> str:
-    t = teksti.lower().replace("’", "'").replace("ä", "a").replace("ö", "o")
+    t = teksti.lower().replace("\u2019", "'").replace("\u00e4", "a").replace("\u00f6", "o")
     return t.replace("*", "").replace("_", " ")
 
 
@@ -336,11 +336,13 @@ def _aja(polut: list[str]) -> int:
     for nimi, polku in zip(NIMET, polut):
         if not os.path.isfile(polku):       # myos FIFO ja laitetiedosto, jotka jumittaisivat lukemisen
             return _hylkaa("%s: rivitiedostoa ei ole" % nimi)
+        rivit, syy = sv._lue(polku)         # syy on kiintea teksti, ei tiedoston arvoja
+        if syy is not None:
+            return _hylkaa("%s: %s" % (nimi, syy))
         try:
-            rivit = sv.lue(polku)
             joukot.append((rivit, lue_lisat(polku + LISA_PAATE, rivit)))
-        except (sv.SarjavertailuVirhe, LisatietoVirhe) as e:    # kiinteat tekstit, ei tiedoston arvoja
-            return _hylkaa("%s: %s" % (nimi, e))
+        except LisatietoVirhe:
+            return _hylkaa("%s: lisatiedot eivat kelpaa" % nimi)
     tulos = vertaa(joukot)
     if tulos["syy"]:
         return _hylkaa(tulos["syy"])
