@@ -20,6 +20,17 @@ Valinnaiset portit (suunnitelmat/aivo-rakennus-2-suorituskyky.md osat 3 ja 4; ol
   (tuotannossa aivo.itsetarkistus.tarkista_naytto; agenttipaketti ei tuo aivo-moduuleja). Ilman nayttoa valmis
   hylataan ja silmukka jatkuu; NAYTTO_KORJAUKSET hylkayksen jalkeen ajo paattyy tilaan EI_TODENNETTU.
   Tulosteet naytetaan mallille rivinumeroin, jotta se voi viitata niihin muodossa [loki: askel:rivi].
+- `profiloi` (koneprofiili, R6/K3): funktio profiloi(tuloste, profiili=aiempi) -> dict (tuotannossa
+  aivo.koneprofiili.jasenna). Onnistuneen komennon tulosteesta paivitetty profiili tallennetaan tyokansioon
+  (KONEPROFIILI_TIEDOSTO), jota malli ei saa kirjoittaa. Malli nakee profiilin viestina, joka alkaa KONEPROFIILI_ALKU;
+  arvot ovat kohteen tekstia ja siksi DATA-kehyksessa. Viestilistassa on vain uusin profiiliviesti. Profiili
+  palautuu kentassa Tulos.koneprofiili, ja seuraava kierros saa sen parametrina `koneprofiili`. Sita ei lueta
+  tiedostosta, koska tyokansiossa voi olla muun ajon tai kayttajan tiedosto.
+- `askelviite` (R6/K3): funktio (perustelu, profiili, lokiviitteet) -> olio, jolla on kentat ok ja huomautus
+  (tuotannossa aivo.askelviite.tarkista). Ennen komentoa tarkistetaan lohkoa edeltava teksti; hylattya komentoa ei
+  ajeta. Lokiviitteet ovat taman kierroksen naytoksi kelpaavat askeleet (askel, tyokalun nimi), esim.
+  [loki: askel 3 komento]. Ainoa poikkeus: viitteeton komento ajetaan, kun profiilissa ei ole yhtaan havaintoa eika
+  lokiviitteita ole, jolloin mihinkaan ei voi viitata. Tarkistusfunktion virhe estaa komennon aina.
 """
 import json
 import os
@@ -44,6 +55,14 @@ VAIHEET = ("kartoita", "tunnista", "hyodynna", "laajenna")
 SUUNNITELMA_TIEDOSTO = "suunnitelma.md"
 SUUNNITELMA_MAX = 4000              # merkkia: suunnitelman pitaa olla lyhyt
 NAYTTO_KORJAUKSET = 1               # hylattyja valmis-kutsuja ennen tilaa EI_TODENNETTU
+KONEPROFIILI_TIEDOSTO = "koneprofiili.json"     # sama nimi kuin aivo.jatko.KONEPROFIILI
+KONEPROFIILI_ALKU = "[KONEPROFIILI]"            # sama merkinta kuin tulosikkuna.SUOJA_KONEPROFIILI
+KONEPROFIILI_NAYTTO_MAX = 8000                  # merkkia mallille; koko profiili on tiedostossa
+# Profiilin kirjanpitokentat eivat ole havaintoja: niihin ei voi viitata (esim. [rivi: versio] olisi aina tosi).
+EI_HAVAINTOJA = ("versio", "lahteet", "huomiot")
+# Komentoistunnon otsakerivi (aivo.komentoistunto.mallille) ei kuulu komennon tulosteeseen: nmap-XML ja ffuf-JSON
+# tunnistetaan tulosteen alusta.
+_AJO_OTSAKE_RE = re.compile(r"\Apaluukoodi=-?[0-9]+ kesto_ms=[0-9]+ tavuja=[0-9]+(?: aikaraja_ylittyi)?\n")
 _VAIHERIVI_RE = re.compile(r"^\s*(?:\d{1,2}[.)]\s*|[-*]\s*)?\**([^\W\d_]+)(?:\s+[^\W\d_]+)?\**\s*[:\-]\s*(\S.*)$")
 _VAIHEVIITE_RE = re.compile(r"\[vaihe:\s*([^\W\d_]+)\s*\]")
 
@@ -64,6 +83,7 @@ class Tulos:
     loki: tuple             # Lokirivi-oliot jarjestyksessa
     askelia: int
     kesto_s: float
+    koneprofiili: object = None     # viimeisin koneprofiili (dict) tai None
 
 
 def _kehys(teksti):
@@ -129,20 +149,93 @@ def _numeroitu(teksti):
     return "\n".join("%d| %s" % (i, r) for i, r in enumerate(teksti.splitlines(), 1))
 
 
+def _havainnot(profiili):
+    """Profiili ilman kirjanpitokenttia (EI_HAVAINTOJA)."""
+    return {k: v for k, v in (profiili or {}).items() if k not in EI_HAVAINTOJA}
+
+
+def _kenttarivit(arvo, polku=""):
+    """Ei-tyhjat kentat riveina 'palvelut[0].versio = "9.6"': sama polku kelpaa viitteeseen [rivi: polku]."""
+    if isinstance(arvo, dict):
+        for k in sorted(arvo):
+            yield from _kenttarivit(arvo[k], polku + "." + k if polku else k)
+    elif isinstance(arvo, list):
+        for i, x in enumerate(arvo):
+            yield from _kenttarivit(x, "%s[%d]" % (polku, i))
+    elif arvo is not None and not (isinstance(arvo, str) and not arvo.strip()):
+        yield "%s = %s" % (polku, tyokalut.puhdista(json.dumps(arvo, ensure_ascii=False)))
+
+
+def _profiiliviesti(profiili):
+    """Profiili mallille tai None, jos siina ei ole yhtaan havaintoa. Arvot ovat kohteen tekstia -> DATA-kehys."""
+    teksti = "\n".join(_kenttarivit(_havainnot(profiili)))
+    if not teksti:
+        return None
+    if len(teksti) > KONEPROFIILI_NAYTTO_MAX:
+        teksti = teksti[:KONEPROFIILI_NAYTTO_MAX].rpartition("\n")[0] + "\n[katkaistu; lue " + KONEPROFIILI_TIEDOSTO + "]"
+    return {"role": "user", "content": "%s Komentojen tulosteista jasennetyt havainnot, viite [rivi: kentta]:\n%s"
+            % (KONEPROFIILI_ALKU, _kehys(teksti))}
+
+
+def _paivita_profiili(profiloi, tuloste, profiili, juuri):
+    """(uusi profiili, "") tai (profiili, syy). Virheesta vain tyypin nimi; aiempi profiili sailyy."""
+    try:
+        uusi = profiloi(_AJO_OTSAKE_RE.sub("", tuloste), profiili=profiili)
+        if not isinstance(uusi, dict):
+            return profiili, "koneprofiili ei paivittynyt"
+        teksti = json.dumps(uusi, ensure_ascii=False, sort_keys=True, allow_nan=False, indent=2)
+        uusi = json.loads(teksti)       # oma kopio, vain JSON-tyyppeja
+    except Exception as e:  # puolustava reuna: jasennys ei saa kaataa silmukkaa
+        return profiili, "koneprofiili ei paivittynyt (" + type(e).__name__ + ")"
+    t = tyokalut.suorita(juuri, "kirjoita", {"polku": KONEPROFIILI_TIEDOSTO, "sisalto": teksti + "\n"})
+    return uusi, "" if t.ok else "koneprofiili ei tallentunut"
+
+
+def _profiilitiedosto(arg):
+    """True, jos polku osuu koneprofiiliin. Myos kansio koneprofiili.json/ estetaan: se tukkisi tallennuksen."""
+    try:
+        return polut.jasenna_polku(arg.get("polku"))[0] == KONEPROFIILI_TIEDOSTO
+    except polut.PolkuVirhe:
+        return False                    # kirjoita hylkaa polun itse
+
+
+def _tarkista_askel(askelviite, perustelu, profiili, lokiviitteet):
+    """None, jos komennon saa ajaa; muuten huomautus mallille. Virhe estaa komennon (fail closed, vain tyypin nimi)."""
+    havainnot = _havainnot(profiili)
+    try:
+        a = askelviite(perustelu, havainnot, list(lokiviitteet))
+        ok, huomautus = a.ok, str(a.huomautus)
+    except Exception as e:
+        return "askelviitteen tarkistus epaonnistui (" + type(e).__name__ + ")"
+    if ok is True:
+        return None
+    if ok is False and not lokiviitteet and next(_kenttarivit(havainnot), None) is None:
+        return None                     # mihinkaan ei voi viela viitata
+    if lokiviitteet:
+        huomautus += " Kelvollisia lokiviitteita: " + ", ".join("[loki: askel %d %s]" % v for v in lokiviitteet[-5:])
+    return huomautus or "askelviite ei kelpaa"
+
+
 def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIKARAJA_S, nyt=time.monotonic,
-        verkko=None, vaiheet=None, naytto=None, ajo=None):
+        verkko=None, vaiheet=None, naytto=None, ajo=None, profiloi=None, askelviite=None, koneprofiili=None):
     """Ajaa silmukan tyokansiossa `juuri`. Palauttaa Tulos-olion; ei nosta poikkeusta mallin takia.
     `verkko` = hakuistunto (tyokalut hae ja sivu) tai None, jolloin ne eivat ole sallittuja nimia.
     `vaiheet` = suunnitelman vaiheet (suunnitelma ensin) tai None. `naytto` = nayttoportin funktio tai None.
-    `ajo` = ajoistunto (tyokalu komento) tai None, jolloin komento ei ole sallittu nimi."""
+    `ajo` = ajoistunto (tyokalu komento) tai None, jolloin komento ei ole sallittu nimi.
+    `profiloi` = koneprofiilin funktio tai None. `askelviite` = komennon perustelun tarkistin tai None.
+    `koneprofiili` = edellisen kierroksen profiili (Tulos.koneprofiili) tai None; vain kun `profiloi` on annettu."""
     sallitut = (protokolla.NIMET + (protokolla.VERKKONIMET if verkko is not None else ())
                 + (protokolla.AJONIMET if ajo is not None else ()))
     alku = nyt()
     loki = []
     viestit = [{"role": "user", "content": tehtava}]
+    konetiedot = koneprofiili if profiloi is not None and isinstance(koneprofiili, dict) else None
+    profiiliviesti = _profiiliviesti(konetiedot)
+    if profiiliviesti is not None:
+        viestit.append(profiiliviesti)
 
     def lopeta(tila, syy, raportti="", askelia=0):
-        return Tulos(tila, syy, raportti, tuple(loki), askelia, nyt() - alku)
+        return Tulos(tila, syy, raportti, tuple(loki), askelia, nyt() - alku, konetiedot)
 
     try:
         polut.siivoa_valiaikaiset(juuri)     # keskeytyneen kirjoituksen jaannokset eivat laske rajaa
@@ -160,6 +253,7 @@ def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIK
     suunnitelma = None if vaiheet else ()
     nykyinen = None
     tulosteet = {}          # askel -> onnistuneen tyokalun tuloste (nayttoportin lahde)
+    lokiviitteet = []       # (askel, tyokalun nimi) samoista askelista kuin tulosteet
     hylatyt = 0
     while True:
         if askelia >= askelraja:
@@ -214,13 +308,23 @@ def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIK
             edellinen = None
             toistoja = 0
             continue
+        if askelviite is not None and j.kutsu.nimi in protokolla.AJONIMET:
+            huomautus = _tarkista_askel(askelviite, j.teksti, konetiedot, lokiviitteet)
+            if huomautus is not None:
+                # toistolaskuria ei nollata: hylkays kahden saman komennon valissa ei saa ohittaa toistorajaa
+                loki.append(Lokirivi(askelia, j.kutsu.nimi, False, huomautus[:RAJA_LOKI_SELITE]))
+                viestit.append({"role": "user", "content": _kehys("virhe: " + huomautus)})
+                continue
         avain = _avain(j.kutsu)
         toistoja = toistoja + 1 if avain == edellinen else 1
         edellinen = avain
         if toistoja >= TOISTO_RAJA:
             loki.append(Lokirivi(askelia, j.kutsu.nimi, False, "toisto: sama kutsu %d kertaa" % toistoja))
             return lopeta(RAJA, "toisto", askelia=askelia)
-        t = tyokalut.suorita(juuri, j.kutsu.nimi, j.kutsu.arg, verkko=verkko, ajo=ajo)
+        if profiloi is not None and j.kutsu.nimi == "kirjoita" and _profiilitiedosto(j.kutsu.arg):
+            t = tyokalut.Tulos(False, KONEPROFIILI_TIEDOSTO + " syntyy vain komentojen tulosteista; sita ei voi kirjoittaa")
+        else:
+            t = tyokalut.suorita(juuri, j.kutsu.nimi, j.kutsu.arg, verkko=verkko, ajo=ajo)
         if t.valmis and t.ok and naytto is not None:
             arvio = _arvioi_naytto(naytto, t.teksti, dict(tulosteet))
             if arvio is not None:
@@ -238,6 +342,11 @@ def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIK
             loki.append(Lokirivi(askelia, j.kutsu.nimi, True, "raportti %d merkkia" % len(t.teksti)))
             return lopeta(VALMIS, "", t.teksti, askelia)
         selite = ("tulos %d merkkia" % len(t.teksti)) if t.ok else t.teksti[:RAJA_LOKI_SELITE]
+        profiilivirhe = ""
+        if profiloi is not None and t.ok and j.kutsu.nimi in protokolla.AJONIMET:
+            konetiedot, profiilivirhe = _paivita_profiili(profiloi, t.teksti, konetiedot, juuri)
+            if profiilivirhe:
+                selite += "; " + profiilivirhe
         loki.append(Lokirivi(askelia, j.kutsu.nimi, t.ok, selite))
         if t.ok and j.kutsu.nimi == "kirjoita":
             kirjoitetut.add(_polku(j.kutsu.arg))
@@ -247,13 +356,23 @@ def aja(malli, tehtava, juuri, askelraja=OLETUS_ASKELRAJA, aikaraja_s=OLETUS_AIK
                 j.kutsu.nimi == "lue" and _polku(j.kutsu.arg) in kirjoitetut) and not (
                 j.kutsu.nimi == "listaa" and kirjoitetut):
             tulosteet[askelia] = t.teksti
+            lokiviitteet.append((askelia, j.kutsu.nimi))
         if naytto is not None and t.ok:
             sisalto = "askel %d, tulosteen rivit [loki: %d:rivi]:\n%s" % (askelia, askelia, _kehys(_numeroitu(t.teksti)))
         else:
             sisalto = _kehys(t.teksti if t.ok else "virhe: " + t.teksti)
         if vaiheet:
             sisalto += "\n" + _vaihetila(vaiheet, nykyinen, aloitetut)
+        if askelviite is not None and lokiviitteet and lokiviitteet[-1][0] == askelia:
+            sisalto += "\nTaman askeleen viite: [loki: askel %d %s]" % lokiviitteet[-1]
+        if profiilivirhe:
+            sisalto += "\nHuomio: " + profiilivirhe
         viestit.append({"role": "user", "content": sisalto})
+        if profiloi is not None and t.ok and j.kutsu.nimi in protokolla.AJONIMET:
+            viestit = [v for v in viestit if v is not profiiliviesti]      # vain uusin profiili jaa
+            profiiliviesti = _profiiliviesti(konetiedot)
+            if profiiliviesti is not None:
+                viestit.append(profiiliviesti)
 
 
 def _arvioi_naytto(naytto, raportti, tulosteet):
