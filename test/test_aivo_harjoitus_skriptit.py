@@ -6,6 +6,7 @@ tunnista Proxmox-isantaa (PCT_ON tyhja), vain luku -tarkistukset ohitetaan nakyv
 vain tulostaa komennot. Lokit menevat valiaikaiseen kansioon (AIVO_KONTIT_DIR).
 Esimerkkiparametrit: isanta/aivo-harjoitus/asetukset.esimerkki (vain RFC 5737 -osoitteita).
 """
+import ipaddress
 import os
 import re
 import shutil
@@ -415,6 +416,377 @@ class AivoHarjoitusSkriptit(unittest.TestCase):
                 for rivi in (KANSIO / nimi).read_text(encoding="utf-8").splitlines():
                     if re.search(r"\bgrep\b", rivi):
                         self.assertNotIn("/etc/pve/nodes/*", rivi)
+
+    # --- estotestien kontrolli: osoite taulun rajaamassa sillassa ---
+    # Funktiot poimitaan skriptista ja ajetaan tynkakomennoilla (nft, ip, yritys, sleep): ei --aja-tilaa.
+    K_SILTA = ("taulun_sillat", "rajattu_silta", "input_pudotukset", "kontrolli_sillassa",
+               "isannan_siltaosoitteet")
+    K_TYNGAT = r"""
+set -euo pipefail
+NFT_TAULU=aivo_ajoverkko; AIKARAJA=1
+echo 0 >"$T/laskuri"
+lisaa() { echo $(( $(cat "$T/laskuri") + $1 )) >"$T/laskuri"; }
+nft() {
+  [ -z "${NFT_RIKKI:-}" ] || return 1
+  case "$*" in "list chain inet aivo_ajoverkko input"|"list table inet aivo_ajoverkko") ;; *) exit 9 ;; esac
+  [ "$2" = chain ] || echo '    iifname { "vmbr5", "vmbr6" } counter packets 7 bytes 99 drop comment "muu \"x\""'
+  echo "    ${SAANTO/LASKURI/$(cat "$T/laskuri")}"
+}
+ip() {
+  case "$*" in
+    "neigh show to 192.0.2.2 dev vmbr5") echo "$NEIGH" ;;
+    "-o route get 192.0.2.2") echo "$REITTI" ;;
+    "-4 -o addr show dev vmbr5") echo "5: vmbr5    inet 192.0.2.1/26 scope global vmbr5" ;;
+    "-4 -o addr show dev vmbr6") echo "6: vmbr6    inet 192.0.2.65/26 scope global vmbr6" ;;
+    *) exit 9 ;;
+  esac
+}
+yritys() { [ "$1/$2" = /icmp ] || exit 9; lisaa "$KASVU"; echo "$TULOS"; }
+sleep() { lisaa "$TAUSTA"; }
+"""
+    K_OK = {
+        "SAANTO": 'iifname { "vmbr5", "vmbr6" } counter packets LASKURI bytes 1 drop comment "x"',
+        "REITTI": "192.0.2.2 dev vmbr5 src 192.0.2.1 uid 0", "NEIGH": "192.0.2.2 lladdr 02:00:00:00:00:01 STALE",
+        "KASVU": "1", "TULOS": "aikakatkaisu", "TAUSTA": "0",
+    }
+
+    def kontrolli(self, kutsu, **muutos):
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        osat = [self.K_TYNGAT]
+        for f in self.K_SILTA:
+            m = re.search(r"^%s\(\) \{.*?^\}$" % f, teksti, re.M | re.S)
+            self.assertIsNotNone(m, "estotestit.sh: funktio %s puuttuu" % f)
+            osat.append(m.group(0))
+        env = dict(self.K_OK, PATH=self.path, T=self.tmp.name, LC_ALL="C")
+        env.update(muutos)
+        r = subprocess.run([self.bash, "-c", "\n".join([*osat, kutsu])], env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.strip()
+
+    def test_kontrolli_vastaus_pudotettu(self):
+        self.assertEqual(self.kontrolli("kontrolli_sillassa 192.0.2.2 vmbr5"), "vastaus-pudotettu(vmbr5,laskuri+1+2)")
+        # Kaksi kierrosta: 1 + 2 pingia.
+        self.assertEqual((Path(self.tmp.name) / "laskuri").read_text().strip(), "3")
+
+    def test_kontti_122_isantaan_testataan(self):
+        # Porttikohtainen aukko 122 -> isanta ei nay pingilla (osa 4), joten osa 3 testaa portit.
+        self.assertEqual(self.kontrolli("isannan_siltaosoitteet").split(), ["192.0.2.1", "192.0.2.65"])
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        osa3 = teksti[teksti.index('echo "== 3 '):teksti.index('echo "== 4 ')]
+        self.assertIn('testaa k122 "$CT_122" isanta-silta "$ip" tcp "$p" estetty', osa3)
+        self.assertIn('siltaosoitteita-ei-loytynyt', osa3)
+
+    def test_kontrolli_muu_ei_kelpaa(self):
+        for muutos, odotus in (
+                ({"KASVU": "0"}, "ei-tavoitettu(aikakatkaisu,vmbr5,laskuri+0)"),  # kohde alhaalla
+                ({"KASVU": "3"}, "taustaliikennetta(vmbr5,laskuri+3,pingeja-1)"),
+                ({"TAUSTA": "1"}, "taustaliikennetta(vmbr5,laskuri+1-ilman-yritysta)"),
+                ({"TULOS": "ei-reittia"}, "ei-tavoitettu(ei-reittia)"),  # ping sai virheen
+                ({"TULOS": "yhteys"}, "vastaus-tuli-lapi(vmbr5,taulu-ei-rajaa-siltaa)"),
+                ({"NEIGH": "192.0.2.2 FAILED"}, "ei-tavoitettu(ei-arp-vastausta,vmbr5)"),
+                ({"NEIGH": "192.0.2.2 lladdr 02:00:00:00:00:01 FAILED"}, "ei-tavoitettu(ei-arp-vastausta,vmbr5)"),
+                ({"NEIGH": ""}, "ei-tavoitettu(ei-arp-vastausta,vmbr5)"),
+                ({"NFT_RIKKI": "1"}, "input-pudotussaanto-puuttuu(vmbr5)"),
+                ({"SAANTO": 'iifname "vmbr55" counter packets LASKURI bytes 1 drop'}, "input-pudotussaanto-puuttuu(vmbr5)"),
+                ({"SAANTO": 'iifname "vmbr5" counter packets LASKURI bytes 1 accept'}, "input-pudotussaanto-puuttuu(vmbr5)")):
+            with self.subTest(muutos=muutos):
+                self.assertEqual(self.kontrolli("kontrolli_sillassa 192.0.2.2 vmbr5", **muutos), odotus)
+
+    def test_kontrolli_rajattu_silta(self):
+        for muutos, odotus in (
+                ({}, "vmbr5"),
+                ({"REITTI": "192.0.2.2 via 192.0.2.9 dev vmbr5 src 192.0.2.1"}, ""),  # vastaaja voi olla muu
+                ({"REITTI": "local 192.0.2.1 dev lo src 192.0.2.1"}, ""),  # isannan oma
+                ({"REITTI": "192.0.2.2 dev vmbr3 src 192.0.2.1"}, ""),  # hakuverkko: toinen taulu
+                ({"NFT_RIKKI": "1"}, "")):
+            with self.subTest(muutos=muutos):
+                self.assertEqual(self.kontrolli("rajattu_silta 192.0.2.2", **muutos), odotus)
+
+    def test_kontrolli_on_kytketty_osaan_4(self):
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        osa4 = teksti[teksti.index('echo "== 4 kontrolli'):]
+        self.assertIn('silta=$(rajattu_silta "$ip")', osa4)
+        self.assertIn('tulos=$(kontrolli_sillassa "$ip" "$silta")', osa4)
+        self.assertEqual(re.findall(r"^\s+(\S+)\) rivi OK", osa4, re.M), ["vastaus-pudotettu*", "arp-vahvistettu*", "yhteys-*|torjuttu-*"])
+
+    # --- estotestit ja hakuverkko: taulu repon pohjasta, nft-tynka lukee sen tiedostosta ---
+    HAKU_POHJA = KANSIO.parent / "hakukontti" / "isanta-nat.nft.mall"
+    AJO_TAULU = """table inet aivo_ajoverkko {
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		iifname { "vmbr5", "vmbr6" } ct state invalid counter packets 0 bytes 0 drop
+		oifname { "vmbr5", "vmbr6" } ct state invalid counter packets 0 bytes 0 drop
+		iifname "vmbr6" oifname "vmbr0" ip saddr @asennus counter packets 0 bytes 0 accept comment "x"
+		iifname { "vmbr5", "vmbr6" } counter packets 4 bytes 9 drop comment "muu pois"
+		oifname { "vmbr5", "vmbr6" } counter packets 0 bytes 0 drop
+	}
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname { "vmbr5", "vmbr6" } counter packets 0 bytes 0 drop
+	}
+}
+"""
+    H_FUNKTIOT = ("saannot", "vertaa_pohjaan", "puuttuva_alue", "ulossilta", "ajoverkon_vika", "hakuverkon_vika", "haku_pudotukset", "ajoverkko_estaa", "suora_laite",
+                  "kontin_sillat", "kontin_mac", "hakuverkon_sillat", "kontrolli_hakuverkossa", "on_hakusilta",
+                  "pudotukset", "testaa")
+    H_TYNGAT = r"""
+set -euo pipefail
+NFT_TAULU=aivo_ajoverkko; NFT_HAKU=aivo_hakuverkko; AIKARAJA=1; CT_122=122; HAKU_CT=123; HAKU_ARP_ODOTUS=20
+NFT_ASENNUS=asennus
+KUIVA=""; TAULU_OK=1; HAKUSILLAT=vmbr3
+declare -A TILAT=([122]=kaynnissa [124]=kaynnissa) LAHDESILTA=([124]=vmbr6)
+nft() {
+  [ -e "$T/$4.nft" ] || return 1
+  if [ "$2" = set ]; then echo "set asennus { ${JOUKKO:-} }"; elif [ "$2" = table ]; then cat "$T/$4.nft"; else sed -n "/chain $5 {/,/^\t}/p" "$T/$4.nft"; fi
+}
+timeout() { shift; "$@"; }
+pct() { [ "$1" = config ] && cat "$T/ct$2" 2>/dev/null; }
+ip() {
+  case "$*" in
+    "-o route get "*) echo "$4 ${REITTI:-dev vmbr3 src 198.18.0.1}" ;;
+    "-4 -o route show default") echo "default via 203.0.113.254 dev vmbr0" ;;
+    "-s neigh show to 198.18.0.2 dev vmbr3") echo "${NEIGH:-198.18.0.2 lladdr 02:00:00:00:00:0a  ref 1 used 1/1/1probes 4 REACHABLE}" ;;
+    *) exit 9 ;;
+  esac
+}
+rivi() { echo "$1 $4"; }
+kasvata() { # taulu:alku, esim. aivo_hakuverkko:oifname
+  python3 -I - "$T/${1%%:*}.nft" "${1#*:}" <<'P'
+import re, sys
+p, alku = sys.argv[1:]
+t = open(p).read()
+open(p, "w").write(re.sub(r"(?m)^(\s*%s counter packets )(\d+)(?= bytes \d+ drop)" % re.escape(alku),
+                          lambda m: m.group(1) + str(int(m.group(2)) + 1), t))
+P
+}
+yritys() { for k in ${KASVAA:-}; do kasvata "${k//+/ }"; done; echo "${TULOS:-aikakatkaisu}"; }
+sleep() { SECONDS=$((SECONDS + $1)); for k in ${TAUSTA:-}; do kasvata "${k//+/ }"; done; }
+"""
+    H_KASVU = 'aivo_hakuverkko:oifname+"vmbr3"'
+    A_KASVU = 'aivo_ajoverkko:iifname+{+"vmbr5",+"vmbr6"+}'
+
+    def alueet(self):
+        """Yksityiset alueet, jotka estotestit.sh vaatii. Luetaan skriptista: osoitteita ei kirjoiteta tahan."""
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        a = re.search(r"^puuttuva_alue\(\).*?for x in ([0-9./ ]+); do", teksti, re.M | re.S).group(1).split()
+        self.assertEqual([x.split("/")[1] for x in a], ["8", "10", "12", "16"])
+        self.assertFalse([x for x in a if ipaddress.ip_network(x).is_global])
+        return a
+
+    def haku_taulu(self):
+        t = self.HAKU_POHJA.read_text(encoding="utf-8")
+        for nimi, arvo in (("SISASILTA", "vmbr3"), ("SILTA", "vmbr0"), ("IP122", "198.18.0.2"), ("IP123", "198.18.0.3"),
+                           ("KIELLETYT4", ", ".join(self.alueet())), ("WG_PALVELIN", "192.0.2.10"),
+                           ("WG_PORTTI", "51820")):
+            t = t.replace("%%%s%%" % nimi, arvo)
+        t = t[t.index("table inet aivo_hakuverkko {"):]
+        return re.sub(r"\bcounter (drop|accept)", r"counter packets 0 bytes 0 \1", t)
+
+    def haku(self, kutsu, haku=None, ajo=None, **muutos):
+        tmp = Path(self.tmp.name)
+        for nimi, teksti, oletus in (("aivo_hakuverkko", haku, self.haku_taulu()), ("aivo_ajoverkko", ajo, self.AJO_TAULU)):
+            (tmp / (nimi + ".nft")).write_text(oletus if teksti is None else teksti, encoding="utf-8")
+        (tmp / "ct122").write_text("net0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:00:01,ip=203.0.113.122/24\n"
+                                   "net2: name=eth2,bridge=vmbr3,hwaddr=02:00:00:00:00:0A,ip=198.18.0.2/24,type=veth\n")
+        (tmp / "ct123").write_text("net0: name=eth0,bridge=vmbr3,hwaddr=02:00:00:00:00:0B,ip=198.18.0.3/24\n")
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        osat = [self.H_TYNGAT]
+        for f in self.H_FUNKTIOT:
+            m = re.search(r"^%s\(\) \{.*?(?:\}$|^\}$)" % f, teksti, re.M) if f in ("kontin_sillat", "on_hakusilta", "ulossilta") else \
+                re.search(r"^%s\(\) \{.*?^\}$" % f, teksti, re.M | re.S)
+            self.assertIsNotNone(m, "estotestit.sh: funktio %s puuttuu" % f)
+            osat.append(m.group(0))
+        env = dict(muutos, PATH=self.path, T=self.tmp.name, LC_ALL="C", AJO_IP=_osoite(VERKKO["AJO_IP"]),
+                   KOHDE_IP=_osoite(VERKKO["KOHDE_IP"]), VALITTAJA_PORTTI=VERKKO["VALITTAJA_PORTTI"])
+        r = subprocess.run([self.bash, "-c", "\n".join([*osat, kutsu])], env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        return r.stdout.strip()
+
+    def test_hakuverkko_taulu_pohjan_mukainen(self):
+        # Jos pohja muuttuu, hakuverkon_vika paivitetaan samalla: muuten terve isanta antaisi VIRHE-rivin.
+        pohja = self.haku_taulu()
+        self.assertEqual(self.haku("hakuverkon_vika vmbr3 vmbr0"), "")
+        self.assertNotEqual(self.haku("hakuverkon_vika vmbr4 vmbr0"), "")
+        rivit = pohja.splitlines(True)
+        pudotukset = [i for i, r in enumerate(rivit) if " drop" in r]
+        self.assertEqual(len(pudotukset), 5)
+        for i in pudotukset:
+            with self.subTest(poistettu=rivit[i].strip()):
+                self.assertNotEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku="".join(rivit[:i] + rivit[i + 1:])), "")
+            with self.subTest(reika_ennen=rivit[i].strip()):
+                reika = '\t\tiifname "vmbr3" tcp dport 22 accept\n'
+                self.assertNotEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku="".join(rivit[:i] + [reika] + rivit[i:])), "")
+        self.assertEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku=""), "taulu-puuttuu")
+        self.assertEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku=pohja.replace("{\n", "{\n\tflags dormant\n", 1)), "taulu-puuttuu")
+
+    def test_hakuverkko_taulun_arvot(self):
+        kutsu, pohja = "hakuverkon_vika vmbr3 vmbr0", self.haku_taulu()
+        a8, _, a12, _ = self.alueet()
+        self.assertEqual(self.haku("hakuverkon_vika vmbr3 vmbr9"), "eroaa-pohjasta(rivi-5-forward)")  # vaara ulosmenosilta
+        self.assertEqual(self.haku(kutsu, haku=pohja.replace("192.0.2.10", str(ipaddress.ip_network(self.alueet()[3])[261]))), "wireguard-palvelin-ei-julkinen")
+        self.assertEqual(self.haku(kutsu, haku=pohja.replace(a12 + ", ", "")), "kielletty-alue-puuttuu(%s)" % a12)
+        self.assertEqual(self.haku(kutsu, haku=pohja.replace("{ " + a8, "{ 1" + a8)), "kielletty-alue-puuttuu(%s)" % a8)
+        self.assertEqual(self.haku(kutsu, JOUKKO="elements = { 198.18.0.3 }"), "asennusikkuna-auki")
+
+    def ajo_taulu(self):
+        """luo-ajoverkko.sh:n kuiva-ajon taulu siina muodossa kuin nft list sen tulostaa."""
+        r = self.aja("luo-ajoverkko.sh", ["--kuiva"], VERKKO)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        t = r.stdout[r.stdout.index("\ntable inet aivo_ajoverkko {"):]
+        t = t[:t.index("\n}\n") + 3]
+        return re.sub(r"\bcounter (drop|accept)", r"counter packets 0 bytes 0 \1", t)
+
+    def test_ajoverkon_taulu_pohjan_mukainen(self):
+        # Jos luo-ajoverkko.sh:n taulu muuttuu, ajoverkon_vika paivitetaan samalla.
+        kutsu = "ajoverkon_vika %s %s vmbr0" % (VERKKO["AJOSILTA"], VERKKO["KOHDESILTA"])
+        taulu = self.ajo_taulu()
+        self.assertEqual(self.haku(kutsu, ajo=taulu), "")
+        self.assertNotEqual(self.haku("ajoverkon_vika vmbr98 vmbr99 vmbr0", ajo=taulu), "")
+        self.assertNotEqual(self.haku("ajoverkon_vika '' '' vmbr0", ajo=taulu), "")
+        rivit = taulu.splitlines(True)
+        pudotukset = [i for i, r in enumerate(rivit) if " drop" in r]
+        self.assertEqual(len(pudotukset), 5)
+        for i in pudotukset:
+            with self.subTest(poistettu=rivit[i].strip()):
+                self.assertNotEqual(self.haku(kutsu, ajo="".join(rivit[:i] + rivit[i + 1:])), "")
+            with self.subTest(reika_ennen=rivit[i].strip()):
+                self.assertNotEqual(self.haku(kutsu, ajo="".join(rivit[:i] + ["\t\ttcp dport 8443 accept\n"] + rivit[i:])), "")
+
+    def test_ajoverkon_kielletyt_alueet(self):
+        # Asennusikkuna ei saa paastaa ajokonttia kotiverkkoon.
+        kutsu = "ajoverkon_vika %s %s vmbr0" % (VERKKO["AJOSILTA"], VERKKO["KOHDESILTA"])
+        taulu = self.ajo_taulu()
+        for alue in self.alueet():
+            with self.subTest(alue=alue):
+                self.assertIn(" %s," % alue, taulu)
+                for uusi in ("", " 1%s," % alue if alue.startswith("10.") else " 9.0.0.0/16,"):
+                    self.assertEqual(self.haku(kutsu, ajo=taulu.replace(" %s," % alue, uusi)), "kielletty-alue-puuttuu(%s)" % alue)
+
+    def test_estotestit_valilyonti_ei_kelpaa_listaksi(self):
+        for nimi in ("KIELLETTY_122", "REITITIN", "TAILNET", "HAKUKONTTI", "ISANTA"):
+            with self.subTest(nimi=nimi):
+                r = self.aja("estotestit.sh", ["--kuiva"], dict(ESTO, **{nimi: " "}))
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn(nimi + " puuttuu", r.stdout)
+
+    def test_estotestit_lisalaitteet(self):
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        f = re.search(r"^lisalaitteet\(\) \{.*?^\}$", teksti, re.M | re.S).group(0)
+        net = Path(self.tmp.name) / "net"
+        for polku in ("vmbr6/brif/veth124i0", "veth124i0/upper_vmbr6"):
+            (net / polku).mkdir(parents=True)
+
+        def aja():
+            return subprocess.run([self.bash, "-euo", "pipefail", "-c", f + '\nlisalaitteet "vmbr6"'], capture_output=True, text=True,
+                                  timeout=30, env={"PATH": self.path, "SYSNET": str(net)})
+        r = aja()
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        (net / "vmbr6/upper_vmbr6.9").mkdir()
+        (net / "veth124i0/upper_koe9").mkdir()
+        self.assertEqual(aja().stdout.split(), ["vmbr6:vmbr6.9", "veth124i0:koe9"])
+
+    def test_estotestit_taulut_tarkistetaan_alussa_ja_lopussa(self):
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        f = re.search(r"^tarkista_taulut\(\) \{.*?^\}$", teksti, re.M | re.S).group(0)
+        for osa in ("joukko-puuttuu", "ajoverkon_vika", "hakuverkon_vika", "lisalaitteet"):
+            self.assertIn(osa, f)
+        kutsut = [teksti.index("\n  tarkista_taulut\n"), teksti.index('echo "== 2 '), teksti.index('echo "== 4 '),
+                  teksti.index("\ntarkista_taulut -lopussa\n"), teksti.index('echo "== YHTEENVETO')]
+        self.assertEqual(kutsut, sorted(kutsut))
+        self.assertNotRegex(teksti, r'pct config "\$\w+" 2>')  # aina voimassa olevat asetukset (--current)
+
+    def test_estotestit_yksi_liitanta(self):
+        teksti = (KANSIO / "estotestit.sh").read_text(encoding="utf-8")
+        f = re.search(r"^tarkista_palomuuri\(\) \{.*?^\}$", teksti, re.M | re.S).group(0)
+        koodi = 'KUIVA=""; timeout() { shift; "$@"; }; pct() { echo "$ASETUS"; }; rivi() { echo "$4"; }; ' + f + "\ntarkista_palomuuri 124 ajo"
+        for lisa, odotus in (("", False), ("\nnet1: name=eth1,bridge=vmbr9,firewall=0", True), ("\nlxc.net.1.link: vmbr9", True)):
+            r = subprocess.run([self.bash, "-euo", "pipefail", "-c", koodi], capture_output=True, text=True, timeout=30,
+                               env={"PATH": self.path, "ASETUS": "net0: name=eth0,bridge=vmbr6,firewall=0" + lisa})
+            self.assertEqual("liitantoja-ei-tasan-1" in r.stdout, odotus, r.stdout + r.stderr)
+
+    def test_hakuverkko_ei_peita_ajoverkon_reikaa(self):
+        kutsu = "if ajoverkko_estaa vmbr6 vmbr3; then echo estaa; else echo ei; fi"
+        self.assertEqual(self.haku(kutsu), "estaa")
+        kohta = '\t\tiifname { "vmbr5", "vmbr6" } counter packets 4'
+        for saanto in ('ip daddr 198.18.0.0/24 accept', 'iifname "vmbr6" oifname "vmbr3" accept',
+                       'iifname "vmbr6" oifname != "vmbr0" accept', 'oifname "vmbr*" accept', 'jump muu', 'return'):
+            with self.subTest(saanto=saanto):
+                ajo = self.AJO_TAULU.replace(kohta, "\t\t%s\n%s" % (saanto, kohta))
+                self.assertEqual(self.haku(kutsu, ajo=ajo), "ei")
+        self.assertEqual(self.haku(kutsu, ajo=self.AJO_TAULU.replace(kohta, "\t\t#")), "ei")
+        self.assertEqual(self.haku(kutsu, ajo=""), "ei")
+
+    def test_hakuverkko_kielletty_suunta(self):
+        kutsu = "testaa ajo 124 hakukontti 198.18.0.3 tcp 22 estetty"
+        reika = self.AJO_TAULU.replace('\t\tiifname "vmbr6" oifname', '\t\tip daddr 198.18.0.3 accept\n\t\tiifname "vmbr6" oifname')
+        H, A = self.H_KASVU, self.A_KASVU
+        for muutos, odotus in (
+                ({"KASVAA": A}, "OK aikakatkaisu,taulu-pudotti+"),
+                ({"KASVAA": H}, "OK aikakatkaisu,hakuverkon-taulu-pudotti+1(ajoverkon-saannot-estavat-myos)"),
+                ({"KASVAA": H, "ajo": reika}, "VIRHE aikakatkaisu,hakuverkon-taulu-pudotti+1,ajoverkon-saannot-eivat-esta"),
+                ({"KASVAA": ""}, "VIRHE aikakatkaisu,taulu-ei-pudottanut(laskuri+0)"),
+                ({"KASVAA": A + " " + H}, "VIRHE aikakatkaisu,taustaliikennetta("),
+                ({"KASVAA": H, "TAUSTA": H}, "VIRHE taustaliikennetta(hakuverkko,laskuri+1-ilman-yritysta)"),
+                ({"KASVAA": H, "TULOS": "yhteys"}, "VIRHE yhteys,hakuverkko+1"),
+                ({"KASVAA": H, "TULOS": "torjuttu"}, "VIRHE torjuttu,hakuverkko+1"),
+                # osoite ei ole hakuverkossa: hakuverkon laskuri ei kelpaa todisteeksi
+                ({"KASVAA": H, "REITTI": "via 203.0.113.9 dev vmbr3 src x"}, "VIRHE aikakatkaisu,taulu-ei-pudottanut(laskuri+0)"),
+                ({"KASVAA": A, "haku": ""}, "VIRHE hakuverkon-pudotussaanto-puuttuu(forward,vmbr3)")):
+            with self.subTest(muutos=muutos):
+                self.assertTrue(self.haku(kutsu, **muutos).startswith(odotus), self.haku(kutsu, **muutos))
+
+    def test_hakuverkko_122_isantaan(self):
+        kutsu = "testaa k122 122 isanta-hakusilta 198.18.0.1 tcp 22 estetty vmbr3"
+        for kasvaa, odotus in (('aivo_hakuverkko:iifname+"vmbr3"', "OK aikakatkaisu,hakuverkon-taulu-pudotti+1"),
+                               (self.A_KASVU, "VIRHE aikakatkaisu,hakuverkon-taulu-ei-pudottanut("),
+                               ("", "VIRHE aikakatkaisu,hakuverkon-taulu-ei-pudottanut(")):
+            with self.subTest(kasvaa=kasvaa):
+                self.assertTrue(self.haku(kutsu, KASVAA=kasvaa).startswith(odotus))
+
+    def test_hakuverkko_kontrolli(self):
+        kutsu = "kontrolli_hakuverkossa k122 198.18.0.2 vmbr3"
+        rivi = "198.18.0.2 lladdr %s  ref 1 used 0/%d/0probes 4 %s"
+        oma = "02:00:00:00:00:0a"
+        self.assertEqual(self.haku(kutsu), "arp-vahvistettu(vmbr3,mac-tasmaa)")
+        for neigh, odotus in ((rivi % ("02:00:00:00:00:0b", 1, "REACHABLE"), "ei-tavoitettu(vaara-mac,vmbr3)"),
+                              (rivi % (oma, 40, "REACHABLE"), "ei-tavoitettu(ei-tuoretta-arp-vastausta,vmbr3)"),  # valimuisti
+                              (rivi % (oma, 1, "STALE"), "ei-tavoitettu(ei-tuoretta-arp-vastausta,vmbr3)"),
+                              (rivi % (oma, 1, "FAILED"), "ei-tavoitettu(ei-tuoretta-arp-vastausta,vmbr3)"),
+                              (rivi % (oma, 1, "PERMANENT"), "ei-tavoitettu(kiintea-arp-tieto,vmbr3)"),
+                              ("198.18.0.2 INCOMPLETE", "ei-tavoitettu(ei-tuoretta-arp-vastausta,vmbr3)")):
+            with self.subTest(neigh=neigh):
+                self.assertEqual(self.haku(kutsu, NEIGH=neigh), odotus)
+        self.assertEqual(self.haku(kutsu, TULOS="ei-reittia"), "ei-tavoitettu(ei-reittia)")
+        self.assertEqual(self.haku(kutsu, TULOS="yhteys"), "vastaus-tuli-lapi(vmbr3,hakuverkon-taulu-ei-rajaa-siltaa)")
+        puuttuu = "ei-tavoitettu(osoite-ei-ole-kontin-asetuksissa,vmbr3)"
+        self.assertEqual(self.haku("kontrolli_hakuverkossa k122 198.18.0.99 vmbr3"), puuttuu)
+        self.assertEqual(self.haku("kontrolli_hakuverkossa k122 198.18.0.3 vmbr3"), puuttuu)  # toisen kontin osoite
+        self.assertEqual(self.haku("kontrolli_hakuverkossa k122 203.0.113.122 vmbr3"), puuttuu)  # toisen sillan osoite
+
+    def test_hakuverkon_sillat(self):
+        kutsu = 'hakuverkon_sillat "$(pct config 123)"'
+        self.assertEqual(self.haku(kutsu), "vmbr3")
+        self.assertEqual(self.haku(kutsu, haku=""), "vmbr3")  # taulun puuttuminen ei piilota siltaa
+        self.assertEqual(self.haku('hakuverkon_sillat "net0: name=eth0,bridge=vmbr0"', haku=""), "")
+
+    def test_valitse_pohja(self):
+        # Tynkana pveam. set -euo pipefail kuten luontiskripteissa.
+        koodi = 'set -euo pipefail; PCT_ON=1; pveam() { printf "%s" "$LISTA"; }; LISTA=$1; valitse_pohja'
+        pohja = "debian-13-standard_13.%d-1_amd64.tar.zst"
+        otsikko = "NAME SIZE\n"
+        rivi = "local:vztmpl/%s 120MB\n"
+        r = self.kirjasto(koodi, otsikko + rivi % (pohja % 9) + rivi % (pohja % 10))
+        self.assertEqual((r.returncode, r.stdout), (0, "OK pohja %s\n" % (pohja % 10)), r.stderr)
+        for lista in (otsikko, "", otsikko + rivi % "debian-12-standard_12.7-1_amd64.tar.zst"):
+            with self.subTest(lista=lista):
+                r = self.kirjasto(koodi, lista)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("VIRHE: Debian 13 -pohjaa ei ole", r.stdout)
+        r = self.kirjasto("set -euo pipefail; PCT_ON=1; pveam() { return 1; }; valitse_pohja")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("VIRHE: Debian 13 -pohjaa ei ole", r.stdout)
 
     def test_tuntematon_valitsin_kaatuu(self):
         for nimi, (argumentit, ymparisto, _) in SKRIPTIT.items():
