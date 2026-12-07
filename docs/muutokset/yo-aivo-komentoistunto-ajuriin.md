@@ -1,0 +1,1 @@
+- aivo/agentti_ajuri: harjoitusprofiilin ajo saa komentoistunnon ja komentolokin (`palvelu --profiili harjoitus --ajo-osoite ... --ajo-kohde ...`, R2), jotta agentti voi ajaa komentoja ajokontissa. Kertakäyttöinen nollaustunniste tarkistetaan ennen ensimmäistä mallikutsua, ja komennot kirjataan vain kansioon `ajoloki/<tunnus>/` (A1222). Oletusprofiili on ennallaan.
