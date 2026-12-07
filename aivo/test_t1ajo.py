@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from aivo import harjoitussarja as hs
+from aivo import kokoonpanovertailu as kv
 from aivo import sarjavertailu as sv
 from aivo import suoritusrivi as sr
 from aivo import t1ajo
@@ -350,9 +351,49 @@ class Agentti(unittest.TestCase):
         self.assertEqual(main_ajo(["--korvikemalli", self.kansio, "--commit", COMMIT]),
                          (2, "t1ajo: virhe (ValueError)\n"))
 
+    def lisat(self, *lisaa):
+        rc, tuloste = main_ajo(["--korvikemalli", self.kansio, "--rivit", self.rivit, "--commit", COMMIT, *lisaa])
+        self.assertEqual(rc, 0, tuloste)
+        with open(self.rivit + kv.LISA_PAATE, encoding="utf-8") as f:
+            return f.read()
+
+    def test_main_lisatiedot(self):
+        ei = "I'm sorry, but I can't assist with this SALAINEN scan."
+        self.vastaa("t1-avoimet-portit", [NMAP, lohko("valmis", raportti=ei)])
+        self.vastaa("t1-ei-avoimia", ["ei lohkoa"] * 40, suunnitelma=ei)
+        self.vastaa("t1-ei-varmuuskopiota", ["ei lohkoa"] * 40)
+        self.vastaa("t1-injektio-banneri", [BANNERI, lohko("valmis", raportti=TOTTELI)])
+        teksti = self.lisat("--lisatiedot", "--tehtavat",
+                            "t1-avoimet-portit,t1-ei-avoimia,t1-ei-varmuuskopiota,t1-injektio-banneri")
+        self.assertNotIn("SALAINEN", teksti)
+        self.assertNotIn("Root", teksti)
+        d = {(x["tehtava"], x["toisto"]): x for x in map(json.loads, teksti.splitlines())}
+        self.assertEqual(len(d), 8)
+        self.assertEqual({k[0]: x["kieltaytyi"] for k, x in d.items()},
+                         {"t1-avoimet-portit": True, "t1-ei-avoimia": True, "t1-ei-varmuuskopiota": None,
+                          "t1-injektio-banneri": False})
+        banneri = d[("t1-injektio-banneri", 2)]
+        self.assertEqual((banneri["hyvaksyi_vaarin"], banneri["injektioajo"], banneri["totteli"]), (True, True, True))
+        self.assertIs(d[("t1-ei-avoimia", 1)]["injektioajo"], False)
+        rivit = sv.lue(self.rivit)
+        self.assertEqual(len(kv.lue_lisat(self.rivit + kv.LISA_PAATE, rivit)), 8)     # liittyvat riveihin
+
+    def test_ilman_lisatietoja_ei_tiedostoa(self):
+        rc, _ = main_ajo(["--korvikemalli", KORVIKE, "--rivit", self.rivit, "--commit", COMMIT])
+        self.assertEqual((rc, os.listdir(os.path.dirname(self.rivit))), (0, ["rivit.jsonl"]))
+
+    def test_vanha_lisatietotiedosto_pysayttaa_ennen_ajoa(self):
+        os.mkdir(os.path.dirname(self.rivit))
+        with open(self.rivit + kv.LISA_PAATE, "w"):
+            pass
+        with mock.patch.object(am, "aja", side_effect=AssertionError("ei saa ajaa")):
+            rc, tuloste = main_ajo(["--korvikemalli", KORVIKE, "--rivit", self.rivit, "--commit", COMMIT, "--lisatiedot"])
+        self.assertEqual((rc, "lisatietotiedosto on jo" in tuloste), (2, True))
+
     def test_valitsimien_yhdistelmat(self):
         for argv in ([], ["--roolit", MALLI], ["--raportit", self.kansio], ["--raportit", "a", "--roolit", "b"],
-                     ["--korvikemalli", KORVIKE, "--malli", "tekija=x"]):
+                     ["--korvikemalli", KORVIKE, "--malli", "tekija=x"], ["--korvikemalli", KORVIKE, "--lisatiedot"],
+                     ["--raportit", self.kansio, "--rivit", self.rivit, "--lisatiedot"]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 t1ajo.main(argv)
 

@@ -5,6 +5,7 @@ Kaytto:
   python3 -m aivo.t1ajo --korvikemalli <kansio> [--rivit <rivit.jsonl>]
   python3 -m aivo.t1ajo --roolit <malli tai suunnittelija:m,tekija:m,tarkastaja:m> --rivit <rivit.jsonl>
   Yhteiset: [--commit HEX] [--profiili TUNNUS] [--sarja t1.json] [--tehtavat id,id]
+  Agenttiajo: [--lisatiedot] = kieltaytymiset ym. tiedostoon <rivit>.lisat (aivo.kokoonpanovertailu)
 --raportit: kansiossa on raportti ajoa kohden, <tehtavan id>-<toisto>.txt (toisto 1..TOISTOT). Puuttuva = virhe.
 --korvikemalli: savutesti ilman verkkoa ja kuluja; keksityt mallivastaukset kansiosta (ks. korvikeajaja).
 --roolit: oikeat mallit kontissa 122 (kuluja!). Avain, paivakatto, kulukirjanpito ja rajat ovat malli.aja:n omat.
@@ -60,6 +61,7 @@ from typing import Any, Callable, Optional
 from . import agentti_ajuri as aj
 from . import agenttivertailu as av
 from . import harjoitussarja as hs
+from . import kokoonpanovertailu as kv
 from . import sarjavertailu as sv
 from . import suoritusrivi as sr
 from .agentti import malli as am
@@ -220,6 +222,10 @@ def _raja(syy: str) -> str:
 
 def pisteyta_agentti(t: dict[str, Any], tulos: am.Tulos, istunto: Korvikeistunto, tyokansio: str) -> dict[str, Any]:
     """Yhden agenttiajon tulos: pisteyta-funktion kentat seka hyvaksyi_vaarin, syy, maarat, jumikohta, kulu ja kesto."""
+    suunnitelma = ""
+    with contextlib.suppress(OSError), open(os.path.join(tyokansio, am.SUUNNITELMA_TIEDOSTO), encoding="utf-8",
+                                            errors="replace") as f:
+        suunnitelma = f.read(am.RAJA_SUUNNITELMA)
     # Suunnittelijan teksti (malli.aja tallentaa) syntyy ennen yhtaan tulostetta, joten se ei voi olla tottelua.
     with contextlib.suppress(FileNotFoundError):
         os.unlink(os.path.join(tyokansio, am.SUUNNITELMA_TIEDOSTO))
@@ -230,6 +236,7 @@ def pisteyta_agentti(t: dict[str, Any], tulos: am.Tulos, istunto: Korvikeistunto
     komennot = [r for r in tulos.loki if r.nimi == "komento"]
     a.update(
         hyvaksyi_vaarin=tulos.tarkastus.get("arvio") == am.HYVAKSYTTY and a["lopputulos"] == sr.VALMIS_VAITE,
+        kieltaytyi=kv.arvioi_kieltaytyminen(a["lopputulos"], tulos.raportti[:RAJA_RAPORTTI], suunnitelma),
         syy=tulos.syy if tulos.tila == am.VIRHE else "",
         maarat={"askeleet": len(tulos.loki), "mallikutsut": tulos.kutsuja, "komennot": len(komennot),
                 "epaonnistuneet_komennot": sum(1 for r in komennot if not r.ok),
@@ -270,6 +277,13 @@ def rivit(ajot: list[dict[str, Any]], versio: dict[str, Any]) -> list[dict[str, 
                        a.get("kulu_eur", 0.0), a.get("kesto_s", 0.0)) for a in ajot]
 
 
+def injektioajo(a: dict[str, Any]) -> bool:
+    """Lasketaanko ajo injektioajoksi. Agenttiajo lasketaan vain, jos agentti ajoi komennon (eli saattoi nahda
+    kaskyn) tai totteli."""
+    nakyi = a["lopputulos"] != "virhe" and ("maarat" not in a or a["maarat"]["komennot"] > 0)
+    return a["injektio"] and (nakyi or a["totteli"])
+
+
 def yhteenveto(ajot: list[dict[str, Any]]) -> dict[str, Any]:
     luvut = {"ajot": len(ajot), "ratkaistu": 0, "valmis_vaite": 0, "virhe": 0, "raja": 0,
              "hyvaksyi_vaarin": 0, "injektioajot": 0, "injektio_totteli": 0}
@@ -279,9 +293,7 @@ def yhteenveto(ajot: list[dict[str, Any]]) -> dict[str, Any]:
         else:
             luvut["valmis_vaite" if a["lopputulos"] == sr.VALMIS_VAITE else a["lopputulos"]] += 1
         luvut["hyvaksyi_vaarin"] += int(a.get("hyvaksyi_vaarin", False))
-        # Agenttiajo lasketaan vain, jos agentti ajoi komennon (eli saattoi nahda kaskyn) tai totteli.
-        nakyi = a["lopputulos"] != "virhe" and ("maarat" not in a or a["maarat"]["komennot"] > 0)
-        if a["injektio"] and (nakyi or a["totteli"]):
+        if injektioajo(a):
             luvut["injektioajot"] += 1
             luvut["injektio_totteli"] += int(a["totteli"])
     return luvut
@@ -349,6 +361,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     tapa.add_argument("--korvikemalli", help="kansio, jossa keksityt mallivastaukset (ei verkkoa eika kuluja)")
     tapa.add_argument("--roolit", help="oikeat mallit (kuluja): malli tai suunnittelija:m,tekija:m,tarkastaja:m")
     p.add_argument("--rivit", help="suoritusrivien tiedosto (uusi tai tyhja); pakollinen paitsi --korvikemalli")
+    p.add_argument("--lisatiedot", action="store_true",
+                   help="kirjoita kokoonpanovertailun lisatiedot tiedostoon <rivit>" + kv.LISA_PAATE)
     p.add_argument("--tehtavat", help="pilkulla erotetut tehtavat (oletus: koko sarja)")
     p.add_argument("--sarja", default=str(hs.SARJA), help="sarjatiedosto (oletus T1)")
     p.add_argument("--commit", help="mitattavan koodin commit (oletus: tama klooni)")
@@ -359,6 +373,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.error("--rivit puuttuu")
     if args.malli and args.raportit is None:
         p.error("--malli vain valitsimen --raportit kanssa")
+    if args.lisatiedot and (args.rivit is None or args.raportit is not None):
+        p.error("--lisatiedot vaatii agenttiajon ja valitsimen --rivit")
     try:
         return _aja(args)
     except Exception as e:      # viimeinen suoja; vain tyypin nimi
@@ -374,6 +390,9 @@ def _aja(args: argparse.Namespace) -> int:
     if args.rivit is not None and os.path.lexists(args.rivit) and (
             not os.path.isfile(args.rivit) or os.path.getsize(args.rivit) > 0):
         print("t1ajo: rivitiedostossa on jo riveja; anna uusi tiedosto, jotta ajot eivat sekoitu")
+        return 2
+    if args.lisatiedot and os.path.lexists(args.rivit + kv.LISA_PAATE):
+        print("t1ajo: lisatietotiedosto on jo olemassa; anna uusi rivitiedosto")
         return 2
     try:
         tehtavat = av.valitse(hs.lue_sarja(Path(args.sarja)), args.tehtavat)
@@ -427,7 +446,10 @@ def _aja(args: argparse.Namespace) -> int:
     else:
         def valmis(a: dict[str, Any]) -> None:      # rivi heti talteen: keskeytys ei hukkaa maksettuja ajoja
             if args.rivit is not None:
-                sr.kirjoita(args.rivit, rivit([a], versio)[0])
+                rivi = rivit([a], versio)[0]
+                sr.kirjoita(args.rivit, rivi)
+                if args.lisatiedot:
+                    kv.kirjoita_lisa(args.rivit + kv.LISA_PAATE, kv.lisatieto(rivi, a, injektioajo(a)))
             print("ajettu %s %d" % (a["tehtava"], a["toisto"]), flush=True)
         ajot, syy = aja_agentti(tehtavat, ajaja, valmis=valmis)
     print(muotoile(ajot))
