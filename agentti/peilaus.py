@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import varmuuskopio_raportti
 from .tilannekuva import siivoa
 
 OLETUS_PAIVIA = 14
@@ -41,6 +42,7 @@ def peilaa(perus, kohde, paivia=OLETUS_PAIVIA, nyt=None):
         if (perus / nimi).is_file():
             _kopioi_siivottuna(perus / nimi, kohde / nimi)
             n += 1
+    varmuuskopio_raportti.kirjoita(perus, kohde, nyt)  # aina: puuttuva tila nakyy "ei tietoa"
     (kohde / "paivitetty.txt").write_text(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(nyt)) + "\n", encoding="utf-8")
     return n
 

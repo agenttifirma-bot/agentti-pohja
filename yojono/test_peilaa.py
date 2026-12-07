@@ -1,8 +1,10 @@
 """peilaa.sh: paikallinen bare-repo kohteena (ei verkkoa, ei avainta)."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -50,6 +52,17 @@ class PeilaaTesti(unittest.TestCase):
         self.assertIn("[poistettu]", t.stdout)
         self.assertNotIn("sk-xxx", t.stdout)
         self.assertEqual(self.kohteen_tiedosto("README.md").stdout, "x\n")  # muu sisalto sailyy
+
+    def test_varmuuskopion_tila_paatyy_repoon(self):
+        self.assertEqual(self.aja().returncode, 0)
+        puuttuva = json.loads(self.kohteen_tiedosto("raportit-palvelin/varmuuskopio.json").stdout)
+        self.assertEqual(puuttuva["tila"], "ei tietoa")
+        (self.perus / "varmuuskopio-tila.json").write_text(json.dumps({
+            "versio": 1, "aika": int(time.time()), "kontteja": 2, "onnistuneet": 2, "epaonnistuneet": [],
+            "drive": {"tulos": "ok", "siirretty": 2, "puuttuvat": []}, "levy_prosentti": 58}))
+        r = self.aja()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(self.kohteen_tiedosto("raportit-palvelin/varmuuskopio.json").stdout)["tila"], "ok")
 
     def test_toinen_ajo_onnistuu(self):
         self.assertEqual(self.aja().returncode, 0)
