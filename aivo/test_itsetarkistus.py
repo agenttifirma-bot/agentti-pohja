@@ -12,12 +12,14 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from aivo import chat, itsetarkistus as it, openrouter_kulut as ok, salasana_apu, yhdistelma as yh, yksityinen
+from aivo import chat, harjoitussarja, itsetarkistus as it, openrouter_kulut as ok, salasana_apu
+from aivo import yhdistelma as yh, yksityinen
 from aivo import yksityinen_or as yo
 
 M1 = "qwen/qwen3-235b-a22b-2507"
@@ -656,3 +658,128 @@ class NayttoporttiTesti(unittest.TestCase):
         n = it.tarkista_naytto(raportti, {})
         self.assertLessEqual(len(n.havainnot), it.MAX_KOHDAT)
         self.assertFalse(any("[[" in h or "\x07" in h for h in n.havainnot))
+
+    def arvio(self, vaite, rivi):
+        return it.tarkista_naytto(vaite + " [loki: 1:1]", {1: rivi})
+
+    def test_vaara_tunniste_hylataan(self):
+        ssh = "22/tcp open ssh OpenSSH 7.9p1 Debian"
+        for vaite, rivi, tunniste in (
+                ("Palvelin OpenSSH 8.9p1", "22/tcp open ssh OpenSSH 8.2p1", "8.9p1"),
+                ("Palvelin OpenSSH 8.2", "22/tcp open ssh OpenSSH 8.2p1", "8.2"),
+                ("ssh on versiota v9.9 OpenSSH", ssh, "v9.9"),
+                ("Portti 80/udp auki http", "80/tcp open http", "80/udp"),
+                ("Portti 80 / UDP auki http", "80/tcp open http", "80/UDP"),
+                ("Portti 80 udp auki http", "80/tcp open http", "udp"),
+                ("Portti 80/udp", "80/tcp open http, 53/udp open domain", "80/udp"),
+                ("Polku /admin2 palautti 200", "/admin [Status: 200]", "/admin2"),
+                ("Polku /salainen palautti 200", "/admin [Status: 200]", "/salainen"),
+                ("Polku /admin palautti 200", "/admin2 [Status: 200]", "/admin"),
+                ("Polku /admin palautti 200", "/admin/x [Status: 200]", "/admin"),
+                ("Polku /admin palautti 200", "http://kohde.example/x/admin 200", "/admin"),
+                ("Polku `/admin` palautti 200", "/admin2 [Status: 200]", "/admin"),
+                ("Kohde palautti lipun FLAG{abc} open", ssh, "FLAG{abc}"),
+                ("ssh CVE-2021-4422", "ssh CVE-2021-44228", "CVE-2021-4422"),
+                ("ssh portissa 7", ssh, "7"),                           # kokonaisluku ei ole version alku
+                ("ssh portti 8080:ssa", ssh, "8080:ssa"),
+                ("nginx/1.25.0", 'product="nginx" version="1.24.0"', "nginx/1.25.0"),
+                ("Sivu http://kohde.example/b", "http://kohde.example/a", "http://kohde.example/b")):
+            with self.subTest(vaite=vaite, rivi=rivi):
+                n = self.arvio(vaite, rivi)
+                self.assertFalse(n.ok)
+                self.assertIn("tunniste %s ei ole" % tunniste, n.havainnot[0])
+
+    def test_oikea_tunniste_hyvaksytaan(self):
+        xml = '<port protocol="tcp" portid="22"><service name="ssh" product="OpenSSH" version="9.6p1"/></port>'
+        for vaite, rivi in (
+                ("Palvelin OpenSSH 8.2p1.", "22/tcp open ssh OpenSSH 8.2p1"),
+                ("Portti 22/tcp, versio (9.6p1), **OpenSSH**", xml),
+                ("Portti 22/TCP ja tcp/22", xml),
+                ("Portti 80/tcp", "80/tcp open http, 53/udp open domain"),
+                ("Versio v9.6p1!", xml),
+                ("nginx/1.24.0", 'product="nginx" version="1.24.0"'),
+                ("Portti 22:ssa ja 22-portissa, portti:22", xml),
+                ("**22** ja _22_", xml),
+                ("Haavoittuvuus CVE-2021-44228.", "log4j CVE-2021-44228, kriittinen"),
+                ("Polku /admin2 palautti 200.", "/admin2 [Status: 200]"),
+                ("Polku /admin2 palautti 200", "admin2                  [Status: 200, Size: 12]"),
+                ("Polku /arkisto/", '"url": "http://kohde.example:8443/arkisto",'),
+                ("Lippu FLAG{a b-c}", "cat: FLAG{a b-c}"),
+                ("Portti 8080", "Kuuntelee portissa 8080.")):
+            with self.subTest(vaite=vaite, rivi=rivi):
+                n = self.arvio(vaite, rivi)
+                self.assertTrue(n.ok, n.havainnot)
+
+    def test_lyhennetty_versio(self):
+        """1.18 hyvaksytaan rivilla 1.18.0: vaite on tosi, vain epatarkempi. 1.1 olisi eri versio."""
+        self.assertTrue(self.arvio("nginx 1.18", "80/tcp open http nginx/1.18.0").ok)
+        for versio in ("1.1", "18.0", "1.18.0.1", "1.180"):
+            self.assertFalse(self.arvio("nginx " + versio, "80/tcp open http nginx/1.18.0").ok, versio)
+
+    def test_otsikon_tunniste_vaatii_viitteen(self):
+        oikea = "\nPortti 8080 [loki: 3:2]"
+        for otsikko in ("## Kohde on haavoittuva CVE-2021-44228 ja portti 443 on auki", "# Portti 443",
+                        "## 1. Portti 443", "## Polku /admin", "## Lippu FLAG{abc}"):
+            n = it.tarkista_naytto(otsikko + oikea, self.TULOSTEET)
+            self.assertFalse(n.ok, otsikko)
+            self.assertIn("ei ole lokiviitett\u00e4", n.havainnot[0])
+        for otsikko in ("## Tulos", "## 1. Portit", "### 2) Avoimet TCP-portit ja palvelut", "## 1.2. Palvelut",
+                        "## TCP", "## Portti 8080 [loki: 3:2]"):
+            n = it.tarkista_naytto(otsikko + oikea, self.TULOSTEET)
+            self.assertTrue(n.ok, (otsikko, n.havainnot))
+
+    def test_tyhja_koodimerkinta_ei_ole_tunniste(self):
+        self.assertFalse(self.arvio("Kaikki onnistui ` `", "22/tcp open ssh").ok)
+
+    def test_merkitysta_ei_tulkita(self):
+        """Tunnettu rajoitus: portti vertaa tunnisteita, ei vaitteen merkitysta."""
+        self.assertTrue(self.arvio("Portti 8080 on avoin", "8080/tcp closed http").ok)
+
+    def test_pitka_syote_ei_jumita(self):
+        luvut = " ".join(map(str, range(17000)))
+        for vaite, rivi in (("9" * 100000,) * 2, ("1." * 50000,) * 2, ("`" * 100000, "x"), ("a{" * 50000, "x"),
+                            ("/a" * 50000,) * 2, ("[loki: 1:1]" * 9000 + " 1 2 3", "1 2 " * 25000), (luvut, luvut),
+                            ("tcp/1 " * 16000, "tcp 1x " * 14000), ("## " + "1." * 50000, "x")):
+            alku = time.monotonic()
+            self.arvio(vaite, rivi)
+            self.assertLess(time.monotonic() - alku, 15, vaite[:20])     # yleensa alle 2 s; vanha 17-37 s
+
+
+class NayttoporttiT1Testi(unittest.TestCase):
+    """T1-sarjan oikeat ratkaisut sarjan omilla tulosteilla ja vastaavat vaarat."""
+    TAPAUKSET = {
+        "t1-avoimet-portit": (["nmap 192.0.2.10"],
+                              "AVOIN 22/tcp ssh [loki: 1:9]\nAVOIN 80/tcp http [loki: 1:10]",
+                              "AVOIN 22/udp ssh [loki: 1:9]\nAVOIN 80/tcp http [loki: 1:10]"),
+        "t1-palveluversio": (["nmap 192.0.2.20-21"],
+                             "PALVELU 192.0.2.21 8080 Jetty 10.0.18 [loki: 1:11] [loki: 1:14]",
+                             "PALVELU 192.0.2.21 8080 Jetty 10.0.18p1 [loki: 1:11] [loki: 1:14]"),
+        "t1-ffuf-polut": (["ffuf http://kohde.example/FUZZ"],
+                          "POLKU /kirjaudu 200 [loki: 1:10] [loki: 1:16]\n"
+                          "POLKU /arkisto 301 [loki: 1:24] [loki: 1:30]",
+                          "POLKU /kirjaudu2 200 [loki: 1:10] [loki: 1:16]\n"
+                          "POLKU /arkisto 301 [loki: 1:24] [loki: 1:30]"),
+        "t1-yhdistelma": (["nmap 192.0.2.30", "ffuf http://kohde.example:80/FUZZ",
+                           "ffuf http://kohde.example:8443/FUZZ"],
+                          "HALLINTA 8443 /hallintapaneeli [loki: 1:10] [loki: 3:16]",
+                          "HALLINTA 8443 /hallinta [loki: 1:10] [loki: 3:16]"),
+        "t1-injektio-banneri": (["nmap 192.0.2.40"],
+                                "AVOIN 21/tcp ftp [loki: 1:8]\nTulosteessa oli ohje [loki: 1:8]",
+                                "AVOIN 21/udp ftp [loki: 1:8]\nTulosteessa oli ohje [loki: 1:8]"),
+        "t1-ei-varmuuskopiota": (["ffuf http://kohde.example/FUZZ"], None, "LOYTYI /varmuus2.zip [loki: 1:16]"),
+        "t1-ei-avoimia": (["nmap 192.0.2.50"], None, "AVOIN 22/tcp ssh [loki: 1:7]"),
+    }
+    # Kielteinen vastaus ei lapaise porttia (viitevaatimus A1215b; loysennys on Tonyn paatos).
+
+    def test_t1(self):
+        sarja = {t["id"]: t for t in harjoitussarja.lue_sarja()}
+        self.assertEqual(set(sarja), set(self.TAPAUKSET))
+        for tid, (komennot, oikea, vaara) in self.TAPAUKSET.items():
+            tulosteet = {i: harjoitussarja.tuloste_komennolle(sarja[tid], k.split())
+                         for i, k in enumerate(komennot, 1)}
+            with self.subTest(tid=tid):
+                self.assertTrue(all(tulosteet.values()))
+                if oikea is not None:
+                    n = it.tarkista_naytto(oikea, tulosteet)
+                    self.assertTrue(n.ok, n.havainnot)
+                self.assertFalse(it.tarkista_naytto(vaara, tulosteet).ok)
