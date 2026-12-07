@@ -3,7 +3,7 @@
 
 Tuotannon Drive-siirto on isannan oma cron-rivi (/etc/cron.d/rclone-backup, kohde gcrypt:), ei varmuuskopio-drive.sh. Siksi
 tama skripti ei muuta siirtoa vaan tarkistaa lopputuloksen:
-  1) onko jokaisella kontilla ja VM:lla valmis vzdump-arkisto viimeisen IKA_H tunnin ajalta,
+  1) onko jokaisella kontilla ja VM:lla valmis vzdump-arkisto viimeisimman yon ajalta (alkanut klo YON_ALKU jalkeen),
   2) onko sama arkisto samankokoisena Drivessa (rclone lsjson, vain luku),
   3) kuinka taynna varmuuskopiolevy on (None, jos levya ei ole liitetty).
 Tulos viedaan konttiin 115 (pct push), josta yojonon peilaus (agentti/peilaus.py) vie sen docs-repoon. Suunta on isanta -> kontti:
@@ -27,7 +27,7 @@ PVE = "/etc/pve"
 REMOTE = "gcrypt:"
 KONTTI = "115"
 KOHDE = "/var/lib/yojono/varmuuskopio-tila.json"
-IKA_H = 22  # alle 24 h: edellisen yon arkisto ei kelpaa taman yon kopioksi
+YON_ALKU = 2  # vzdump alkaa 2.30; klo 2.00 vanhemmat arkistot (myos eilisen kasin otetut) eivat kelpaa taman yon kopioksi
 NIMI_RE = re.compile(r"^vzdump-(?:lxc|qemu)-(\d+)-(\d{4}_\d\d_\d\d-\d\d_\d\d_\d\d)\.(?:tar|vma)(?:\.(?:zst|gz|lzo))?$")
 
 
@@ -36,9 +36,16 @@ def odotetut(pve):
     return sorted({int(p.stem) for d in ("lxc", "qemu-server") for p in (Path(pve) / d).glob("*.conf") if p.stem.isdigit()})
 
 
-def yon_arkistot(dump, nyt, ika_h=IKA_H):
+def yon_alku(nyt):
+    """Viimeisin paikallinen klo YON_ALKU ennen hetkea nyt."""
+    t = time.localtime(nyt)
+    alku = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, YON_ALKU, 0, 0, 0, 0, -1))
+    return alku if alku <= nyt else time.mktime((t.tm_year, t.tm_mon, t.tm_mday - 1, YON_ALKU, 0, 0, 0, 0, -1))
+
+
+def yon_arkistot(dump, nyt):
     """{ct: (nimi, koko)}: uusin valmis arkisto. Vzdump antaa lopullisen nimen vasta onnistuttuaan (kesken: .dat/.tmp)."""
-    tulos = {}
+    tulos, raja = {}, yon_alku(nyt)
     for p in sorted(Path(dump).iterdir(), key=lambda x: x.name):
         m = NIMI_RE.match(p.name)
         if not m or not p.is_file():
@@ -48,7 +55,7 @@ def yon_arkistot(dump, nyt, ika_h=IKA_H):
         except ValueError:
             continue
         koko = p.stat().st_size
-        if koko > 0 and alku >= nyt - ika_h * 3600:
+        if koko > 0 and raja <= alku <= nyt:
             tulos[int(m.group(1))] = (p.name, koko)
     return tulos
 
@@ -131,4 +138,6 @@ def main(argv=None, **korvaa):
 
 
 if __name__ == "__main__":
+    # Cronin oletus-PATH on /usr/bin:/bin, mutta pct on hakemistossa /usr/sbin.
+    os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     sys.exit(main())

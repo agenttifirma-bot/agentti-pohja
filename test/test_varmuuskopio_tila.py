@@ -34,7 +34,7 @@ class Suorita:
             ulos = json.dumps([{"Name": n, "Size": s} for n, s in self.eta]) if self.ulos is None else self.ulos
         elif k[0] == "pct":
             self.viety, rc = json.loads(Path(k[3]).read_text()), self.push_rc
-        return subprocess.CompletedProcess(k, rc, ulos, "SALAISUUS 10.0.0.1")
+        return subprocess.CompletedProcess(k, rc, ulos, "SALAISUUS 192.0.2.1")
 
 
 class IsantaTesti(unittest.TestCase):
@@ -73,6 +73,22 @@ class IsantaTesti(unittest.TestCase):
         self.arkisto(111, paate="tar.dat")
         self.arkisto(111, sisalto=b"")
         self.assertEqual(self.keraa(Suorita([a]))["epaonnistuneet"], [110, 111])
+
+    def test_yon_raja(self):
+        self.arkisto(110, aika="2026_12_06-10_00_00")  # eilen kasin otettu
+        self.arkisto(111, aika="2026_12_07-02_00_00")
+        self.arkisto(200, aika="2026_12_07-05_00_00", paate="vma.zst", laji="qemu")  # tulevaisuudessa
+        self.assertEqual(self.keraa(Suorita())["epaonnistuneet"], [110, 200])
+        self.assertEqual(isanta.yon_alku(NYT - 4 * 3600), NYT - 4 * 3600 - 22 * 3600 - 50 * 60)  # klo 0.50 -> eilen 2.00
+
+    def test_dump_hakemisto_puuttuu(self):
+        (self.levy / "dump").rmdir()
+        self.assertEqual(self.keraa(Suorita())["epaonnistuneet"], [110, 111, 200])
+
+    def test_rclone_aikakatkaisu(self):
+        self.kaikki()
+        t = self.keraa(mock.Mock(side_effect=subprocess.TimeoutExpired("rclone", 1)))
+        self.assertEqual(t["drive"]["tulos"], "ei tietoa")
 
     def test_poistetun_kontin_arkisto_ei_laske(self):
         self.arkisto(999)
@@ -156,7 +172,7 @@ class RaporttiTesti(unittest.TestCase):
     def test_onnistunut(self):
         r = self.raportti(self.tila())
         self.assertEqual(r["tila"], "ok")
-        self.assertEqual(r["yhteenveto"], "Varmuuskopio: OK, vzdump 16/16, Drive ok 16/16, levy 58 %")
+        self.assertEqual(r["yhteenveto"], "Varmuuskopio: OK, vzdump 16/16, Drive ok 16/16, levy 58 % (tarkistettu 2026-12-07 04:50)")
         self.assertEqual((r["tarkistettu"], r["voimassa_asti"]), ("2026-12-07 04:50", "2026-12-08 10:50"))
 
     def test_osittain_epaonnistunut(self):
@@ -164,6 +180,11 @@ class RaporttiTesti(unittest.TestCase):
                                     drive={"tulos": "puutteita", "siirretty": 14, "puuttuvat": [113]}))
         self.assertEqual(r["tila"], "virhe")
         self.assertIn("vzdump 15/16 (puuttuu: CT115), Drive puutteita 14/15 (puuttuu: CT113)", r["yhteenveto"])
+
+    def test_pelkka_vzdump_tai_pelkka_drive_virhe(self):
+        self.assertEqual(self.raportti(self.tila(onnistuneet=15, epaonnistuneet=[115],
+                                                 drive={"tulos": "ok", "siirretty": 15, "puuttuvat": []}))["tila"], "virhe")
+        self.assertEqual(self.raportti(self.tila(drive={"tulos": "puutteita", "siirretty": 15, "puuttuvat": [113]}))["tila"], "virhe")
 
     def test_puuttuva(self):
         r = raportti.raportti(self.t / "ei-ole.json", NYT)
@@ -189,18 +210,19 @@ class RaporttiTesti(unittest.TestCase):
 
     def test_virheellinen_on_ei_tietoa(self):
         for data in ("", "{", "[]", "x" * 30000, "[" * 15000, self.tila(versio=2), self.tila(aika="nyt"), self.tila(kontteja=True),
-                     self.tila(drive=None), self.tila(epaonnistuneet=["10.0.0.1"]), self.tila(onnistuneet=15),
+                     self.tila(drive=None), self.tila(epaonnistuneet=["192.0.2.1"]), self.tila(onnistuneet=15), self.tila(epaonnistuneet=[115]),
+                     self.tila(drive={"tulos": "ok", "siirretty": 16, "puuttuvat": [113]}),
                      self.tila(drive={"tulos": "gcrypt:polku", "siirretty": 1, "puuttuvat": []}),
                      self.tila(drive={"tulos": "ok", "siirretty": 3, "puuttuvat": []})):
             self.assertEqual(self.raportti(data)["tila"], "ei tietoa", str(data)[:80])
 
     def test_tuntemattomat_kentat_eivat_vuoda(self):
-        d = self.tila(polku="gdrive:salainen", ip="10.0.0.1")
+        d = self.tila(polku="gdrive:salainen", ip="192.0.2.1")
         d["drive"]["polku"] = "gdrive:salainen"
         teksti = json.dumps(self.raportti(d))
         self.assertIn('"ok"', teksti)
         self.assertNotIn("salainen", teksti)
-        self.assertNotIn("10.0.0.1", teksti)
+        self.assertNotIn("192.0.2.1", teksti)
 
     @unittest.skipIf(os.geteuid() == 0, "root lukee kaiken")
     def test_lukukelvoton(self):

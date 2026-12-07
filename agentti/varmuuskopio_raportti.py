@@ -97,7 +97,7 @@ def raportti(polku, nyt=None):
         drive += " (puuttuu: %s)" % _ct(d["puuttuvat"])
     levyteksti = "levy ei liitetty" if levy is None else "levy %d %%" % levy
     if levy is not None and levy >= LEVY_RAJA:
-        levyteksti += " (lähes täynnä)"
+        levyteksti += " (l\u00e4hes t\u00e4ynn\u00e4)"
     if t["epaonnistuneet"] or d["tulos"] == "puutteita" or levy is None or levy >= LEVY_RAJA:
         tila = "virhe"
     elif d["tulos"] != "ok":
@@ -105,7 +105,7 @@ def raportti(polku, nyt=None):
     else:
         tila = "ok"
     tulos = {"tila": tila,
-             "yhteenveto": "Varmuuskopio: %s, %s, %s, %s" % (tila.upper(), vzdump, drive, levyteksti),
+             "yhteenveto": "Varmuuskopio: %s, %s, %s, %s (tarkistettu %s)" % (tila.upper(), vzdump, drive, levyteksti, _aika(t["aika"])),
              "tarkistettu": _aika(t["aika"]),
              # Lukija pilvessa: taman jalkeen tieto on vanhentunut, vaikka peilaus olisi pysahtynyt.
              "voimassa_asti": _aika(t["aika"] + MAX_IKA_H * 3600)}
