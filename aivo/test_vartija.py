@@ -4,6 +4,7 @@ Kaikki henkilo-, paikka- ja osoitetiedot ovat keksittyja (synteettinen data)."""
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,6 +20,16 @@ VUOTO = ("Maija Esimerkkinen (maija.esimerkkinen@example.org, +358 40 123 4567) 
 PUHDAS = ("Toteuta mittari, joka laskee PR:ien keskimaaraisen lapimenoajan. Python 3.10 ja 3.12, "
           "rajat 300 kutsua/pv ja 0700-oikeudet. Versio 1.2.3, aikaleima 12:30:45, paiva 20.11.2026 ja "
           "2026-11-20, PR #363, HTTP 404, localhost:8800, sha a37009d6, 999.1.1.1 ei ole osoite.\n")
+
+
+def suoritinaika(funktio, *args, ajoja=3):
+    """Pienin prosessorin aika (s). Kellonaika kasvaa myos koneen muusta kuormasta, prosessorin aika juuri ei."""
+    ajat = []
+    for _ in range(ajoja):
+        alku = time.process_time()
+        funktio(*args)
+        ajat.append(time.process_time() - alku)
+    return min(ajat)
 
 
 def kysy_palauttaa(vastaus):
@@ -143,11 +154,8 @@ class AvainTesti(unittest.TestCase):
             self.assertEqual(self.syyt(t), [], t)
 
     def test_pahin_syote_ei_ole_neliollinen(self):
-        import time
         for teksti in ("key" * 5400, "token " * 2700, "key " + "a1" * 8000 + "\u00e4", "ssh-rsa AAAA" * 1400):
-            alku = time.perf_counter()
-            vartija.mekaaninen(teksti)
-            self.assertLess(time.perf_counter() - alku, 1.0, teksti[:12])
+            self.assertLess(suoritinaika(vartija.mekaaninen, teksti), 1.0, teksti[:12])
 
     def test_uudet_avainmuodot(self):
         b64u = "Zq8vR2mX9pL4tK7wN3bY6cH1aB3dE5fG7hJ9kL1mN3pQ5rS7"
@@ -494,15 +502,10 @@ class OsoiteTesti(unittest.TestCase):
             self.assertEqual(self.tyypit(teksti), [vartija.SYY_TAILNET], teksti)
 
     def test_tailnet_ei_ole_neliollinen(self):
-        import time
         for teksti in ("a." * 8000, "a-" * 8000 + ".ts", "a." * 8000 + "ts.ne", "a:" * 8000, "1." * 8000,
                        "fd" + ":" * 8000, "FI12 " * 4000, "eyJ" + "a" * 16000):
-            alku = time.perf_counter()
-            vartija.mekaaninen(teksti)
-            self.assertLess(time.perf_counter() - alku, 0.2, teksti[:12])
-        alku = time.perf_counter()
-        list(vartija.TAILNET_RE.finditer("a." * 8000))
-        self.assertLess(time.perf_counter() - alku, 0.2)
+            self.assertLess(suoritinaika(vartija.mekaaninen, teksti), 0.2, teksti[:12])
+        self.assertLess(suoritinaika(lambda: list(vartija.TAILNET_RE.finditer("a." * 8000))), 0.2)
 
 
 
@@ -553,12 +556,9 @@ class LokimuotoTesti(unittest.TestCase):
         self.assertNotIn(vartija.SYY_IBAN, vartija.mekaaniset_tyypit("tili DE88-3704-0044-0532-0130-00 loppu"))
 
     def test_ei_neliollinen(self):
-        import time
         for teksti in ("a." * 8000, ":a" * 8000, "_a" * 8000, "a:" * 8000, "ip:" + "fe80:" * 3000,
                        "FI21\u00a0" * 4000, "FI12-" * 4000, "g" * 16000 + ":fe80::1"):
-            alku = time.perf_counter()
-            vartija.mekaaninen(teksti)
-            self.assertLess(time.perf_counter() - alku, 0.1, teksti[:12])
+            self.assertLess(suoritinaika(vartija.mekaaninen, teksti), 0.1, teksti[:12])
 
 class IbanJaHetuTesti(unittest.TestCase):
     @staticmethod
@@ -672,17 +672,8 @@ class ValimerkkiJaAlaviivaTesti(unittest.TestCase):
             self.assertLessEqual(osa, kaikki, repr(teksti))
 
     def test_lineaarinen(self):
-        import time
-
-        def aika(teksti):
-            parhaat = []
-            for _ in range(3):
-                alku = time.perf_counter()
-                vartija.mekaaninen(teksti)
-                parhaat.append(time.perf_counter() - alku)
-            return min(parhaat)
         for kuvio in PATOLOGISET:
-            ajat = {n: aika((kuvio * (n // len(kuvio) + 1))[:n]) for n in (5000, 20000, 80000)}
+            ajat = {n: suoritinaika(vartija.mekaaninen, (kuvio * (n // len(kuvio) + 1))[:n]) for n in (5000, 20000, 80000)}
             # lineaarinen: 4-kertainen pituus ~ 4-kertainen aika; nelioillinen olisi 16-kertainen
             self.assertLess(ajat[80000], 2.0, repr(kuvio))
             self.assertLess(ajat[80000], 8 * ajat[20000] + 0.02, (repr(kuvio), ajat))
