@@ -1,11 +1,14 @@
 """Tulosikkuna: agenttisilmukan viestilistan tiivistys pitkassa ajossa (R6 "tiivistys", A1223).
 
 Pitka ajo kasvattaa viestilistaa, koska `silmukka.aja` sailyttaa jokaisen tyokalutuloksen. Tama moduuli pitaa
-taysina vain viimeiset `sailyta` tyokalutulosta ja korvaa vanhemmat yhdella rivilla (komento, paluukoodi,
-lokiviite). Kytkenta silmukkaan tehdaan myohemmin omassa PR:ssa; tama moduuli ei muuta silmukkaa.
+taysina vain viimeiset `sailyta` tyokalutulosta ja korvaa vanhemmat yhdella rivilla (askel, komento, paluukoodi,
+aikarajan ylitys). Kytkenta silmukkaan tehdaan myohemmin omassa PR:ssa; tama moduuli ei muuta silmukkaa.
 
 Viestilistan rakenne (silmukka.py): viestit ovat {"role": ..., "content": ...} -olioita. Tyokalun tulos on
-"user"-viesti, jonka sisalto alkaa silmukan kehyksella "<<<DATA tunnus=" (`silmukka._kehys`). Sita edeltava
+"user"-viesti, jonka sisalto alkaa silmukan kehyksella "<<<DATA tunnus=" (`silmukka._kehys`). Kun nayttoportti on
+paalla, kehysta edeltaa silmukan alkurivi "askel N, tulosteen rivit [loki: N:rivi]:" ja tulosteen rivit on
+numeroitu ("1| ..."). Alkurivi kelpaa vain, jos sen askelnumerot ovat samat ja kehys alkaa heti seuraavalta
+rivilta. Kehyksen jalkeen voi tulla suunnitelman tila, joka jaa tiivistyksessa pois. Tulosta edeltava
 "assistant"-viesti sisaltaa mallin tyokalulohkon [[TYOKALU {...}]], josta komento luetaan (`protokolla.jasenna`).
 
 Suojatut viestit eivat koskaan putoa pois eivatka tiivisty:
@@ -13,7 +16,7 @@ Suojatut viestit eivat koskaan putoa pois eivatka tiivisty:
   * koneprofiili ja suunnitelma: "user"- tai "system"-viesti, jonka sisalto alkaa merkinnalla
     SUOJA_KONEPROFIILI ("[KONEPROFIILI]") tai SUOJA_SUUNNITELMA ("[SUUNNITELMA]"). Kytkenta lisaa ne omina
     viesteinaan talla merkinnalla. Merkinta tunnistetaan vain viestin alusta. Tyokalun tulos alkaa aina
-    DATA-kehyksella, joten kohteen tuloste ei voi vaarentaa itseaan suojatuksi.
+    DATA-kehyksella tai silmukan alkurivilla, joten kohteen tuloste ei voi vaarentaa itseaan suojatuksi.
 Tiivistys koskee vain tyokalutuloksia: muut viestit (tehtava, mallin vastaukset) kopioidaan sellaisinaan.
 
 Tiivistetty rivi on "user"-viesti samassa DATA-kehyksessa kuin alkuperainen tyokalutulos (oma `_kehys`, sama
@@ -21,12 +24,14 @@ muoto kuin `silmukka._kehys`, uusi satunnainen tunnus): kehyksen sisalla on yksi
 Rooli ja kehys pysyvat samoina kuin tyokalutuloksella, joten komento-osaan kopioitu kohteen teksti nakyy mallille
 datana eika kayttajan ohjeena (riippumaton tarkastus 5.12.2026, PR #536).
 Tiivistetty rivi ei sisalla tulosteen tekstia. Siihen tulee vain:
+  * askel: numero nayttoportin alkurivilta, jotta viite [loki: askel:rivi] on yha ymmarrettava. Ilman
+    nayttoporttia viestissa ei ole askelnumeroa, joten kentta puuttuu;
   * komento: tyokalun nimi ja argumentit JSON-muodossa edeltavasta mallin vastauksesta, enintaan
     KOMENTO_MAX (200) merkkia;
-  * paluukoodi ja lokiviite vain KOMENTOTYOKALU-kutsulle: sen tuloksen kiinteilta riveilta 1 "paluukoodi: N"
-    ja 2 "loki: ajot/<askel>.txt" (tarkka muoto, fullmatch; muualla olevia riveja ei lueta). Kytkennan PR:n
-    komentotyokalu kirjoittaa nama rivit tuloksen alkuun ennen komennon tulostetta. Muilla tyokaluilla (lue, kirjoita, ...) tulos on vapaata dataa,
-    josta kohde voisi vaarentaa rivit, joten niille paluukoodi on "-" eika lokiviitetta ole.
+  * paluukoodi ja aikaraja_ylittyi vain KOMENTOTYOKALU-kutsulle: sen tuloksen ensimmaiselta rivilta, jonka
+    `aivo.komentoistunto.mallille` kirjoittaa ennen komennon tulostetta (OTSAKE_RE, koko rivin pitaa tasmata;
+    muita riveja ei lueta). Muilla tyokaluilla (lue, kirjoita, ...) tulos on vapaata dataa, josta kohde voisi
+    vaarentaa rivin, joten niille paluukoodi on "-".
 Rajoite: komento on mallin argumentit (enintaan 200 merkkia). Jos malli on kopioinut aiemman tuloksen tekstia
 argumenttiin (esim. kirjoita/sisalto), sita voi nakya rivilla; taman tuloksen omaa tulostetta rivilla ei ole.
 Siksi rivi on aina DATA-kehyksen sisalla: kohde ei voi paattaa kehysta, koska tunnus on satunnainen.
@@ -60,14 +65,17 @@ OLETUS_SAILYTA = 6
 KOMENTO_MAX = 200
 DATA_ALKU = "<<<DATA tunnus="        # silmukka._kehys
 TIIVISTETTY = "[tiivistetty tulos]"
-TIIVISTETTY_MAX = len(TIIVISTETTY) + KOMENTO_MAX + 64     # rivin enimmaispituus (komento + paluukoodi + loki)
+TIIVISTETTY_MAX = len(TIIVISTETTY) + KOMENTO_MAX + 64     # rivin enimmaispituus (muut kentat <= 64)
 _TIIVISTETTY_RE = re.compile(r"<<<DATA tunnus=([0-9a-f]{16})>>>\n(%s[^\n]{0,%d})\n<<<LOPPU \1>>>"
                              % (re.escape(TIIVISTETTY), TIIVISTETTY_MAX - len(TIIVISTETTY)))
 
-PALUUKOODI_RE = re.compile(r"paluukoodi: (-?[0-9]{1,6})")
-LOKI_RE = re.compile(r"loki: (ajot/[0-9]{1,6}\.txt)")
-KOMENTOTYOKALU = "komento"           # tuleva harjoitusprofiilin tyokalu (ei viela protokolla.NIMET-listassa)
-_KAIKKI_NIMET = protokolla.NIMET + protokolla.VERKKONIMET + (KOMENTOTYOKALU,)
+# aivo.komentoistunto.mallille: tuloksen ensimmainen rivi (sopimustesti: aivo/test_agentti_tulosikkuna_kontekstiraja)
+OTSAKE_RE = re.compile(r"paluukoodi=(-?[0-9]{1,3}) kesto_ms=[0-9]{1,16} tavuja=[0-9]{1,16}( aikaraja_ylittyi)?")
+# silmukka.aja: nayttoportin alkurivi ja heti sen jalkeen kehys
+NAYTTO_RE = re.compile(r"askel ([0-9]{1,6}), tulosteen rivit \[loki: \1:rivi\]:\n(?=<<<DATA tunnus=[0-9a-f]{16}>>>\n)")
+NUMERO_ALKU = "1| "                  # silmukka._numeroitu: tulosteen ensimmainen rivi nayttoportin kanssa
+KOMENTOTYOKALU = "komento"           # protokolla.AJONIMET
+_KAIKKI_NIMET = protokolla.NIMET + protokolla.VERKKONIMET + protokolla.AJONIMET
 
 
 class Tiivistys(NamedTuple):
@@ -119,8 +127,10 @@ def on_tiivistetty(viesti) -> bool:
 
 
 def on_tyokalutulos(viesti) -> bool:
-    return (isinstance(viesti, dict) and viesti.get("role") == "user" and _sisalto(viesti).startswith(DATA_ALKU)
-            and not on_tiivistetty(viesti))
+    if not isinstance(viesti, dict) or viesti.get("role") != "user" or on_tiivistetty(viesti):
+        return False
+    sisalto = _sisalto(viesti)
+    return sisalto.startswith(DATA_ALKU) or NAYTTO_RE.match(sisalto) is not None
 
 
 def _kutsu(edellinen):
@@ -140,27 +150,23 @@ def _komento(kutsu) -> str:
     return teksti if len(teksti) <= KOMENTO_MAX else teksti[:KOMENTO_MAX - 3] + "..."
 
 
-
-def _tila_ja_loki(sisalto):
-    """Kiinteat paikat: rivi 0 on kehyksen alku, rivi 1 paluukoodi ja rivi 2 lokiviite. Jos rivi 1 ei ole
-    paluukoodi, otsaketta ei ole, eika lokiviitetta etsita (komennon oma tuloste ei voi vaarentaa niita)."""
-    rivit = sisalto.split("\n", 3)
-    m = PALUUKOODI_RE.fullmatch(rivit[1]) if len(rivit) > 1 else None
+def _askel_ja_rivi(sisalto):
+    """(askelnumero tai None, tuloksen ensimmainen rivi). Nayttoportin viestista poistetaan rivinumero "1| "."""
+    m = NAYTTO_RE.match(sisalto)
+    rivit = sisalto[m.end() if m else 0:].split("\n", 2)     # rivi 0 on kehyksen alku
+    rivi = rivit[1] if len(rivit) > 1 else ""
     if m is None:
-        return "-", None
-    loki = LOKI_RE.fullmatch(rivit[2]) if len(rivit) > 2 else None
-    return m.group(1), (loki.group(1) if loki else None)
+        return None, rivi
+    return m.group(1), (rivi[len(NUMERO_ALKU):] if rivi.startswith(NUMERO_ALKU) else "")
 
 
 def _tiivista_yksi(tulos, edellinen) -> dict:
     kutsu = _kutsu(edellinen)
-    if kutsu is not None and kutsu.nimi == KOMENTOTYOKALU:
-        paluukoodi, loki = _tila_ja_loki(_sisalto(tulos))
-    else:
-        paluukoodi, loki = "-", None
-    rivi = "%s komento: %s | paluukoodi: %s" % (TIIVISTETTY, _komento(kutsu), paluukoodi)
-    if loki:
-        rivi += " | loki: " + loki
+    askel, eka = _askel_ja_rivi(_sisalto(tulos))
+    m = OTSAKE_RE.fullmatch(eka) if kutsu is not None and kutsu.nimi == KOMENTOTYOKALU else None
+    rivi = "%s%s komento: %s | paluukoodi: %s%s" % (
+        TIIVISTETTY, " askel: %s |" % askel if askel else "", _komento(kutsu), m.group(1) if m else "-",
+        " | aikaraja_ylittyi" if m and m.group(2) else "")
     return {"role": "user", "content": _kehys(rivi)}     # sama rooli ja kehys kuin tyokalutuloksella
 
 
