@@ -58,7 +58,7 @@ KLOONI=""                              # puhdas klooni uuteen committiin
 UUSI_COMMIT=""
 AJASTIMET_PYSAYTETTY=()
 KOHTEET=()                             # paivitettavat: pohja yojono
-declare -A UUSI PREV VAIHE             # VAIHE: "" | siirretty | vaihdettu
+declare -A UUSI PREV VAIHE             # VAIHE: "" | aloitettu | vaihdettu
 LOPETETTU=0
 
 # ---- aputoiminnot -----------------------------------------------------------------
@@ -94,22 +94,29 @@ siivoa() {                              # staging-kansiot ja valiaikaiset; ei ko
   return 0
 }
 
-paluu_vanhaan() {                       # palauttaa jokaisen jo siirretyn kohteen vanhan koodin; tila kirjataan kohde kohteelta
-  local k d kok rc=0
+# Lopetus alkoi (keskeytys, virhe tai valmis): uudet signaalit ohitetaan, jottei palautus tai siivous katkea kesken. Lapsiprosessit
+# (mv, systemctl) perivat ohituksen, joten Ctrl-C ei tapa niitakaan. Tuloste palautetaan paatteelle: kasittelija voi kaynnistya
+# funktiossa, jonka tuloste on ohjattu muualle (savutesti >/dev/null), ja loppurivi katoaisi.
+suojaa_lopetus() { trap '' INT TERM HUP PIPE; exec >&8 2>&7; }
+
+# Palauttaa jokaisen kohteen, jonka vaihto on aloitettu. Tila paatellaan levylta eika VAIHE-muuttujasta: signaali voi tulla
+# mv:n ja kirjauksen valissa. Taman ajon .prev syntyy vasta vanhan siirrossa (hae_uusi tarkistaa nimen).
+paluu_vanhaan() {
+  local k d kok lisa rc=0
   PALAUTETTU=(); EI_PALAUTETTU=()
   for k in "${KOHTEET[@]}"; do
-    d=$(koodi_kansio "$k"); kok=0                 # kok nollataan joka kohteelle: yhden kohteen virhe ei leimaa toista
-    case "${VAIHE[$k]:-}" in
-      vaihdettu)
-        if mv -T -- "$d" "$d.viallinen-$TS"; then
-          mv -T -- "${PREV[$k]}" "$d" || { kok=1; EI_PALAUTETTU+=("$(nimi "$k") (kohde puuttuu; vanha koodi: ${PREV[$k]}, viallinen uusi: $d.viallinen-$TS)"); }
-        else
-          kok=1; EI_PALAUTETTU+=("$(nimi "$k") (uutta ei saatu pois paikaltaan; vanha koodi: ${PREV[$k]})")
-        fi ;;
-      siirretty)                                  # vanha oli jo siirretty pois, uutta ei ehditty asettaa
-        mv -T -- "${PREV[$k]}" "$d" || { kok=1; EI_PALAUTETTU+=("$(nimi "$k") (kohde puuttuu; vanha koodi: ${PREV[$k]})"); } ;;
-      *) continue ;;
-    esac
+    [ -n "${VAIHE[$k]:-}" ] || continue
+    d=$(koodi_kansio "$k"); kok=0; lisa=""        # kok nollataan joka kohteelle: yhden kohteen virhe ei leimaa toista
+    if [ -e "$d" ] && { [ ! -e "${PREV[$k]}" ] || [ -e "${UUSI[$k]}" ]; }; then   # uusi yha sivussa = $d on vanha
+      VAIHE[$k]=""; info "ennallaan: $(nimi "$k") (vanhaa koodia ei ehditty siirtaa)"; continue
+    fi
+    if [ -e "$d" ]; then                          # uusi on jo paikallaan: pois vanhan tielta
+      if mv -T -- "$d" "$d.viallinen-$TS"; then lisa=", viallinen uusi: $d.viallinen-$TS"
+      else kok=1; EI_PALAUTETTU+=("$(nimi "$k") (uutta ei saatu pois paikaltaan; vanha koodi: ${PREV[$k]})"); fi
+    fi
+    if [ "$kok" = 0 ]; then
+      mv -T -- "${PREV[$k]}" "$d" || { kok=1; EI_PALAUTETTU+=("$(nimi "$k") (kohde puuttuu; vanha koodi: ${PREV[$k]}$lisa)"); }
+    fi
     if [ "$kok" = 0 ]; then
       VAIHE[$k]=""; PALAUTETTU+=("$(nimi "$k")")
       info "palautettu: $(nimi "$k") <- ${PREV[$k]##*/}"
@@ -144,7 +151,8 @@ koepaiva_rivi() {
 }
 
 lopeta() {                              # $1 = koodi, $2 = loppurivi (ilman etuliitetta)
-  [ "$LOPETETTU" = 1 ] && return; LOPETETTU=1
+  [ "$LOPETETTU" = 1 ] && return
+  suojaa_lopetus; LOPETETTU=1
   siivoa; palauta_ajastimet
   echo; koepaiva_rivi
   if [ "$1" = 0 ]; then rivi_loppu "OK: $2"; else rivi_loppu "$(printf 'EP\xc3\x84ONNISTUI: %s' "$2")"; fi
@@ -153,16 +161,18 @@ lopeta() {                              # $1 = koodi, $2 = loppurivi (ilman etul
 vika_esi() { lopeta 2 "$*"; }           # esitarkistus esti, mitaan ei muutettu
 vika_vaihdossa() {                      # virhe vaihdon aikana tai jalkeen: palautus vanhaan
   local viesti=$*
+  suojaa_lopetus
   info "VIRHE: $viesti"
   if paluu_vanhaan; then
     if savutesti_kaikki palautus; then lopeta 1 "$viesti; vanha koodi palautettu ja savutesti OK"
     else lopeta 1 "$viesti; vanha koodi palautettu, mutta savutesti EI mennyt lapi: tarkista kasin"; fi
   else lopeta 3 "$viesti; PALAUTUS EPAONNISTUI ($(palautuksen_tila)); tarkista kasin"; fi
 }
-keskeytys() { info "keskeytys vastaanotettu"; if [ "$vaihto_alkanut" = 1 ]; then vika_vaihdossa "keskeytetty"; else lopeta 1 "keskeytetty ennen vaihtoa, mitaan ei muutettu"; fi; }
+keskeytys() { suojaa_lopetus; info "keskeytys vastaanotettu"; if [ "$vaihto_alkanut" = 1 ]; then vika_vaihdossa "keskeytetty"; else lopeta 1 "keskeytetty ennen vaihtoa, mitaan ei muutettu"; fi; }
 vaihto_alkanut=0
 poistuessa() {                          # odottamaton poistuminen (esim. set -u): siivous ja paluu vanhaan
   [ "$LOPETETTU" = 1 ] && return
+  suojaa_lopetus
   info "odottamaton poistuminen"
   local rc=0
   if [ "$vaihto_alkanut" = 1 ] && ! paluu_vanhaan; then
@@ -316,13 +326,13 @@ aja_kayttajana() {                      # $1 = hakemisto, loput = komento
 }
 
 savutesti_kohde() {                     # $1 = kohde
-  local k=$1 d mods
+  local k=$1 d mods   # timeout -k: palautuksen aikana lapset ohittavat TERMin, joten jumi katkaistaan KILLilla
   d=$(koodi_kansio "$k")
   [ "$k" = pohja ] && mods=$SAVU_POHJA || mods=$SAVU_YOJONO
   local m code=""; for m in $mods; do code+="import $m;"; done
-  aja_kayttajana "$d" $PYTHON -B -c "$code" >/dev/null 2>&1 || { info "savutesti (tuonti) kaatui: $(nimi "$k")"; return 1; }
+  aja_kayttajana "$d" timeout -k 5 60 $PYTHON -B -c "$code" >/dev/null 2>&1 || { info "savutesti (tuonti) kaatui: $(nimi "$k")"; return 1; }
   if [ "$k" = yojono ] && [ -n "$TERVEYS_YOJONO" ]; then
-    aja_kayttajana "$d" timeout 60 $PYTHON -B -m $TERVEYS_YOJONO >/dev/null 2>&1 || { info "savutesti (terveyskomento) kaatui: $(nimi "$k")"; return 1; }
+    aja_kayttajana "$d" timeout -k 5 60 $PYTHON -B -m $TERVEYS_YOJONO >/dev/null 2>&1 || { info "savutesti (terveyskomento) kaatui: $(nimi "$k")"; return 1; }
   fi
   if [ "$k" = yojono ]; then
     ( cd "$d" && sha256sum -c --quiet .julkaisu-manifesti >/dev/null 2>&1 ) || { info "manifesti ei tasmaa: $(nimi "$k")"; return 1; }
@@ -341,8 +351,8 @@ vaihda() {
   vaihto_alkanut=1
   for k in "${KOHTEET[@]}"; do
     d=$(koodi_kansio "$k")
+    VAIHE[$k]=aloitettu                           # ennen siirtoa: keskeytys mv:n aikana kuuluu palauttaa
     mv -T -- "$d" "${PREV[$k]}" || vika_vaihdossa "vanhan siirto epaonnistui ($(nimi "$k"))"
-    VAIHE[$k]=siirretty
     mv -T -- "${UUSI[$k]}" "$d" || vika_vaihdossa "uuden asetus epaonnistui ($(nimi "$k"))"
     VAIHE[$k]=vaihdettu
     info "vaihdettu: $(nimi "$k") (varmuuskopio ${PREV[$k]})"
@@ -369,12 +379,13 @@ peruuta() {                             # --peruuta: viimeisin .prev-* takaisin
   done
   [ "$KUIVA" = 1 ] && lopeta 0 "kuiva-ajo: palautettaisiin .prev-$uusin (${KOHTEET[*]}), mitaan ei muutettu"
   kasittele_ajastimet stop
-  vaihto_alkanut=1
   local alku=$SECONDS busy
   while busy=$(kaynnissa_palvelut | tr '\n' ' '); [ -n "${busy// /}" ]; do
     [ $((SECONDS - alku)) -ge "$ODOTA_S" ] && vika_esi "palvelut kaynnissa (${busy}); mitaan ei palautettu"
     sleep "$SEURANTA_S"
   done
+  # Siirrot ja tarkistus viedaan loppuun signaalista huolimatta: kesken jaanyt peruutus jattaisi koodikansion puuttumaan.
+  suojaa_lopetus
   # Palautus kohde kohteelta. Ensimmaisen virheen jalkeen ei yriteta enaa muita: tila pysyy mahdollisimman selvana.
   local puuttuu=0 virhe=""
   PALAUTETTU=(); EI_PALAUTETTU=()
@@ -397,7 +408,6 @@ peruuta() {                             # --peruuta: viimeisin .prev-* takaisin
       info "VIRHE: peruutus epaonnistui: ${EI_PALAUTETTU[-1]}"
     fi
   done
-  vaihto_alkanut=0
   if [ -n "$virhe" ]; then
     if [ "${#PALAUTETTU[@]}" -gt 0 ] || [ "$puuttuu" = 1 ]; then
       lopeta 3 "osittainen palautus, tarkista kasin: $(palautuksen_tila)"
@@ -419,7 +429,8 @@ paa() {
       *) echo "tuntematon valinta: $1" >&2; exit 2 ;;
     esac; shift
   done
-  trap 'keskeytys' INT TERM HUP
+  exec 8>&1 7>&2                        # paatteen tuloste talteen (suojaa_lopetus)
+  trap 'keskeytys' INT TERM HUP PIPE
   trap 'poistuessa' EXIT
   mkdir -p "$(dirname "$LUKKO")" 2>/dev/null
   exec 9>"$LUKKO" || { echo "lukkotiedostoa ei voi avata" >&2; exit 2; }
