@@ -1,0 +1,1 @@
+- aivo: komentotulosteen CRLF-rivinvaihto muutetaan LF:ksi ennen mallille antamista (komentoistunto.mallille), jotta koneprofiili ei lue HTTP-vastauksen runkoa otsikoiksi eikä hylkää CRLF-muotoista nmap-XML:ää tai ffuf-JSONia; yksinäinen CR näkyy edelleen tekstinä \x0d, ja tulosteloki säilyy alkuperäisenä
