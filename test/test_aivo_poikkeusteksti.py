@@ -101,6 +101,11 @@ SALLITUT = {
         (1, "PolkuVirhe: vakiot ja raja-arvot (polut.py), ei liitteen nimea eika sisaltoa"),
     ("aivo/agentti_ajuri.py", "aja_seuraava", "SyoteVirhe", "str"):  # ajon tulos "pyynto: ..."
         (1, SYOTE_KIINTEA),
+    ("aivo/agentti_ajuri.py", "aloita_komentoistunto", "(komentoistunto.KomentoVirhe, komentovalittaja.Virhe)", "str"):
+        (1, "koodiportti: teksti paasee tulokseen vain, jos KOMENTOKOODI_RE.fullmatch (tunnettu kiintea koodi) tasmaa; "
+            "muuten vakio tuntematon_koodi"),
+    ("aivo/agentti_ajuri.py", "lapsi", "AjoVirhe", "str"):  # tulos "komentoistunto: <koodi>"
+        (1, "AjoVirhe: vakiokoodit, portin lapaissyt koodi (ks. aloita_komentoistunto) tai 'koodi (Tyyppi)'"),
     ("aivo/agentti_ajuri.py", "main", "malli.AgenttiVirhe", "prosentti"):  # asetusvirhe journaliin; #483 tarkista
         (3, AGENTTI_KIINTEA + "; 29.11. kolmas kohta (#483): tarkista_paattely_max, vakiot ja PAATTELY_MAX_YLARAJA"),
     ("aivo/agentti_ajuri.py", "main", "LukkoVarattu", "str"):  # yksi vakioviesti
