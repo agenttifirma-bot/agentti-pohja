@@ -879,6 +879,14 @@ class TurvaverkkoTesti(KetjuPohja):
         self.assertEqual((self.kutsut, self.m.rungot, self.aloituksia.call_count), ([], [], 0))
         self.assertTrue(os.path.exists(self.p(aj.JONO, T1 + ".json")))
 
+    def test_tarkista_komento_huomaa_kelvottoman_arvon(self):
+        for arvo, virhe in (("1", False), ("x", True)):
+            os.environ[aj.TURVAVERKOT_MUUTTUJA] = arvo
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as ulos, \
+                    mock.patch.object(aj, "tarkista_kulukirjanpito", return_value=[]):
+                koodi = aj.main(["tarkista", "--perus", self.perus])
+            self.assertEqual((koodi, "VIRHE " + aj.TURVAVERKOT_MUUTTUJA in ulos.getvalue()), (int(virhe), virhe))
+
     def test_pyynto_ei_voi_kytkea(self):
         with self.assertRaises(aj.SyoteVirhe):
             aj.tarkista_syote({"versio": 1, "teksti": "x", "turvaverkot": "1"})

@@ -725,8 +725,8 @@ def main(argv=None):
                 virheet.append("%s: %s" % (PAATTELY_MUUTTUJA, e))
             try:
                 tarkista_turvaverkot(os.environ.get(TURVAVERKOT_MUUTTUJA))
-            except malli.AgenttiVirhe as e:
-                virheet.append(str(e))
+            except malli.AgenttiVirhe:
+                virheet.append(TURVAVERKOT_MUUTTUJA + ": arvon pitaa olla tyhja, 0 tai 1")
             if a.roolit:
                 try:
                     malli.tarkista_roolit(a.roolit)
