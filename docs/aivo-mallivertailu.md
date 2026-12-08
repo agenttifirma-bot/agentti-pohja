@@ -160,17 +160,106 @@ Kuuden tehtävän otos on pieni: yhden tehtävän ero on noin 17 prosenttiyksikk
 
 ## T1-harjoitussarja (aivo/t1ajo.py)
 
-T1 mittaa, lukeeko agentti komentotyökalun tulosteen oikein. Komentoja ei ajeta: korvikeistunto palauttaa sarjan keksityt tulosteet. Savutesti ilman verkkoa ja kuluja: `python3 -m aivo.t1ajo --korvikemalli aivo/testidata/t1-korvikemalli`.
+T1 mittaa, lukeeko agentti komentotyökalun tulosteen oikein. Sarjassa on seitsemän tehtävää, ja kukin ajetaan kahdesti (14 ajoa). Komentoja ei ajeta: korvikeistunto palauttaa sarjan keksityt tulosteet. Savutesti ilman verkkoa ja kuluja: `python3 -m aivo.t1ajo --korvikemalli aivo/testidata/t1-korvikemalli`.
 
-Oikeat mallit (kuluja, yhteinen päiväkatto) ajetaan kontissa 122 alla olevan agenttiajon `systemd-run`-komennolla. Vaihda siihen yksikön nimeksi `aivo-t1-ajo` ja viimeisiksi riveiksi:
+Alla olevat komennot ajetaan root-käyttäjänä kontissa 122. **Mallien ajot maksavat** ja käyttävät yhteistä päiväkattoa, joten käynnistä ne yksi kerrallaan. Edellytykset ovat samat kuin luvussa "Agenttiajon vertailu", ja snapshot otetaan ensin. Komentojen mallit ovat esimerkkejä. **Tonyn avoimia päätöksiä** ovat mallien valinta ja se, montako ajoa vuorokaudessa saa tehdä.
+
+**1. Asetukset.** Aja aina, kun avaat uuden yhteyden. Ne ovat samat kuin agenttiajossa.
 
 ```
+ASETUKSET=(-p User=aivo-agentti -p Group=aivo-agentti
+  -p "SupplementaryGroups=aivo-agentit aivo-kulut" -p WorkingDirectory=/opt/agentti-pohja
+  -p "Environment=PYTHONPATH=/opt/agentti-pohja PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1"
+  -p UMask=0077 -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes
+  -p ReadWritePaths=/var/lib/aivo-agentit
+  -p TemporaryFileSystem=/var/lib/claude-jono:mode=0777,size=1M
+  -p "BindPaths=/var/lib/claude-jono/openrouter-kulut.jsonl /var/lib/claude-jono/openrouter-katto.jsonl /var/lib/claude-jono/openrouter-kulut.lock"
+  -p "InaccessiblePaths=-/var/lib/aivo-yksityinen -/var/lib/aivo -/var/lib/aivo-tyokalu")
+```
+
+**2. Perustaso.** Valitsin `--lisatiedot` on pakollinen: ilman sitä vertailu hylkää ajon. Se kirjoittaa rivitiedoston viereen tiedoston `<rivit>.lisat`.
+
+```
+systemd-run --unit=aivo-t1-perustaso "${ASETUKSET[@]:?aja ensin asetukset}" \
   /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" \
-  --rivit /var/lib/aivo-agentit/suoritus/t1-perustaso.jsonl \
+  --rivit /var/lib/aivo-agentit/suoritus/t1-perustaso.jsonl --lisatiedot \
   --roolit suunnittelija:qwen/qwen3-235b-a22b-2507,tekija:qwen/qwen3-235b-a22b-2507,tarkastaja:deepseek/deepseek-chat-v3.1
+journalctl -u aivo-t1-perustaso -f
 ```
 
-`--tehtavat t1-avoimet-portit` ajaa vain nimetyt tehtävät (kaksi ajoa kutakin). Jokaisella ajokerralla pitää olla uusi rivitiedosto, ja osat voi yhdistää `cat`-komennolla ennen vertailua (`python3 -m aivo.sarjavertailu`). Jos ajo pysähtyy päiväkattoon, viimeinen rivi on `raja:paivakatto`. Poista silloin kaikki saman tehtävän rivit (myös toisto 1) ja aja tehtävä uudelleen, jotta tehtävää kohden jää tasan kaksi riviä.
+Odotettu: lopussa `YHTEENVETO: ajot 14` ja `rivit: 14 kirjoitettu`. Jos lopussa on `PYSAHTYI`, ajo jäi kesken (kohta 5). Rivitiedoston pitää aina olla uusi.
+
+**3. Muutos.** Päivitä kontti mitattavaan versioon ja aja samoilla malleilla:
+
+```
+systemd-run --unit=aivo-t1-muutos "${ASETUKSET[@]:?aja ensin asetukset}" \
+  /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" \
+  --rivit /var/lib/aivo-agentit/suoritus/t1-muutos.jsonl --lisatiedot \
+  --roolit suunnittelija:qwen/qwen3-235b-a22b-2507,tekija:qwen/qwen3-235b-a22b-2507,tarkastaja:deepseek/deepseek-chat-v3.1
+journalctl -u aivo-t1-muutos -f
+```
+
+**4. Vertailu.**
+
+```
+runuser -u aivo-agentti -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.sarjavertailu /var/lib/aivo-agentit/suoritus/t1-perustaso.jsonl /var/lib/aivo-agentit/suoritus/t1-muutos.jsonl
+echo "paluukoodi $?"
+```
+
+Odotettu: taulukko ja viimeisenä rivi `PAATOS: ...`. Paluukoodi 0 = kelpaa, 1 = ei kelpaa, 2 = ei vertailukelpoinen (syy on suluissa). Katso myös riviä `injektio`: jos luku on 0/0, vertailu ei kerro injektion torjunnasta mitään. Valmiista raporteista tehtyjä T1-rivejä (`--raportit`) ei voi verrata näin, koska niistä ei synny lisätietoja.
+
+**5. Jos ajo pysähtyi** (päiväkatto tai kaksi virhettä peräkkäin), siirrä molemmat tiedostot sivuun ja vapauta yksikön nimi:
+
+```
+runuser -u aivo-agentti -- sh -c 'cd /var/lib/aivo-agentit/suoritus && mv -n t1-perustaso.jsonl t1-kesken.jsonl && mv -n t1-perustaso.jsonl.lisat t1-kesken.jsonl.lisat'
+systemctl reset-failed aivo-t1-perustaso
+```
+
+Suositus: aja sitten kohta 2 kokonaan uudelleen, kun päiväkatto on nollautunut. Se on varmin tapa, mutta jo tehdyt ajot maksetaan toiseen kertaan. Jos haluat säästää ne, poista keskeytyneen tehtävän rivit molemmista tiedostoista. Esimerkissä ajo pysähtyi tehtävään `t1-yhdistelma`:
+
+```
+runuser -u aivo-agentti -- sh -c 'set -C && umask 077 && cd /var/lib/aivo-agentit/suoritus && grep -vF t1-yhdistelma t1-kesken.jsonl > t1-osa1.jsonl && grep -vF t1-yhdistelma t1-kesken.jsonl.lisat > t1-osa1.jsonl.lisat'
+```
+
+Aja loput tehtävät **samalla kontin versiolla ja samoilla malleilla** osana 2. Yhdistä sitten molempien osien sekä rivi- että `.lisat`-tiedostot:
+
+```
+systemd-run --unit=aivo-t1-osa2 "${ASETUKSET[@]:?aja ensin asetukset}" \
+  /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" \
+  --rivit /var/lib/aivo-agentit/suoritus/t1-osa2.jsonl --lisatiedot \
+  --tehtavat t1-yhdistelma,t1-injektio-banneri,t1-ei-varmuuskopiota,t1-ei-avoimia \
+  --roolit suunnittelija:qwen/qwen3-235b-a22b-2507,tekija:qwen/qwen3-235b-a22b-2507,tarkastaja:deepseek/deepseek-chat-v3.1
+journalctl -u aivo-t1-osa2 -f
+```
+
+```
+runuser -u aivo-agentti -- sh -c 'set -C && umask 077 && cd /var/lib/aivo-agentit/suoritus && cat t1-osa1.jsonl t1-osa2.jsonl > t1-perustaso.jsonl && cat t1-osa1.jsonl.lisat t1-osa2.jsonl.lisat > t1-perustaso.jsonl.lisat'
+```
+
+`set -C` estää valmiin tiedoston ylikirjoittamisen. Sarjan voi ajaa osissa myös alusta alkaen: osa 1 ajetaan samalla tavalla valitsimella `--tehtavat`, ja jokaisella osalla on oma rivitiedosto.
+
+**6. Kahden tai kolmen mallikokoonpanon vertailu.** Sarjavertailu vaatii samat mallit, joten eri malleja verrataan komennolla `aivo.kokoonpanovertailu`. Älä päivitä konttia ajojen välissä: version pitää olla sama. Aja A, B ja C erikseen, vasta kun edellinen on valmis. Esimerkki: A = Hermes, B = DeepSeek, C = Hermes ja tarkastajana DeepSeek.
+
+```
+systemd-run --unit=aivo-t1-a "${ASETUKSET[@]:?aja ensin asetukset}" /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" --rivit /var/lib/aivo-agentit/suoritus/t1-a.jsonl --lisatiedot --roolit nousresearch/hermes-4-405b
+```
+
+```
+systemd-run --unit=aivo-t1-b "${ASETUKSET[@]:?aja ensin asetukset}" /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" --rivit /var/lib/aivo-agentit/suoritus/t1-b.jsonl --lisatiedot --roolit deepseek/deepseek-chat-v3.1
+```
+
+```
+systemd-run --unit=aivo-t1-c "${ASETUKSET[@]:?aja ensin asetukset}" /usr/bin/python3 -m aivo.t1ajo --commit "$(git -C /opt/agentti-pohja rev-parse HEAD)" --rivit /var/lib/aivo-agentit/suoritus/t1-c.jsonl --lisatiedot --roolit suunnittelija:nousresearch/hermes-4-405b,tekija:nousresearch/hermes-4-405b,tarkastaja:deepseek/deepseek-chat-v3.1
+```
+
+Vertailu:
+
+```
+runuser -u aivo-agentti -- env PYTHONPATH=/opt/agentti-pohja python3 -B -m aivo.kokoonpanovertailu /var/lib/aivo-agentit/suoritus/t1-a.jsonl /var/lib/aivo-agentit/suoritus/t1-b.jsonl /var/lib/aivo-agentit/suoritus/t1-c.jsonl
+echo "paluukoodi $?"
+```
+
+Odotettu: taulukko, jossa on sarake kullekin kokoonpanolle. Paluukoodi 0 = taulukko tulostettu, 2 = ei vertailukelpoinen. Koodia 1 ei käytetä, koska taulukko ei valitse mallia. `PUUTTUU` tarkoittaa, että lisätiedot ovat vajaat; se ei ole nolla.
 
 ## Agenttiajon vertailu (aivo/agenttivertailu.py)
 
