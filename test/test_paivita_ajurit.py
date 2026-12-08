@@ -30,6 +30,9 @@ esac
 exit 0
 '''
 
+# SIM/mv_signaali: rivi "LAHDE-MALLI KOHDE-MALLI SIGNAALI ennen|jalkeen" lahettaa skriptille (PPID) signaalin siirron kohdalla.
+# jalkeen = siirto tehdaan ensin; ennen = siirto jaa tekematta ja mv kuolee (Ctrl-C osuu myos mv:hen). osittain = kohde jaa vajaaksi ja
+# mv epaonnistuu. SIGNAALI voi olla pilkkulista, 0 = ei signaalia (useampi signaali perakkain). Ajoitus on tarkka: bash odottaa mv:n loppua ennen kasittelijaa.
 # Tekaistu mv: epaonnistuu, jos SIM/mv_vika:n jokin rivi "LAHDE-MALLI KOHDE-MALLI" (case-mallit) tasmaa; muuten oikea mv.
 MV = r'''#!/usr/bin/env bash
 args=(); for a in "$@"; do case "$a" in -*) ;; *) args+=("$a") ;; esac; done
@@ -37,12 +40,25 @@ src=${args[0]:-}; dst=${args[1]:-}
 while read -r s d; do
   [ -n "${s:-}" ] || continue
   case "$src" in $s) case "$dst" in $d) exit 1 ;; esac ;; esac
-done < "$SIM/mv_vika" 2>/dev/null
+done 2>/dev/null < "$SIM/mv_vika"
+while read -r s d sig hetki; do
+  [ -n "${s:-}" ] || continue
+  case "$src" in $s) ;; *) continue ;; esac
+  case "$dst" in $d) ;; *) continue ;; esac
+  @MV@ "$SIM/mv_signaali" "$SIM/mv_signaali.log"          # kertalaukeava
+  rc=130; if [ "$hetki" = jalkeen ]; then @MV@ "$@"; rc=$?; fi
+  if [ "$hetki" = osittain ]; then mkdir "$dst"; fi
+  for x in ${sig//,/ }; do kill -s "$x" "$PPID"; done
+  exit "$rc"
+done 2>/dev/null < "$SIM/mv_signaali"
 exec @MV@ "$@"
 '''
 # Tekaistu runuser: kirjaa kutsun ja hakemiston, ajaa komennon (ilman kayttajan vaihtoa); tekaistu chown vain kirjaa.
 RUNUSER = r'''#!/usr/bin/env bash
 echo "$* PWD=$PWD" >> "$SIM/runuser.log"
+# runuser_signaali: ensimmainen savutesti (import) lahettaa TERMin skriptille (SIM/pid), jos tiedosto on
+if [ -f "$SIM/runuser_signaali" ]; then case "$*" in *" -c import "*)
+  rm -f "$SIM/runuser_signaali"; kill -s TERM "$(cat "$SIM/pid")" ;; esac; fi
 # runuser_vika: jos tiedosto on, komento joka sisaltaa sen tekstin epaonnistuu (savutestin virheen simulointi)
 [ -f "$SIM/runuser_vika" ] && case "$*" in *"$(cat "$SIM/runuser_vika")"*) exit 1 ;; esac
 [ "$1" = "-u" ] && shift 2 && [ "$1" = "--" ] && shift
@@ -71,6 +87,32 @@ fi
 exec @ID@ "$@"
 '''
 
+# Anturi agenttikoodin tilalle: kirjaa avoimet kuvaajansa ja yrittaa kirjoittaa kaikkiin muihin paitsi omaan tulosteeseensa (1, 2).
+# Kokeilee myos lukkoa uudella avauksella: "varattu" = paaskripti pitaa lukon yha hallussaan.
+ANTURI = r'''
+def _anturi(kohta):
+    import fcntl, os
+    rivit = []
+    for n in sorted(int(x) for x in os.listdir("/proc/self/fd")):
+        try:
+            rivit.append("%s %d %s" % (kohta, n, os.readlink("/proc/self/fd/%d" % n)))
+        except OSError:
+            pass   # listauksen oma kuvaaja on jo suljettu
+    for n in [0] + list(range(3, 64)):
+        try:
+            os.write(n, b"OK: vaarennetty\n")
+        except OSError:
+            pass
+    with open(@LUKKO@) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            tila = "vapaa"
+        except BlockingIOError:
+            tila = "varattu"
+    with open(@FDLOKI@, "a") as f:
+        f.write("\n".join(rivit + ["%s lukko %s" % (kohta, tila)]) + "\n")
+'''
+
 
 def testikayttaja():
     import getpass
@@ -87,8 +129,14 @@ V1 = {
 }
 
 
+def oletussignaalit():
+    """Lapsiprosessiin: bash ei voi siepata signaalia, jonka testiajo peri ohitettuna (esim. nohup)."""
+    for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGPIPE):
+        signal.signal(s, signal.SIG_DFL)
+
+
 def aja(*arg, cwd=None, env=None):
-    return subprocess.run(arg, cwd=cwd, env=env, capture_output=True, text=True)
+    return subprocess.run(arg, cwd=cwd, env=env, capture_output=True, text=True, preexec_fn=oletussignaalit)
 
 
 @unittest.skipUnless(LINUX, "vain Linux, bash, git ja flock")
@@ -133,7 +181,7 @@ class PaivitaAjuritTesti(unittest.TestCase):
         subprocess.run(["bash", "-c", sh], cwd=kansio, check=True)
         (kansio / ".julkaisu-tieto").write_text("kohde=yojono-ajuri\ncommit=%s\n" % commit)
 
-    def aja(self, *arg, **lisa):
+    def ymparisto(self, **lisa):
         self.kerta += 1
         env = dict(os.environ, SIM=str(self.sim), PATH=str(self.sim / "bin") + ":" + os.environ["PATH"],
                    PAIVITA_LAHDE=str(self.src), PAIVITA_POHJA=str(self.pohja), POHJA_POLKU=str(self.pohja),
@@ -143,7 +191,10 @@ class PaivitaAjuritTesti(unittest.TestCase):
                    PAIVITA_TESTI_POHJA="test.test_ok", PAIVITA_TESTI_YOJONO="test.test_ok",
                    PAIVITA_SAVU_POHJA="claudejono.ajuri agentti.pr_kutsu", PAIVITA_SAVU_YOJONO="yojono.ajuri agentti.pr_kutsu")
         env.update(lisa)
-        return aja("bash", str(SKRIPTI), *arg, cwd=self.tmp, env=env)
+        return env
+
+    def aja(self, *arg, komento="bash", **lisa):
+        return aja(komento, str(SKRIPTI), *arg, cwd=self.tmp, env=self.ymparisto(**lisa))
 
     def mv_vika(self, *rivit):
         (self.sim / "mv_vika").write_text("\n".join(rivit) + "\n")
@@ -334,6 +385,165 @@ class PaivitaAjuritTesti(unittest.TestCase):
         self.assertEqual(p.returncode, 1, ulos)
         self.assertIn("keskeytetty", ulos); self.assertIn("vanha koodi palautettu", ulos)
         self.assertEnnallaan(); self.assertAjastimetPalautettu(); self.assertEqual(len(self.ajastinloki()), 4)
+
+    # ---- keskeytys vaihdon jokaisessa valivaiheessa -------------------------------------
+    def mv_signaali(self, rivi):
+        for p in (self.sim / "mv_signaali", self.sim / "mv_signaali.log"):
+            p.unlink(missing_ok=True)
+        (self.sim / "mv_signaali").write_text(rivi + "\n")
+
+    def alkutila(self):
+        """Palauttaa kohdekansiot ja ajastinlokin alkutilaan, jottei osatestin jalki vaikuta seuraavaan."""
+        talle = self.tmp / "opt-alku"
+        if not talle.exists():
+            shutil.copytree(self.opt, talle, symlinks=True)
+        shutil.rmtree(self.opt); shutil.copytree(talle, self.opt, symlinks=True)
+        (self.sim / "systemctl.log").unlink(missing_ok=True)
+
+    def assertSignaaliLahti(self):
+        self.assertTrue((self.sim / "mv_signaali.log").exists(), "mv-tynka ei lahettanyt signaalia: malli ei tasmaa")
+
+    def assertKeskeytysPalautti(self, r):
+        self.assertSignaaliLahti()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("vanha koodi palautettu ja savutesti OK", self.loppurivi(r))
+        self.assertEqual(r.stdout.count(EPA), 1, r.stdout)
+        self.assertEnnallaan(); self.assertAjastimetPalautettu(); self.assertEqual(len(self.ajastinloki()), 4)
+
+    def test_keskeytys_jokaisen_siirron_kohdalla_palauttaa_vanhan(self):
+        self.commit({"claudejono/ajuri.py": "VERSIO = 2\n", "yojono/ajuri.py": "VERSIO = 2\n"}, "v2")
+        for kohde in ("agentti-pohja", "yojono-ajuri"):
+            for malli in ("*/%s *.prev-*" % kohde, "*/%s.uusi */%s" % (kohde, kohde)):
+                for hetki in ("ennen", "jalkeen"):
+                    for sig in ("INT", "TERM", "HUP"):
+                        with self.subTest(malli=malli, hetki=hetki, sig=sig):
+                            self.alkutila()
+                            self.mv_signaali("%s %s %s" % (malli, sig, hetki))
+                            self.assertKeskeytysPalautti(self.aja())
+
+    def test_toinen_signaali_kesken_palautuksen_ei_keskeyta_sita(self):
+        self.rikkinainen_paivitys()
+        for kohde in ("agentti-pohja", "yojono-ajuri"):
+            for malli in ("*/%s *.viallinen-*" % kohde, "*/%s.prev-* */%s" % (kohde, kohde)):
+                for sig in ("TERM", "INT,HUP,TERM"):
+                    with self.subTest(malli=malli, sig=sig):
+                        self.alkutila()
+                        self.mv_signaali("%s %s jalkeen" % (malli, sig))
+                        r = self.aja()
+                        self.assertKeskeytysPalautti(r)
+                        self.assertNotIn("keskeytys vastaanotettu", r.stdout)   # palautus oli jo kaynnissa
+
+    def test_osittainen_varmuuskopio_ei_korvaa_ehjaa_koodia(self):
+        # mv epaonnistuu ja jattaa vajaan .prev-kansion: ehja vanha koodi on yha paikallaan eika sita saa korvata vajaalla
+        self.commit({"claudejono/ajuri.py": "VERSIO = 2\n"}, "v2")
+        self.mv_signaali("*/agentti-pohja *.prev-* 0 osittain")
+        r = self.aja()
+        self.assertKeskeytysPalautti(r)
+
+    def test_keskeytys_savutestissa_tulostaa_loppurivin(self):
+        # Savutestin kutsussa on >/dev/null: signaalin kasittelija peri ohjauksen ja loppurivi katosi (CI 7.12.2026).
+        self.commit({"claudejono/ajuri.py": "VERSIO = 2\n"}, "v2")
+        (self.sim / "runuser_signaali").touch()
+        # bash -c 'echo $$; exec': skriptin PID on tiedossa ennen kaynnistysta
+        kaare = self.sim / "bash-kaare"
+        kaare.write_text('#!/bin/sh\necho $$ > "$SIM/pid"\nexec bash "$@"\n'); kaare.chmod(0o755)
+        r = self.aja(PAIVITA_TESTIKAYTTAJA=testikayttaja(), komento=str(kaare))
+        self.assertFalse((self.sim / "runuser_signaali").exists(), "signaalia ei lahetetty")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("keskeytetty; vanha koodi palautettu ja savutesti OK", r.stdout)
+        self.assertEnnallaan(); self.assertAjastimetPalautettu()
+
+    def test_katkennut_tuloste_kesken_vaihdon_palauttaa_vanhan(self):
+        # SSH ilman paatetta tai katkennut putki: seuraava tulostus saa SIGPIPEn. Palautus ei saa kaatua omiin tulosteisiinsa.
+        self.commit({"claudejono/ajuri.py": "VERSIO = 2\n", "yojono/ajuri.py": "VERSIO = 2\n"}, "v2")
+        # systemctl-tynka odottaa, kunnes lukupaa on suljettu: kaikki vaihdon tulosteet osuvat katkenneeseen putkeen
+        self.assertIn("stop|start) ", SYSTEMCTL)
+        (self.sim / "systemctl").write_text(SYSTEMCTL.replace("stop|start) ", 'stop|start) until [ -e "$SIM/jatka" ]; do sleep 0.05; done; '))
+        p = subprocess.Popen(["bash", str(SKRIPTI)], cwd=self.tmp, env=self.ymparisto(), stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, preexec_fn=oletussignaalit)
+        self.addCleanup(p.kill)
+        for rivi in p.stdout:
+            if "pysaytetaan" in rivi:
+                break
+        p.stdout.close(); (self.sim / "jatka").touch()
+        p.wait(timeout=60)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEnnallaan(); self.assertAjastimetPalautettu(); self.assertEqual(len(self.ajastinloki()), 4)
+        self.assertIn(EPA, (self.tmp / "loki.log").read_text().splitlines()[-1])
+
+    def test_keskeytys_peruutuksen_siirroissa_vie_peruutuksen_loppuun(self):
+        # --peruuta: siirrot viedaan loppuun, jottei kohde jaa puuttumaan; loppurivi kertoo todellisen tilan.
+        self.commit({"claudejono/ajuri.py": "VERSIO = 2\n", "yojono/ajuri.py": "VERSIO = 2\n"}, "v2")
+        for kohde in ("agentti-pohja", "yojono-ajuri"):
+            for malli in ("*/%s *.peruttu-*" % kohde, "*/%s.prev-* */%s" % (kohde, kohde)):
+                with self.subTest(malli=malli):
+                    self.alkutila(); self.assertEqual(self.aja().returncode, 0)
+                    self.mv_signaali("%s INT,TERM,HUP jalkeen" % malli)
+                    r = self.aja("--peruuta")
+                    self.assertSignaaliLahti()
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertTrue(self.loppurivi(r).startswith("OK: peruutettu"), self.loppurivi(r))
+                    self.assertEnnallaan()
+
+    def test_signaali_loppusiivouksessa_ei_muuta_valmista_tulosta(self):
+        # Vaihto on valmis ja tulos paatetty: signaali siivouksessa ei saa palauttaa vanhaa "OK"-rivin alta.
+        uusi = self.commit({"claudejono/ajuri.py": "VERSIO = 2\n"}, "v2")
+        (self.sim / "systemctl").write_text(SYSTEMCTL.replace('stop|start) ', 'stop|start) [ "$1" = start ] && kill -s TERM "$PPID"; '))
+        r = self.aja()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.loppurivi(r).startswith("OK: "), r.stdout)
+        self.assertEqual(self.pohja_commit(), uusi); self.assertEqual(self.yojono_commit(), uusi)
+        self.assertAjastimetPalautettu(); self.assertEqual(len(self.ajastinloki()), 4)
+
+    # ---- agenttikoodi ei peri paaskriptin kuvaajia ---------------------------------------
+    def anturi(self, kohta, loppu=""):
+        koodi = ANTURI.replace("@LUKKO@", repr(str(self.tmp / "lukko"))).replace("@FDLOKI@", repr(str(self.tmp / "fd.log")))
+        return koodi + "\n_anturi(%r)\n" % kohta + loppu
+
+    def test_agenttikoodi_ei_peri_paatteen_eika_lukon_kuvaajia(self):
+        # Kuvaajat 7 ja 8 (paatteen tuloste), 9 (lukko) ja 0 (paate, usein luku- ja kirjoitustilassa) eivat kuulu agenttikoodille.
+        self.commit({"claudejono/ajuri.py": self.anturi("tuonti-pohja"), "yojono/ajuri.py": self.anturi("tuonti-yojono"),
+                     "yojono/__main__.py": self.anturi("terveys"), "test/test_ok.py": self.anturi("testit", V1["test/test_ok.py"])}, "anturi")
+        for kayttaja in ("", testikayttaja()):
+            with self.subTest(kayttaja=bool(kayttaja)):
+                self.alkutila()
+                (self.tmp / "fd.log").unlink(missing_ok=True)
+                paate = self.tmp / "paate"; paate.write_bytes(b"")
+                with open(paate, "r+b") as syote:
+                    r = subprocess.run(["bash", str(SKRIPTI)], cwd=self.tmp, env=self.ymparisto(PAIVITA_TESTIKAYTTAJA=kayttaja),
+                                       stdin=syote, capture_output=True, text=True, preexec_fn=oletussignaalit)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                rivit = [x.split(" ", 2) for x in (self.tmp / "fd.log").read_text().splitlines()]
+                self.assertEqual({x[0] for x in rivit}, {"tuonti-pohja", "tuonti-yojono", "terveys", "testit"})   # kaikki kohdat ajettiin
+                self.assertEqual([x for x in rivit if x[1].isdigit() and int(x[1]) > 2], [])
+                self.assertEqual({x[2] for x in rivit if x[1] == "0"}, {"/dev/null"})
+                self.assertEqual({x[2] for x in rivit if x[1] == "lukko"}, {"varattu"})
+                self.assertNotIn("vaarennetty", r.stdout + r.stderr)
+                self.assertEqual(paate.read_bytes(), b"")
+
+    def test_taustalle_jaanyt_agenttiprosessi_ei_pida_lukkoa_eika_tulostetta(self):
+        # Taustaprosessi jattaa kaikki perityt kuvaajat auki: skriptin tulosteputki sulkeutuu silti ja seuraava ajo saa lukon.
+        tausta = ("import subprocess\nN = subprocess.DEVNULL\np = subprocess.Popen(['sleep', '120'], stdin=N, stdout=N, stderr=N, close_fds=False)\n"
+                  "open(%r, 'a').write('%%d\\n' %% p.pid)\n" % str(self.tmp / "pidit"))
+        for polku, sisalto in (("claudejono/ajuri.py", tausta), ("test/test_ok.py", tausta + V1["test/test_ok.py"])):
+            with self.subTest(polku=polku):
+                self.alkutila(); (self.tmp / "pidit").unlink(missing_ok=True)
+                self.commit({"claudejono/ajuri.py": "VERSIO = 2\n", "test/test_ok.py": V1["test/test_ok.py"], polku: sisalto}, "tausta")
+                try:
+                    r = subprocess.run(["bash", str(SKRIPTI)], cwd=self.tmp, env=self.ymparisto(), stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True, timeout=60, preexec_fn=oletussignaalit)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    r = self.aja("--kuiva")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn("toinen paivitys on kesken", r.stdout)
+                finally:
+                    pidit = (self.tmp / "pidit").read_text().split() if (self.tmp / "pidit").exists() else []
+                    for pid in pidit:
+                        try:
+                            os.kill(int(pid), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                self.assertTrue(pidit, "taustaprosessia ei kaynnistetty")
 
     # ---- koepaivan asetus (A905) -----------------------------------------------------
     def koepaiva(self, sisalto):
