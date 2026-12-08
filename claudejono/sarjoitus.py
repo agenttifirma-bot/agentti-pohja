@@ -12,6 +12,8 @@ Saannot (tarkista()):
 Kohde: rivin `Kohderepo: <repo>` repot, jos rivi on (muut maininnat ovat silloin taustaa). Muuten tehtavassa
 nimetyt repot (OLETUS_REPOT); jos repoa ei nimeta mutta tehtava mainitsee polun, jonka hakemisto on
 agentti-pohjassa, OLETUS_REPO. Muut (esim. docs-repon koulu/-polut) eivat kuulu sarjoitukseen.
+Kieltolause ("Ei muutoksia tiedostoon X", "Ala muuta X:aa") ei ole muutos: sen polkuja ei lueta (vika 8.12.2026:
+tehtava 2026-12-08-09 odotti 5 h #578:n takana, koska Rajat-kohta kielsi muuttamasta claudejono/ajuri.py:ta).
 Sarjoitus koskee vain PR-tehtavia (teksti mainitsee PR:n) ja vain Claude-reittia (ajuri.aja).
 Lukuvirhe (verkko, raja, JSON) ei esta ajoa: sarjoitus on ruuhkan ehkaisy, ei turvaraja (PR-tyokalun omat rajat
 pysyvat). Virheesta kirjataan vain tyypin nimi.
@@ -34,6 +36,17 @@ OHITETUT_ALUT = ("docs-ulos/", "docs/muutokset/")   # docs-repoon menevat ja haa
 # Kohderepo-rivi rajaa sarjoituksen sen repoihin. Vika 4.12.2026: agentti-pohjan tehtava 2026-12-04-01 mainitsi
 # taustana routerin raportin, ja routerin 5/5 avointa PR:aa piti sen ODOTTAA-tilassa 3,5 h.
 KOHDEREPO_RE = re.compile(r"(?im)^[\s>*#_-]*kohderepo\b[*_]*\s*:[ \t]*(.+)$")
+# Kieltolause: kasky, joka kieltaa muuttamasta ("Ei muutoksia tiedostoon X", "Ala muuta X:aa"). Kielto lasketaan vain
+# lauseen tai sivulauseen alussa (kuvaileva "korjaus ei muuta API:a" ei ole kasky), eika rajaus "ala muuta muita kuin X"
+# tai "ei mitaan paitsi X" ole kielto, koska se tarkoittaa "muuta vain X:aa" (tarkastajan loydos #580).
+KIELTO_RE = re.compile(r"\b(?:ei|\u00e4l\u00e4|ala)\s+(?:saa\s+)?(?:muutoksia|muuttaa|muuteta|muuta|kosketa|koskea|koske)\b",
+                       re.IGNORECASE)
+# Sivulauseen raja: pilkku tai sidesana, jota ei seuraa polku, koodinimi tai lainaus (silloin luettelo jatkuu).
+SIVULAUSE_RAJA_RE = re.compile(r"(?:,|;|\s(?:ja|vaan|mutta|sek\u00e4|seka|eli))\s+"
+                               r"(?![`'\"(]|[\w.-]*/|[\w-]+\.[A-Za-z0-9]{1,6}\b)", re.IGNORECASE)
+RAJAUS_RE = re.compile(r"\b(?:kuin|paitsi)\b", re.IGNORECASE)
+LAUSEEN_ALKU_RE = re.compile(r"(?:^|[:(;,*>#\u2013-]|\b(?:ja|mutta|vaan|eli)|\brajat)$", re.IGNORECASE)
+LAUSE_RAJA_RE = re.compile(r"(?<=[.!?;])\s+|\n")
 VIITE_RE = re.compile(r"(?:#|\bPR(?::[a-z\u00e4\u00f6]+)?\s+#?|/pull/)(\d{1,6})\b", re.IGNORECASE)
 
 
@@ -41,9 +54,28 @@ def on_pr_tehtava(teksti):
     return bool(PR_TEHTAVA_RE.search(teksti or ""))
 
 
+def _ilman_kieltoja(lause):
+    """Lause ilman kieltojen kohteita: "Ala muuta a/b.py:ta ja korjaa c/d.py" -> "... ja korjaa c/d.py". Kielto ulottuu
+    kieltosanasta sivulauseen loppuun: pilkku tai ja/vaan/mutta/seka, jota EI seuraa polku tai koodinimi (silloin
+    luettelo jatkuu: "ala muuta `a.py`, `b.py` tai c/d.py"). Kiellon edella oleva polku ("X:aan ei muutoksia") jaa
+    varovaisuuden vuoksi sarjoitukseen, samoin kaikki polut, jos kielto ei ole lauseen alussa tai se on rajaus
+    ("ala muuta muita kuin X"). Tarkastajan loydokset #580."""
+    for osuma in KIELTO_RE.finditer(lause):
+        if not LAUSEEN_ALKU_RE.search(lause[:osuma.start()].rstrip()):
+            continue   # kuvaileva "ei muuta" kesken lauseen
+        loppu = SIVULAUSE_RAJA_RE.search(lause, osuma.end())
+        raja = loppu.start() if loppu else len(lause)
+        if RAJAUS_RE.search(lause, osuma.end(), raja):
+            continue   # "muuta vain X": X on muutos
+        return lause[:osuma.start()] + " " + _ilman_kieltoja(lause[raja:])
+    return lause
+
+
 def tehtavan_polut(teksti):
-    """Tehtavan mainitsemat tiedostopolut (joukko). URL:t, absoluuttiset polut ja docs-ulos/-polut ohitetaan."""
+    """Tehtavan mainitsemat tiedostopolut (joukko). URL:t, absoluuttiset polut, docs-ulos/-polut ja kieltolauseet
+    ohitetaan."""
     teksti = re.sub(r"https?://\S+", " ", teksti or "")
+    teksti = "\n".join(_ilman_kieltoja(l) for l in LAUSE_RAJA_RE.split(teksti))
     polut = set(POLKU_RE.findall(teksti)) | set(NIMI_RE.findall(teksti))
     tulos = set()
     for p in polut:
