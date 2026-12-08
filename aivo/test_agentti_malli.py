@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from aivo import openrouter_kulut as ok, yksityinen_or
+from aivo import askelviite, koneprofiili, openrouter_kulut as ok, yksityinen_or
 from aivo.agentti import malli as am
 
 MALLI = "meta-llama/llama-3.3-70b-instruct"
@@ -27,7 +27,7 @@ def _rooli(runko):
     eka = runko["messages"][0]["content"]
     for rooli, kehote in (("suunnittelija", am.SUUNNITTELIJA_KEHOTE), ("tekija", am.TEKIJA_KEHOTE),
                           ("tarkastaja", am.TARKASTAJA_KEHOTE)):
-        if eka in (kehote, kehote + AJO_LISAT[rooli]):
+        if eka in (kehote, kehote + AJO_LISAT[rooli]) or (rooli == "tekija" and eka.startswith(kehote + AJO_LISAT[rooli])):
             return rooli
     raise AssertionError("tuntematon kehote")
 
@@ -555,6 +555,83 @@ class AjoTesti(Pohja):
                 self.assertEqual([(r.nimi, r.ok) for r in t.loki], nimet)
                 self.assertEqual(t.loki[0].selite, "tehtavan aikaraja tayttyi; komentoa ei ajettu")
         self.assertIn("virhe: tehtavan aikaraja tayttyi", self.rungot[-1][1]["messages"][-1]["content"])
+
+
+class TurvaverkkoTesti(Pohja):
+    """R6/K3a: profiloi ja askelviite kulkevat malli.aja:n kautta tekijan silmukalle molemmilla kierroksilla."""
+
+    SKANNAUS = "22/tcp open ssh OpenSSH 9.6p1\n"
+
+    def setUp(self):
+        super().setUp()
+        self.ajetut = []
+        self.tuloste = self.SKANNAUS
+
+    def komento(self, komento, aikaraja_s):
+        self.ajetut.append(komento)
+        return self.tuloste
+
+    @staticmethod
+    def kom(komento, teksti=""):
+        return teksti + '\n[[TYOKALU {"nimi": "komento", "arg": {"komento": "%s", "aikaraja_s": 5}}]]' % komento
+
+    def aja(self, **kw):
+        return super().aja(**dict(dict(ajo=self, profiloi=koneprofiili.jasenna, askelviite=askelviite.tarkista), **kw))
+
+    def tekijan_rungot(self):
+        return [r["messages"] for rooli, r in self.rungot if rooli == "tekija"]
+
+    def test_koko_kulku_oikeilla_funktioilla(self):
+        self.vastaukset["tekija"] = [self.kom("a"), self.kom("b"), self.kom("c", "OpenSSH 7.2 [rivi: palvelut[0].versio]"),
+                                     self.kom("d", "OpenSSH 9.6p1 [rivi: palvelut[0].versio]"), LOPPU]
+        t = self.aja()
+        self.assertEqual((t.tila, self.ajetut), (am.VALMIS, ["a", "d"]))
+        self.assertEqual([r.ok for r in t.loki], [True, False, False, True, True])
+        self.assertEqual(json.loads((self.tyo / "koneprofiili.json").read_text())["lahteet"], ["porttiskannaus"])
+        json.dumps(t.sanakirja())
+
+    def test_profiili_sailyy_korjauskierrokselle_mutta_lokiviitteet_eivat(self):
+        self.vastaukset["tekija"] = [self.kom("a"), LOPPU, self.kom("b"), self.kom("c", "[loki: askel 1 komento]"),
+                                     self.kom("d", "[rivi: palvelut[0].versio]"), LOPPU]
+        self.vastaukset["tarkastaja"] = ["ARVIO: korjattava\nx", "ARVIO: hyvaksytty\nok"]
+        self.assertEqual(self.aja().tila, am.VALMIS)
+        self.assertEqual(self.ajetut, ["a", "d"])
+        korjaus = self.tekijan_rungot()[2]
+        self.assertTrue(korjaus[2]["content"].startswith("[KONEPROFIILI]"))
+        self.assertIn("9.6p1", korjaus[2]["content"])
+
+    def test_korjauskierros_ilman_profiilia_ei_lukitse(self):
+        self.tuloste = "uid=0(root)"
+        self.vastaukset["tekija"] = [self.kom("a"), LOPPU, self.kom("b"), LOPPU]
+        self.vastaukset["tarkastaja"] = ["ARVIO: korjattava\nx", "ARVIO: hyvaksytty\nok"]
+        self.assertEqual((self.aja().tila, self.ajetut), (am.VALMIS, ["a", "b"]))
+
+    def test_tyokansion_vanhaa_profiilia_ei_lueta(self):
+        (self.tyo / "koneprofiili.json").write_text('{"palvelut": [{"versio": "keksitty"}]}')
+        self.vastaukset["tekija"] = [LOPPU]
+        self.aja()
+        self.assertNotIn("keksitty", str(self.tekijan_rungot()))
+
+    def test_kehotteet(self):
+        perus = am.TEKIJA_KEHOTE + am.TEKIJA_AJO_LISA
+        p, a, r = am.TEKIJA_PROFIILI_LISA, am.TEKIJA_ASKELVIITE_LISA, am.TEKIJA_RIVIVIITE_LISA
+        self.assertIn("[loki: askel 3 komento]", a)
+        for kw, odotettu in (({}, perus + p + a + r), ({"askelviite": None}, perus + p), ({"profiloi": None}, perus + a),
+                             ({"profiloi": None, "askelviite": None}, perus), ({"ajo": None}, am.TEKIJA_KEHOTE)):
+            with self.subTest(kw):
+                self.rungot.clear()
+                self.vastaukset["tekija"] = [LOPPU]
+                self.aja(**kw)
+                self.assertEqual(self.tekijan_rungot()[0][0]["content"], odotettu)
+                for rooli, runko in self.rungot:
+                    if rooli != "tekija":
+                        self.assertNotIn("[loki:", runko["messages"][0]["content"])
+
+    def test_rajat_ja_zdr_ennallaan(self):
+        self.vastaukset["tekija"] = [self.kom("a"), LOPPU]
+        self.assertEqual(self.aja().rajat, am.RAJAT)
+        for _, runko in self.rungot:
+            self.assertIs(runko["provider"]["zdr"], True)
 
 
 if __name__ == "__main__":
