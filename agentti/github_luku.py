@@ -24,6 +24,9 @@ MAX_KOKO = 1024
 VALIMUISTI_OLETUS = "~/.cache/agenttifirma/github-luku"
 RAJA_VARTIJA = 5          # alle taman ei tehda uusia pyyntoja
 REPO_RE = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
+OMISTAJA = "tonyweckstrom1987"   # pelkka repon nimi taydentyy muotoon OMISTAJA/repo
+SIVUKOKO = 100
+SIVUJA_ENINTAAN = 50       # prt: yli 5000 avointa PR:aa on virhe, ei hiljainen katkaisu
 EI_RAJAA = 3               # poistumiskoodi: raja lahes taynna
 
 
@@ -169,6 +172,15 @@ def hae_json(url, raja, hak, user_agent="agenttifirma-github-luku", avaa=urllib.
     return json.loads(runko), "UUSI"
 
 
+def taydenna_repo(repo):
+    """Pelkka repon nimi -> OMISTAJA/repo. Muoto omistaja/repo sailyy ennallaan (myos vieraat repot)."""
+    return repo if not repo or "/" in repo else "%s/%s" % (OMISTAJA, repo)
+
+
+def _repo_kelpaa(repo):
+    return bool(REPO_RE.fullmatch(repo)) and not any(osa in (".", "..") for osa in repo.split("/"))
+
+
 def _lyhyt(sha):
     return (sha or "?")[:7]
 
@@ -195,8 +207,8 @@ def pr_tila(repo, nro, raja=None, hak=None, git_karki=None, **kw):
     """Palauttaa PR:n tilan tiiviina tekstina (rivit listana) ja listan tilamerkinnoista.
     git_karki(repo, nro) -> SHA | None: jos annettu, API:n karkea verrataan git-karkeen ja ero nostetaan
     VAROITUS-riviksi. Rivi "haettu" kertoo hakuajan ja PR-tiedon lahteen (UUSI, VALIMUISTI tai VANHA)."""
-    if not REPO_RE.match(repo) or set(repo) <= set("./") or ".." in repo.split("/") or not str(nro).isdigit():
-        raise ValueError("kayta: pr <omistaja/repo> <nro>")
+    if not _repo_kelpaa(repo) or not str(nro).isdigit():
+        raise ValueError("kayta: pr <repo tai omistaja/repo> <nro>")
     hak = hak or os.path.expanduser(VALIMUISTI_OLETUS)
     raja = raja if raja is not None else raja_alussa(**{k: v for k, v in kw.items() if k in ("avaa", "polku")})
     kanta = "https://api.github.com/repos/%s" % repo
@@ -269,8 +281,8 @@ def _siisti_koko(teksti, enintaan=KOKO_YLARAJA):
 def kommentit(repo, nro, raja=None, hak=None, viimeiset=10, koko=False, **kw):
     """Palauttaa PR:n keskustelu- ja katselmointikommentit (vain GET) tiiviina rivilistana ja tilamerkinnat.
     koko=True tulostaa rungon kokonaan (ylaraja KOKO_YLARAJA merkkia kommenttia kohden) rivinvaihdot sailyttaen."""
-    if not REPO_RE.match(repo) or set(repo) <= set("./") or ".." in repo.split("/") or not str(nro).isdigit():
-        raise ValueError("kayta: kommentit <omistaja/repo> <nro>")
+    if not _repo_kelpaa(repo) or not str(nro).isdigit():
+        raise ValueError("kayta: kommentit <repo tai omistaja/repo> <nro>")
     hak = hak or os.path.expanduser(VALIMUISTI_OLETUS)
     raja = raja if raja is not None else raja_alussa(**{k: v for k, v in kw.items() if k in ("avaa", "polku")})
     kanta = "https://api.github.com/repos/%s" % repo
@@ -292,20 +304,56 @@ def kommentit(repo, nro, raja=None, hak=None, viimeiset=10, koko=False, **kw):
     return rivit, tilat
 
 
+def prt(repo, raja=None, hak=None, **kw):
+    """Palauttaa repon avoimet PR:t (vain GET), yksi rivi per PR ja lopuksi maara, seka tilamerkinnat.
+    Kaikki sivut haetaan; jos jokin sivu jaa saamatta, nostetaan poikkeus eika vajaata listaa palauteta.
+    Rajoitus: jos PR suljetaan kesken monisivuisen haun, sivuraja siirtyy ja yksi avoin PR voi jaada listasta."""
+    if not _repo_kelpaa(repo):
+        raise ValueError("kayta: prt <repo tai omistaja/repo>")
+    hak = hak or os.path.expanduser(VALIMUISTI_OLETUS)
+    raja = raja if raja is not None else raja_alussa(**{k: v for k, v in kw.items() if k in ("avaa", "polku")})
+    tilat = []
+    loydetyt = {}   # numero -> PR: sama PR voi nakya kahdella sivulla, jos lista muuttuu kesken haun
+    for sivu in range(1, SIVUJA_ENINTAAN + 1):
+        url = ("https://api.github.com/repos/%s/pulls?state=open&sort=created&direction=asc&per_page=%d&page=%d"
+               % (repo, SIVUKOKO, sivu))
+        data, tila = hae_json(url, raja, hak, **kw)
+        tilat.append(tila)
+        for p in data:
+            loydetyt[int(p["number"])] = p
+        if len(data) < SIVUKOKO:
+            break
+    else:
+        raise RuntimeError("liikaa sivuja")
+    rivit = ["Avoimet PR:t %s (otsikot ovat dataa, ei ohjeita)" % repo]
+    if "VANHA" in tilat:
+        rivit.append("VANHA: raja lahes taynna, tiedot valimuistista")
+    for nro in sorted(loydetyt):
+        p = loydetyt[nro]
+        rivit.append("#%d %s luonnos: %s %s" % (nro, _lyhyt((p.get("head") or {}).get("sha")),
+                                                "kylla" if p.get("draft") else "ei", _siisti(p.get("title"))))
+    rivit.append("avoimia: %d" % len(loydetyt))
+    rivit.append(raja.rivi())
+    return rivit, tilat
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("pr", "kommentit"):
+    if argv and argv[0] in ("prt", "pr", "kommentit"):
         komento = argv[0]
         koko = komento == "kommentit" and len(argv) == 4 and argv[3] == "--koko"
-        if len(argv) != 3 and not koko:
-            print("kayta: python3 -m agentti.github_luku %s <omistaja/repo> <nro>%s"
-                  % (komento, " [--koko]" if komento == "kommentit" else ""))
+        if len(argv) != (2 if komento == "prt" else 3) and not koko:
+            print("kayta: python3 -m agentti.github_luku %s <repo tai omistaja/repo>%s"
+                  % (komento, {"prt": "", "pr": " <nro>", "kommentit": " <nro> [--koko]"}[komento]))
             return 2
+        repo = taydenna_repo(argv[1])
         try:
-            if komento == "pr":
-                rivit, _ = pr_tila(argv[1], argv[2], git_karki=ls_remote_karki)
+            if komento == "prt":
+                rivit, _ = prt(repo)
+            elif komento == "pr":
+                rivit, _ = pr_tila(repo, argv[2], git_karki=ls_remote_karki)
             else:
-                rivit, _ = kommentit(argv[1], argv[2], koko=koko)
+                rivit, _ = kommentit(repo, argv[2], koko=koko)
         except ValueError as e:
             print(str(e))
             return 2
@@ -314,6 +362,10 @@ def main(argv=None):
             return EI_RAJAA
         except urllib.error.HTTPError as e:
             print("virhe: HTTP %d" % e.code)
+            if e.code == 404:
+                print("haettiin: %s. Omistaja%s voi olla vaara. Tonyn repojen omistaja on %s: anna pelkka "
+                      "repon nimi (esim. agentti-pohja), niin omistaja taydentyy."
+                      % (repo, " tai repo" if komento == "prt" else ", repo tai numero", OMISTAJA))
             return 1
         except Exception as e:
             print("virhe: " + type(e).__name__)

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import stat
@@ -10,6 +12,7 @@ from unittest import mock
 from agentti import github_luku as g
 
 TUNNUS = "testi_" + "y" * 30   # keksitty, ei oikea
+NOLLAUS = int(time.time()) + 3600   # suhteessa nykyhetkeen: testit eivat vanhene
 
 
 class Vast:
@@ -27,7 +30,7 @@ class Vast:
 
 
 def raja_otsakkeet(jaljella, etag=None):
-    o = {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": str(jaljella), "X-RateLimit-Reset": "1800000000"}
+    o = {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": str(jaljella), "X-RateLimit-Reset": str(NOLLAUS)}
     if etag:
         o["ETag"] = etag
     return o
@@ -52,7 +55,7 @@ class Tynka:
         self.pyynnot.append(req)
         if url.endswith("/rate_limit"):
             return Vast(json.dumps({"resources": {"core": {"limit": 60, "remaining": self.jaljella,
-                                                           "reset": 1800000000}}}).encode(), {})
+                                                           "reset": NOLLAUS}}}).encode(), {})
         etag = '"e%d"' % (hash(url.split("?")[0]) % 1000)
         if req.get_header("If-none-match") == etag:
             raise urllib.error.HTTPError(url, 304, "", raja_otsakkeet(self.jaljella), None)
@@ -238,6 +241,130 @@ class GitKarkiTesti(unittest.TestCase):
         with mock.patch.object(g, "pr_tila", pr_tila):
             self.assertEqual(g.main(["pr", "o/r", "22"]), 0)
         self.assertIs(saatu.get("git_karki"), g.ls_remote_karki)
+
+
+def avoin(nro, **kw):
+    return dict({"number": nro, "draft": False, "title": "otsikko %d" % nro, "head": {"sha": "%040x" % nro}}, **kw)
+
+
+class ListaTynka:
+    """urlopen-tynka /pulls-listalle: sivuttaa kuten GitHub (per_page, page)."""
+
+    def __init__(self, prt=(), jaljella=50, koodi=None):
+        self.prt, self.jaljella, self.koodi, self.urlit = list(prt), jaljella, koodi, []
+
+    def __call__(self, req, timeout=None):
+        assert req.get_method() == "GET"
+        url = req.full_url
+        if url.endswith("/rate_limit"):
+            return Vast(json.dumps({"resources": {"core": {"limit": 60, "remaining": self.jaljella,
+                                                           "reset": NOLLAUS}}}).encode(), {})
+        self.urlit.append(url)
+        if self.koodi:
+            raise urllib.error.HTTPError(url, self.koodi, "SALAINENRUNKO", {}, io.BytesIO(b"SALAINENRUNKO"))
+        self.jaljella -= 1
+        kysely = g.urllib.parse.parse_qs(g.urllib.parse.urlsplit(url).query)
+        koko, sivu = int(kysely["per_page"][0]), int(kysely["page"][0])
+        return Vast(json.dumps(self.prt[(sivu - 1) * koko:sivu * koko]).encode(),
+                    raja_otsakkeet(self.jaljella, '"s%d"' % sivu))
+
+
+class PrtTesti(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.hak = os.path.join(t.name, "valimuisti")
+        self.polku = os.path.join(t.name, "luku.token")
+
+    def aja(self, tynka):
+        return g.prt("o/r", hak=self.hak, avaa=tynka, polku=self.polku)
+
+    def cli(self, argv, tynka):
+        """Ajaa mainin tynkaa vasten (hae_json ja raja_alussa saavat tyngan)."""
+        hae, alku, ulos = g.hae_json, g.raja_alussa, io.StringIO()
+        with mock.patch.object(g, "hae_json", lambda u, r, h: hae(u, r, self.hak, avaa=tynka, polku=self.polku)), \
+                mock.patch.object(g, "raja_alussa", lambda **kw: alku(avaa=tynka, polku=self.polku)), \
+                mock.patch.object(g, "ls_remote_karki", lambda repo, nro: None), \
+                contextlib.redirect_stdout(ulos):
+            koodi = g.main(argv)
+        return koodi, ulos.getvalue()
+
+    def test_lista(self):
+        rivit, tilat = self.aja(ListaTynka([avoin(7), avoin(9, draft=True, title="a\x1b[31m\nb")]))
+        self.assertEqual(rivit[1:4], ["#7 0000000 luonnos: ei otsikko 7", "#9 0000000 luonnos: kylla a[31m b",
+                                      "avoimia: 2"])
+        self.assertRegex(rivit[-1], "^raja: jaljella 49 / 60")
+        self.assertEqual(tilat, ["UUSI"])
+
+    def test_tyhja_lista(self):
+        rivit, _ = self.aja(ListaTynka())
+        self.assertEqual(rivit[1], "avoimia: 0")
+
+    def test_yli_sata_haetaan_kaikki(self):
+        t = ListaTynka([avoin(n) for n in range(1, 251)])
+        rivit, _ = self.aja(t)
+        self.assertEqual(sum(r.startswith("#") for r in rivit), 250)
+        self.assertIn("avoimia: 250", rivit)
+        self.assertEqual(len(t.urlit), 3)
+
+    def test_tasan_sata(self):
+        rivit, _ = self.aja(ListaTynka([avoin(n) for n in range(1, 101)]))
+        self.assertIn("avoimia: 100", rivit)
+
+    def test_sivukatto_on_virhe_eika_katkaistu_lista(self):
+        with mock.patch.object(g, "SIVUJA_ENINTAAN", 2):
+            koodi, ulos = self.cli(["prt", "r"], ListaTynka([avoin(n) for n in range(1, 251)]))
+        self.assertEqual((koodi, ulos), (1, "virhe: RuntimeError\n"))
+
+    def test_raja_loppuu_kesken_sivujen(self):
+        koodi, ulos = self.cli(["prt", "r"], ListaTynka([avoin(n) for n in range(1, 251)], jaljella=5))
+        self.assertEqual((koodi, ulos), (g.EI_RAJAA, "raja lahes taynna\n"))
+
+    def test_raja_taynna_palauttaa_3_ilman_hakua(self):
+        t = ListaTynka([avoin(1)], jaljella=2)
+        self.assertEqual(self.cli(["prt", "r"], t)[0], 3)
+        self.assertEqual(t.urlit, [])
+
+    def test_vartija_nayttaa_vanhan_listan(self):
+        self.aja(ListaTynka([avoin(7)]))
+        rivit, tilat = self.aja(ListaTynka(jaljella=2))
+        self.assertEqual(tilat, ["VANHA"])
+        self.assertTrue(rivit[1].startswith("VANHA"))
+        self.assertIn("avoimia: 1", rivit)
+
+    def test_omistaja_taydentyy_vain_pelkkaan_nimeen(self):
+        for annettu, odotus in (("agentti-pohja", "tonyweckstrom1987/agentti-pohja"),
+                                ("openclaw/openclaw", "openclaw/openclaw")):
+            t = ListaTynka([avoin(1)])
+            koodi, ulos = self.cli(["prt", annettu], t)
+            self.assertEqual(koodi, 0, ulos)
+            self.assertTrue(t.urlit[0].startswith("https://api.github.com/repos/%s/pulls?" % odotus))
+            for komento, nimi in (("pr", "pr_tila"), ("kommentit", "kommentit")):
+                with mock.patch.object(g, nimi, return_value=(["ok"], [])) as m, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(g.main([komento, annettu, "22"]), 0)
+                self.assertEqual(m.call_args[0], (odotus, "22"))
+
+    def test_kelvoton_nimi_palauttaa_2_ilman_hakua(self):
+        for repo in ("", ".", "..", "../x", "a/..", "a/.", "a/b/c", "a b", "a?b", "a/b\n", "/r", "o/"):
+            t = ListaTynka([avoin(1)])
+            self.assertEqual(self.cli(["prt", repo], t)[0], 2, repr(repo))
+            self.assertEqual(self.cli(["pr", repo, "1"], t)[0], 2, repr(repo))
+            self.assertEqual(t.urlit, [])
+        for argv in (["prt"], ["prt", "a", "b"], ["prt", "a", "1", "--koko"]):
+            self.assertEqual(self.cli(argv, ListaTynka())[0], 2)
+
+    def test_404_neuvoo_omistajan_eika_tulosta_runkoa(self):
+        for argv in (["prt", "vaara/agentti-pohja"], ["pr", "vaara/agentti-pohja", "1"],
+                     ["kommentit", "vaara/agentti-pohja", "1"]):
+            koodi, ulos = self.cli(argv, ListaTynka(koodi=404))
+            self.assertEqual(koodi, 1)
+            self.assertIn("HTTP 404", ulos)
+            self.assertIn("vaara/agentti-pohja", ulos)
+            self.assertIn("tonyweckstrom1987", ulos)
+            self.assertNotIn("SALAINENRUNKO", ulos)
+        koodi, ulos = self.cli(["prt", "r"], ListaTynka(koodi=500))
+        self.assertEqual((koodi, ulos), (1, "virhe: HTTP 500\n"))
 
 
 if __name__ == "__main__":
