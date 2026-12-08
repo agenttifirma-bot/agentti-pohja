@@ -394,10 +394,21 @@ def aja(vastaus: str, perusviestit: Sequence[Mapping[str, Any]], kysy: Callable[
 # --- Nayttoportti agenttisilmukan valmis-raportille (suunnitelmat/aivo-rakennus-2-suorituskyky.md osa 4, A1215b) ---
 # Mekaaninen tarkistus ilman mallikutsua (lahdeviite.py:n tapaan): raportin vaite hyvaksytaan vain, jos se viittaa
 # todelliseen tulosteriviin lokiviitteella [loki: N:R] (askel N, tulosteen rivi R, 1-alkuinen) ja vaitteen tunnisteet
-# (luvut, versiot ja `koodi`-merkkijonot) esiintyvat viitatulla rivilla. Silmukka (aivo/agentti/silmukka.py) saa
-# taman funktion parametrina, koska agenttipaketti ei tuo aivo-moduuleja.
+# (luvut, versiot, polut, liput ja `koodi`-merkkijonot) esiintyvat viitatulla rivilla. Silmukka
+# (aivo/agentti/silmukka.py) saa taman funktion parametrina, koska agenttipaketti ei tuo aivo-moduuleja.
 LOKIVIITE_RE = re.compile(r"\[loki:\s*(\d{1,4})\s*:\s*(\d{1,6})\s*\]")
-_NAYTTO_TUNNISTE_RE = re.compile(r"`([^`\n]{1,80})`|(?<![\w.])\d+(?:[.:/]\d+)*(?![\w])")
+# Tunniste = `koodi`, LIPPU{...}, polku (/admin), URL tai mika tahansa sana, jossa on numero. Sana tarkistetaan
+# kokonaisena: "8.9p1" ei ole "8", "v9.9" ei jaa valiin eika "/admin2" ole "/admin". Rajaus: merkitysta ei tulkita
+# ("8080 on avoin" hyvaksytaan rivilla "8080/tcp closed"), eika numerottomia nimia (tuote, palvelu) tarkisteta.
+_KOODI_RE = re.compile(r"`([^`\n]{1,80})`")
+_LIPPU_RE = re.compile(r"(?<!\w)\w{1,32}\{[^{}\n]{1,200}\}")
+_SANAEROTIN_RE = re.compile("[\\s,;()<>\"'`|=\\[\\]{}\u2013\u2014\u2026\u201c\u201d\u2019]+")
+_REUNAMERKIT = ".:!?*_~%+-#"
+_PROTOKOLLAT = ("tcp", "udp", "sctp")
+# Suomen taivutus ja yhdyssana numeron perassa: "8080:ssa", "8080-portissa". Vain lukuosa tarkistetaan.
+_TAIVUTUS_RE = re.compile(r"(\d[\d.]*)(?::[^\W\d_]{1,5}|-(?:port|versio|tila|koodi|vastau|palvel)[^\W\d_]*)")
+_NIMILUKU_RE = re.compile(r"[^\W\d_]+:(\d\S*)")          # "portti:8080"
+_OTSIKKONUMERO_RE = re.compile(r"^\d{1,2}(?:\.\d{1,2}){0,2}[.)]\s+")   # "## 1. Portit"
 _LISTAMERKKI_RE = re.compile(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d{1,3}[.)]\s+)")
 
 
@@ -408,37 +419,106 @@ class Naytto:
     havainnot: tuple = ()                # lyhyet syyt hylkaykselle (dataa mallille, ei ohjeita)
 
 
+def _siisti_sana(sana: str) -> str:
+    """Valimerkit pois reunoilta; polun alku (/ tai .) sailyy."""
+    sana = sana.rstrip(_REUNAMERKIT)
+    return sana.lstrip(_REUNAMERKIT.replace(".", ""))
+
+
 def _tunnisteet(vaite: str) -> list[str]:
-    return [m.group(1) or m.group(0) for m in _NAYTTO_TUNNISTE_RE.finditer(vaite)]
+    """Vaitteen tunnisteet ilman toistoja, jarjestys sailyy."""
+    loydot: list[str] = []
+    for malli in (_KOODI_RE, _LIPPU_RE):
+        loydot += [m.group(m.lastindex or 0).strip() for m in malli.finditer(vaite)]
+        vaite = malli.sub(" ", vaite)
+    vaite = re.sub(r"(?<=\d) ?/ ?(?=(?:tcp|udp|sctp)\b)", "/", vaite, flags=re.I)      # "80 / udp"
+    protokollat = []
+    for sana in map(_siisti_sana, _SANAEROTIN_RE.split(vaite)):
+        if re.search(r"\d", sana) or re.match(r"/+\w", sana) or "://" in sana:
+            loydot.append(sana)
+        elif sana.lower() in _PROTOKOLLAT:
+            protokollat.append(sana.lower())
+    loydot = [t for t in loydot if re.search(r"\w", t)]
+    # "portti 80 udp": protokolla kuuluu vaitteeseen vain muun tunnisteen kanssa (otsikko "TCP-portit" ei ole vaite)
+    return list(dict.fromkeys(loydot + protokollat if loydot else []))
+
+
+def _osuma(tunniste: str, rivi: str) -> bool:
+    """Tunniste on rivilla kokonaisena sanana. Lyhennetty versio kelpaa pisteen kohdalta (1.18 rivilla 1.18.0),
+    mutta pelkka kokonaisluku ei kelpaa version tai osoitteen aluksi (2 rivilla 2.4.49)."""
+    polku = tunniste.startswith("/")
+    if polku or "://" in tunniste:
+        tunniste = tunniste.rstrip("/") or tunniste
+    if polku and re.match(r"\s*" + re.escape(tunniste[1:]) + r"/?\s+\[Status:", rivi):
+        return True                            # ffufin tekstituloste: polku ilman alkukauttaviivaa
+    if tunniste not in rivi:
+        return False
+    loppu = r"(?!\w)" if re.match(r"\w", tunniste[-1]) else ""
+    if polku or "://" in tunniste:
+        loppu += r"(?![.-]\w|/[\w.])"          # /admin ei ole /admin/x, /admin.bak eika /admin-x
+    elif re.fullmatch(r"\d+", tunniste):
+        loppu += r"(?!\.\d)"
+    for m in re.finditer(re.escape(tunniste) + loppu, rivi):
+        ennen = rivi[max(0, m.start() - 300):m.start()]
+        if polku:       # sanan alussa tai heti URLin isannan jalkeen (http://kohde/admin, ei /x/admin)
+            if not re.search(r"[\w./-]\Z", ennen) or re.search(r"://[^/\s\"']{1,255}\Z", ennen):
+                return True
+        elif not re.match(r"\w", tunniste) or not re.search(r"[\w.]\Z", ennen):
+            return True
+    return False
 
 
 def _rivilla(tunniste: str, rivi: str) -> bool:
-    if not tunniste[:1].isdigit():
-        return tunniste in rivi
-    return re.search(r"(?<![\w.])" + re.escape(tunniste) + r"(?![\w])", rivi) is not None
+    ehdokkaat = [tunniste]
+    if re.match(r"[vV]\d", tunniste):
+        ehdokkaat.append(tunniste[1:])
+    for malli in (_TAIVUTUS_RE, _NIMILUKU_RE):
+        m = malli.fullmatch(tunniste)
+        if m:
+            ehdokkaat.append(m.group(1))
+    if tunniste in _PROTOKOLLAT:
+        return re.search(r"(?<![^\W_])" + tunniste + r"(?![^\W_])", rivi, re.I) is not None
+    return any(_osuma(t, rivi) for t in ehdokkaat) or _pari_rivilla(tunniste, rivi)
+
+
+def _pari_rivilla(tunniste: str, rivi: str) -> bool:
+    """"22/tcp" tai "nginx/1.24.0" rivilla, jolla osat ovat erikseen (nmap-XML: protocol="tcp" portid="22")."""
+    m = re.fullmatch(r"([^\W\d_]+)/(\d[^\s/]*)|(\d[^\s/]*)/([^\W\d_]+)/?", tunniste)
+    if not m:
+        return False
+    nimi, luku = (m.group(1) or m.group(4)), (m.group(2) or m.group(3))
+    if nimi.lower() not in _PROTOKOLLAT:
+        return _osuma(nimi, rivi) and _osuma(luku, rivi)
+    # Jos rivilla on useita protokollia, osien yhteys ei nay: vain kirjaimellinen muoto kelpaa.
+    rivin = {p.lower() for p in re.findall(r"(?<![^\W_])(?:tcp|udp|sctp)(?![^\W_])", rivi, re.I)}
+    if rivin == {nimi.lower()}:
+        return _osuma(luku, rivi)
+    return _osuma(luku + "/" + nimi.lower(), rivi)
 
 
 def tarkista_naytto(raportti: Any, tulosteet: Mapping[int, str]) -> Naytto:
     """Valmis-raportin nayttoportti. `tulosteet` = {askel: onnistuneen tyokalun tuloste}. Hyvaksytty vain, jos
     raportissa on vahintaan yksi kelvollinen lokiviite, jokainen lokiviite osoittaa olemassa olevaan tulosteriviin,
-    viitteellisen vaitteen tunnisteet ovat viitatuilla riveilla ja jokaisella tunnisteita sisaltavalla vaitteella on
-    lokiviite. Ei nosta poikkeusta mallin arvosta."""
+    viitteellisen vaitteen tunnisteet ovat viitatuilla riveilla ja jokaisella tunnisteita sisaltavalla vaitteella
+    (myos otsikolla) on lokiviite. Ei nosta poikkeusta mallin arvosta."""
     if not isinstance(raportti, str) or not raportti.strip():
         return Naytto(False, 0, ("raportti on tyhj\u00e4",))
     havainnot: list[str] = []
     kelvollisia = 0
     for rivi in raportti.splitlines():
+        otsikko = rivi.lstrip().startswith("#")
         vaite = _LISTAMERKKI_RE.sub("", rivi).strip()
+        if otsikko:
+            vaite = _OTSIKKONUMERO_RE.sub("", vaite)
         if not vaite:
             continue
         viitteet = [(int(m.group(1)), int(m.group(2))) for m in LOKIVIITE_RE.finditer(vaite)]
         teksti = LOKIVIITE_RE.sub(" ", vaite)
         tunnisteet = _tunnisteet(teksti)
         lyhyt = _siisti(teksti)[:80]
-        otsikko = rivi.lstrip().startswith("#")
         sanat = re.findall(r"[^\W\d_]{2,}", teksti)
         if not viitteet:
-            if not otsikko and (tunnisteet or len(sanat) >= 3):
+            if tunnisteet or (not otsikko and len(sanat) >= 3):
                 havainnot.append("v\u00e4itteell\u00e4 ei ole lokiviitett\u00e4: %s" % lyhyt)
             continue
         rivit = []
@@ -449,16 +529,17 @@ def tarkista_naytto(raportti: Any, tulosteet: Mapping[int, str]) -> Naytto:
                 havainnot.append("[loki: %d:%d] ei osoita todelliseen tulosteriviin" % (askel, nro))
                 continue
             kelvollisia += 1
-            rivit.append(tulosterivit[nro - 1])
+            if tulosterivit[nro - 1] not in rivit:
+                rivit.append(tulosterivit[nro - 1])
         if not rivit:
             continue
-        puuttuvat = [t for t in tunnisteet if not any(_rivilla(t, r) for r in rivit)]
+        puuttuva = next((t for t in tunnisteet if not any(_rivilla(t, r) for r in rivit)), None)
         yhteiset = {w.lower() for w in sanat if len(w) >= 4} & {
             w.lower() for r in rivit for w in re.findall(r"[^\W\d_]{4,}", r)}
         if not tunnisteet and not yhteiset:
             havainnot.append("v\u00e4ite ei vastaa viitattua tulosterivi\u00e4: %s" % lyhyt)
-        elif puuttuvat:
-            havainnot.append("tunniste %s ei ole viitatulla rivill\u00e4: %s" % (_siisti(puuttuvat[0])[:40], lyhyt))
+        elif puuttuva is not None:
+            havainnot.append("tunniste %s ei ole viitatulla rivill\u00e4: %s" % (_siisti(puuttuva)[:40], lyhyt))
     if not havainnot and kelvollisia == 0:
         havainnot.append("raportissa ei ole yht\u00e4\u00e4n lokiviitett\u00e4 muodossa [loki: askel:rivi]")
     return Naytto(not havainnot, kelvollisia, tuple(havainnot[:MAX_KOHDAT]))

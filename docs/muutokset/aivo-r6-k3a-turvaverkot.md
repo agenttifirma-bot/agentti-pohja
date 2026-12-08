@@ -1,0 +1,1 @@
+- aivo: agenttisilmukka osaa valinnaisesti päivittää koneprofiilin komentojen tulosteista (`profiloi`) ja vaatia komennolle viitteen todelliseen havaintoon (`askelviite`), jotta agentti ei perustele komentoa keksityllä tiedolla; oletuksena pois, ajuria ei ole vielä kytketty (R6/K3a)

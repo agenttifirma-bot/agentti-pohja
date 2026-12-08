@@ -28,7 +28,7 @@ Rakennus:
 3. `luo-ajokontti.sh`
 4. `luo-kohdekontti.sh`
 5. Käynnistä ajo- ja kohdekontti (`pct start <CT>`). Luontiskriptit pysäyttävät kontin lopuksi, ja `estotestit.sh` merkitsee pysähtyneen kontin kaikki suunnat VIRHE-riveiksi.
-6. `estotestit.sh`: kaikkien rivien pitää olla OK ennen R4:ää.
+6. `estotestit.sh`: kaikkien rivien pitää olla OK ennen R4:ää. Ohjaussillan osoitteen kontrollirivi on OK muodossa `vastaus-pudotettu(…)`: kohde vastasi isännälle, ja taulu pudotti vastauksen kuten kuuluu. Hakuverkon osoitteen kontrollirivi on OK muodossa `arp-vahvistettu(…)`. Hakuverkkoon menevä kielletty suunta voi olla OK muodossa `hakuverkon-taulu-pudotti`: hakuverkon taulu ehti ensin, ja ajoverkon säännöt estävät saman.
 7. `puhdas.sh`: kerran, kun estotestit ovat menneet läpi. Skripti pysäyttää kontit ennen tilannekuvaa.
 
 Ennen jokaista harjoitusta ajetaan `nollaa.sh`.

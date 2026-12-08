@@ -1,0 +1,1 @@
+- aivo/koneprofiili: pitkän tulosteen lyhennys (`[katkaistu: ...]`) käsitellään: vain kokonaiset portit, polut ja rivit otetaan mukaan, ja profiiliin tulee huomio vajaudesta, jotta katkaisukohdasta ei synny väärää tietoa

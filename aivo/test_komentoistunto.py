@@ -4,6 +4,7 @@ Osa testeista kayttaa korvaavaa avaajaa (ei verkkoa). TestOikeaValittaja kaynnis
 (aivo/komentovalittaja.py: Valittaja + Palvelin) osoitteeseen 127.0.0.1 korvikekaynnistajalla, joka ajaa komennot
 testin omana kayttajana (sama malli kuin test_komentovalittaja). Verkkoa ulos ei kayteta.
 """
+import hashlib
 import io
 import json
 import os
@@ -258,6 +259,36 @@ class TestMallille(unittest.TestCase):
         v = ki.tarkista_vastaus(vastaus(paluukoodi=-9, aikaraja_ylittyi=True))
         self.assertTrue(ki.mallille(v).startswith("paluukoodi=-9 kesto_ms=5 tavuja=4 aikaraja_ylittyi\n"))
 
+    def runko(self, tuloste, **muut):
+        return ki.mallille(ki.tarkista_vastaus(vastaus(tuloste=tuloste, **muut))).split("\n", 1)[1]
+
+    def test_crlf_on_rivinvaihto_mutta_yksinainen_cr_nakyy(self):
+        for tuloste, odotus in (
+                ("a\r\nb\r\n", "a\nb\n"), ("a\r\n\r\nb", "a\n\nb"),
+                ("a\rb", "a\\x0db"), ("a\r", "a\\x0d"), ("\r", "\\x0d"), ("a\n\rb", "a\n\\x0db"),
+                ("a\r\r\nb", "a\\x0d\nb"),
+                # Kirjaimellinen teksti \\x0d on kohteen omaa sisaltoa.
+                ("a\\x0d\nb", "a\\x0d\nb"), ("a\\x0d\r\nb", "a\\x0d\nb")):
+            with self.subTest(tuloste=tuloste):
+                self.assertEqual(self.runko(tuloste), odotus)
+
+    def test_crlf_valittajan_osissa(self):
+        # Osien valista puuttuu yleensa tulostetta: osan lopun CR ja toisen osan alun LF eivat ole pari.
+        runko = self.runko("a\r\nb\r", tuloste_loppu="\nc\r\nd", katkaistu=True, tavuja=11, ohitettu_tavuja=0)
+        self.assertEqual(runko, "a\nb\\x0d\n[katkaistu: 11 tavua; tulostetta ei tallennettu]\n\nc\nd")
+
+    def test_pitka_crlf_lyhenee_kuten_lf(self):
+        for n in (1600, 1601, 5000):   # 16 000 merkkia LF-muodossa: raja, yli rajan, reilusti yli
+            lf = "".join("%09d\n" % i for i in range(n))
+            self.assertTrue(self.runko(lf.replace("\n", "\r\n"), tavuja=77) == self.runko(lf, tavuja=77), n)
+            self.assertEqual("[katkaistu" in self.runko(lf), n > 1600)
+
+    def test_mallille_ei_muuta_vastausta(self):
+        v = ki.tarkista_vastaus(vastaus(tuloste="a\r\n", tuloste_loppu="b\r\n"))
+        kopio = dict(v)
+        ki.mallille(v)
+        self.assertEqual(v, kopio)
+
 
 class TestTulosteloki(Pohja):
     def test_loki_kirjoitetaan_ja_katkaisurivi_kertoo_sen(self):
@@ -325,6 +356,21 @@ class TestOikeaValittaja(Pohja):
         with self.assertRaises(ki.KomentoVirhe) as cm:
             t2.aloita()
         self.assertEqual(str(cm.exception), "tunniste_kaytetty")
+
+    def test_cr_kulkee_valittajan_lapi_ja_loki_on_alkuperainen(self):
+        polku = os.path.join(self.hak, "t.jsonl")
+        ist = ki.Komentoistunto(self.osoite, self.tunnus, loki=ki.Tulosteloki(polku))
+        ist.aloita()
+        t = tyokalut.suorita(self.tyo, "komento", {"komento": "printf 'a\\r\\nb\\rc\\r\\n'", "aikaraja_s": 10}, ajo=ist)
+        self.assertTrue(t.ok, t.teksti)
+        raaka = b"a\r\nb\rc\r\n"
+        otsake, runko = t.teksti.split("\n", 1)
+        self.assertEqual(runko, "a\nb\\x0dc\n")
+        self.assertTrue(otsake.endswith(" tavuja=%d" % len(raaka)), otsake)
+        with open(polku, "rb") as f:
+            rivi = json.loads(f.read())
+        self.assertEqual(rivi["tuloste"].encode(), raaka)
+        self.assertEqual((rivi["tavuja"], rivi["sha256"]), (len(raaka), hashlib.sha256(raaka).hexdigest()))
 
     def test_suuri_tuloste_katkaistaan_mallille(self):
         ist = ki.Komentoistunto(self.osoite, self.tunnus)

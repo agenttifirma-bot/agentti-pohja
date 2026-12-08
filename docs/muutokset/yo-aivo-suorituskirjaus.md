@@ -1,0 +1,1 @@
+- aivo: uusi komento `python3 -m aivo.suorituskirjaus` tekee valmiin harjoitusajon tuloksesta ja komentolokista yhden suoritusrivin (R2). Oletuksena se vain näyttää rivin, ja `--kirjoita` lisää sen tiedostoon. R5:n perustaso ja R6:n vertailut tarvitsevat rivit.

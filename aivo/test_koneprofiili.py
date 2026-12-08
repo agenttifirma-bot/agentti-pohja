@@ -3,8 +3,10 @@ import ast
 import io
 import json
 import os
+import time
 import unittest
 
+from aivo import komentoistunto
 from aivo import koneprofiili as kp
 
 PORTTISKANNAUS = """Starting scan at 2026-12-05 10:00 UTC
@@ -572,6 +574,266 @@ class TestT1Sarja(unittest.TestCase):
         p = kp.jasenna(tehtavat["t1-palveluversio"]["tulosteet"][0]["sisalto"])
         self.assertIn({"portti": 8080, "protokolla": "tcp", "tila": "open", "palvelu": "http",
                        "versio": "Jetty 10.0.18"}, p["palvelut"])
+
+
+KATKAISURIVI = "[katkaistu: 99999 tavua; koko tuloste lokissa]"
+
+
+def _mallille(tuloste, loppu="", katkaistu=False, lokissa=True):
+    """Tuloste kuten silmukka antaa sen jasentajalle: oikea mallille(), otsakerivi pois."""
+    v = {"tuloste": tuloste, "tuloste_loppu": loppu, "katkaistu": katkaistu, "paluukoodi": 0, "kesto_ms": 1,
+         "tavuja": len((tuloste + loppu).encode()), "aikaraja_ylittyi": False}
+    return komentoistunto.mallille(v, lokissa=lokissa).split("\n", 1)[1]
+
+
+def _alkiot(p):
+    """Profiilin tiedot joukkona: portit versioineen, polut tiloineen, otsikot ja loydokset."""
+    s = {("portti",) + tuple(sorted(x.items(), key=lambda kv: kv[0])) for x in p["palvelut"]}
+    s |= {("polku",) + tuple(sorted(x.items())) for x in p["polut"]}
+    s |= {("loydos",) + tuple(sorted(x.items())) for x in p["loydokset"]}
+    s |= {("otsikko", k, v) for k, v in p["http"]["otsikot"].items()}
+    return s
+
+
+def _portti_xml(i):
+    return ('<port protocol="tcp" portid="%d"><state state="open"/><service name="p%d" product="Tuote%d" '
+            'version="%d.%d.1"/></port>' % (8000 + i, i, i, i, i))
+
+
+def _xml(siirto=0, n=180):
+    return ('<?xml version="1.0"?>\n<!DOCTYPE nmaprun>\n<!-- nmap -->\n<nmaprun args="%s"><host>'
+            '<address addr="192.0.2.10" addrtype="ipv4"/><ports>\n' % ("x" * siirto)
+            + "".join(_portti_xml(i) + "\n" for i in range(n)) + "</ports></host></nmaprun>\n")
+
+
+def _teksti(siirto=0, n=500):
+    return "x" * siirto + "\nPORT STATE SERVICE VERSION\n" + "".join(
+        "%d/tcp open p%d Tuote%d %d.%d.1\n" % (8000 + i, i, i, i, i) for i in range(n))
+
+
+def _ffuf(siirto=0, n=300, indent=None, **kentat):
+    # Kohteen hallitsema uudelleenohjaus yrittaa nayttaa tulokselta.
+    vale = '"},{"status": 200, "url": "http://192.0.2.10/vale"},{"x": "'
+    return json.dumps({"commandline": "ffuf " + "x" * siirto, "results": [
+        {"input": {"FUZZ": "s%d" % i}, "status": 301 if i % 2 else 200, "redirectlocation": vale if i % 3 == 0 else "",
+         "scraper": {}, "url": "http://192.0.2.10/s%d" % i, "host": "192.0.2.10"} for i in range(n)],
+        "config": {"method": "POST", "matchers": {"status": {"value": "all"}}}, **kentat}, indent=indent) + "\n"
+
+
+def _loki(siirto=0, n=300):
+    return "x" * siirto + "\n" + "".join(
+        '192.0.2.1 - - [05/Dec/2026:10:00:01 +0000] "GET /p%d HTTP/1.1" %d 5 "-" "s"\n' % (i, 200 + i % 2 * 204)
+        for i in range(n))
+
+
+def _vastaus(siirto=0):
+    # Ensin pitka otsikko: katkaisukohta siirtyy otsikoiden yli. Runko nayttaa otsikoilta.
+    return ("HTTP/1.1 200 OK\nServer: nginx/1.24.0\nX-Pitka: " + "x" * siirto + "\nX-Toinen: arvo123\n"
+            "Content-Security-Policy: default-src 'self'\nStrict-Transport-Security: max-age=1\n"
+            "X-Content-Type-Options: nosniff\n\n" + "".join("Runko-%d: x\n" % i for i in range(1500)))
+
+
+class TestLyhennetty(unittest.TestCase):
+    """Pitka tuloste lyhennetaan ennen jasennysta (komentoistunto.mallille)."""
+
+    def osajoukko(self, koko, lyhyt, vahintaan=0, sallitut=None):
+        p = kp.jasenna(lyhyt)
+        _standardi_json(p)
+        saatu = _alkiot(p)
+        self.assertEqual(saatu - (_alkiot(kp.jasenna(koko)) if sallitut is None else sallitut), set())
+        self.assertIn(kp.HUOMIO_LYHENNETTY, p["huomiot"])
+        self.assertGreaterEqual(len(p["palvelut"]) + len(p["polut"]), vahintaan)
+        return p
+
+    def test_osajoukko_jokaisella_katkaisukohdalla(self):
+        # Siirto kay yli yhden alkion pituuden, joten molemmat reunat osuvat alkion jokaiseen kohtaan.
+        for nimi, tee, siirrot, vahintaan in (
+                ("nmap-xml", _xml, range(260), 125), ("porttiskannaus", _teksti, range(80), 420),
+                ("ffuf-json", _ffuf, range(330), 75),
+                ("ffuf-json", lambda k: _ffuf(k, 200, 1), range(420), 60),
+                ("loki", _loki, range(150), 180), ("http", _vastaus, range(11780, 12020), 0)):
+            # Siirto ei vaikuta koko tulosteen profiiliin (paitsi http), joten se lasketaan kerran.
+            sallitut = None if nimi == "http" else _alkiot(kp.jasenna(tee(0)))
+            for k in siirrot:
+                with self.subTest(nimi=nimi, siirto=k):
+                    koko = tee(k)
+                    lyhyt = _mallille(koko)
+                    self.assertIn("\n[katkaistu: ", lyhyt)
+                    p = self.osajoukko(koko, lyhyt, vahintaan, sallitut)
+                    if nimi != "http":
+                        self.assertEqual(p["lahteet"], [nimi])
+
+    def test_kaikki_kokonaiset_portit_sailyvat(self):
+        for k in range(0, 260, 7):
+            koko = _xml(k)
+            alku, loppu = koko[:komentoistunto.MALLILLE_ALKU], koko[-komentoistunto.MALLILLE_LOPPU:]
+            odotus = [8000 + i for i in range(180) if _portti_xml(i) in alku or _portti_xml(i) in loppu]
+            self.assertEqual([x["portti"] for x in kp.jasenna(_mallille(koko))["palvelut"]], odotus)
+
+    def test_valittajan_alku_ja_loppu(self):
+        for tee in (_xml, _teksti, _ffuf):
+            koko = tee()
+            self.osajoukko(koko, _mallille(koko[:13000], koko[-5000:], True, lokissa=False), 1)
+
+    def test_loppu_katkeaa(self):
+        # Valittaja katkaisi, eika loppua ole: viimeinen rivi on vajaa.
+        koko = _teksti()
+        sallitut = _alkiot(kp.jasenna(koko))
+        for pituus in range(13000, 13040):
+            self.osajoukko(koko, _mallille(koko[:pituus], "", True), 1, sallitut)
+
+    def test_rivin_loppu_ei_ole_uusi_portti(self):
+        p = kp.jasenna("21/tcp open ftp\n80/tcp open http nginx 1.2\n%s\n22/tcp open ssh\n443/tcp open https\n"
+                       % KATKAISURIVI)
+        self.assertEqual([x["portti"] for x in p["palvelut"]], [21, 443])
+
+    def test_vajaa_rivi_ei_ratkaise_tyyppia(self):
+        p = kp.jasenna("jotain\n%s\n22/tcp open ssh\n" % KATKAISURIVI)
+        self.assertEqual((p["lahteet"], p["palvelut"]), ([], []))
+        self.assertEqual(kp.jasenna("jotain\n%s\n22/tcp open ssh\n%s" % (KATKAISURIVI, _loki(n=2)))["lahteet"], ["loki"])
+
+    def test_paattymaton_portti_ei_vie_seuraavaa(self):
+        p = kp.jasenna('<nmaprun><host><ports><port protocol="tcp" portid="1"/>%s\n%s\n' % (_portti_xml(2), KATKAISURIVI))
+        self.assertEqual([(x["portti"], x["palvelu"]) for x in p["palvelut"]], [(8002, "p2")])
+
+    def test_ffuf_loppu_alkaa_merkkijonon_sisalta(self):
+        loppu = 'x},{},{ ","url":1},{"status":200,"url":"http://192.0.2.10/a"}],"config":{"method":"PUT"}}'
+        p = kp.jasenna('{"results": [\n%s\n%s' % (KATKAISURIVI, loppu))
+        self.assertEqual([(x["metodi"], x["polku"]) for x in p["polut"]], [("PUT", "/a")])
+
+    def test_ffuf_metodi_loppuosasta_eika_arvata(self):
+        p = kp.jasenna(_mallille(_ffuf()))
+        self.assertEqual({x["metodi"] for x in p["polut"]}, {"POST"})
+        # config ei nay: POST-skannauksen polkuja ei saa kirjata GET-poluiksi
+        for lyhyt in (_mallille(_ffuf(z="z" * 5000)), _mallille(_ffuf()[:14000], "", True), _mallille(_ffuf()[:-9])):
+            p = kp.jasenna(lyhyt)
+            self.assertEqual((p["polut"], p["lahteet"]), ([], []))
+            self.assertIn("ffuf-json: lyhennetyn tulosteen metodi ei ole tiedossa, polut jatetty pois", p["huomiot"])
+
+    def test_http_katkenneista_otsikoista_ei_paatella_puuttuvaa(self):
+        p = kp.jasenna("HTTP/1.1 200 OK\nServer: nginx\nX-A: ka\n%s\nkki\nX-B: runkoa\n" % KATKAISURIVI)
+        self.assertEqual(p["http"]["otsikot"], {"server": "nginx"})
+        self.assertEqual(p["loydokset"], [])
+
+    def test_xml_estot_lyhennetyssa(self):
+        runko = _mallille(_xml())
+        self.assertTrue(kp.jasenna(runko)["palvelut"])
+        kohta = runko.index("\n[katkaistu: ")
+        rivin_loppu = runko.index("\n", kohta + 1) + 1
+        for pahis in ('<!DOCTYPE x [<!ENTITY a "b">]>', '<!DOCTYPE nmaprun SYSTEM "file:///x">', "<![CDATA[x]]>",
+                      "<!DOCTYPE nmaprun>", "<!ELEMENT x ANY>", "<!-- kesken"):
+            for paikka in (runko.index("<host>"), kohta, rivin_loppu, len(runko)):
+                with self.subTest(pahis=pahis, paikka=paikka):
+                    p = kp.jasenna(runko[:paikka] + pahis + runko[paikka:])
+                    self.assertEqual((p["palvelut"], p["lahteet"]), ([], []))
+                    self.assertTrue(any("syote hylatty" in h for h in p["huomiot"]))
+
+    def test_kommentti_ei_piilota_portteja(self):
+        # Julistus ei piiloudu kommenttiin, jonka alku on katkaisurivin toisella puolella.
+        p = kp.jasenna("<nmaprun><!-- \n" + KATKAISURIVI + "\n<!ELEMENT x ANY> -->" + _portti_xml(2))
+        self.assertTrue(any("syote hylatty" in h for h in p["huomiot"]))
+        self.assertEqual(p["palvelut"], [])
+        # Kommentissa oleva "portti" ei ole portti, vaikka katkaisurivi osuisi kommentin sisaan tai alku puuttuisi.
+        vale = _portti_xml(999)
+        alku = "<nmaprun><host><ports>" + _portti_xml(1)
+        for syote in (alku + "<!-- " + vale + " -->\n" + KATKAISURIVI + "\n</ports></host></nmaprun>",
+                      alku + "<!-- \n" + KATKAISURIVI + "\n" + vale + " --></ports></host></nmaprun>",
+                      alku + "\n" + KATKAISURIVI + "\n" + vale + " -->" + _portti_xml(2) + "</ports>"):
+            self.assertNotIn(8999, [x["portti"] for x in kp.jasenna(syote)["palvelut"]])
+
+    def test_vaarennetty_katkaisurivi_vain_vahentaa(self):
+        for tee in (lambda: _xml(n=6), lambda: _teksti(n=6), lambda: _ffuf(n=6), lambda: _ffuf(n=4, indent=1),
+                    lambda: _loki(n=5), lambda: _vastaus(3)[:400]):
+            koko = tee()
+            for i in range(len(koko) + 1):
+                for rivi in ("\n" + KATKAISURIVI + "\n", "\n" + KATKAISURIVI + "\n" + KATKAISURIVI + "\n"):
+                    self.osajoukko(koko, koko[:i] + rivi + koko[i:])
+        # Vaarennos ja oikea katkaisu yhdessa
+        koko = _teksti()
+        self.osajoukko(koko, _mallille(koko[:500] + "\n" + KATKAISURIVI + "\n" + koko[500:]), 400)
+
+    def test_katkaisurivi_vain_omalla_rivilla(self):
+        koko = "22/tcp open ssh x %s\n80/tcp open http" % KATKAISURIVI
+        p = kp.jasenna(koko)
+        self.assertEqual(len(p["palvelut"]), 2)
+        self.assertEqual(p["huomiot"], [])
+
+    def test_lyhyt_tuloste_ei_muutu(self):
+        for teksti in (PORTTISKANNAUS, NMAP_XML, FFUF_JSON, LOKI):
+            self.assertEqual(kp.jasenna(_mallille(teksti)), kp.jasenna(teksti))
+
+    def test_vihamielinen_syote_ei_kaada_eika_hidasta(self):
+        m = "\n" + KATKAISURIVI + "\n"
+        n = kp.RAJA_SYOTE - 1000
+        ffuf, xml = '{"results": [' + m, "<nmaprun>" + m
+        for syote in (m * 4000, ffuf + "},{" * (n // 3), ffuf + '},{"a":[' * (n // 8), ffuf + '},{"k":[{' * (n // 9), ffuf + "{" * n, ffuf + "[" * n,
+                      ffuf + '},{"status":1,"url":"' * (n // 21), ffuf + "}" + " " * n, '{"results": [' + "[" * n + m,
+                      '{"a":' * (n // 5) + '"results":' + m, xml + "<port " * (n // 6), xml + "</port>" * (n // 7),
+                      xml + "<port></port>" * (n // 13), xml + "<!-- -->" * (n // 8), xml + "<?" * (n // 2),
+                      xml + "-->" * (n // 3), "<nmaprun" + " " * n + m, "\n" * n + m, m + "[katkaistu: " * (n // 12)):
+            for tyyppi in (None,) + kp.TYYPIT:
+                alku = time.process_time()
+                p = kp.jasenna(syote, tyyppi)
+                self.assertLess(time.process_time() - alku, 5)
+                self.assertFalse([h for h in p["huomiot"] if "keskeytyi" in h], syote[:60])
+                _standardi_json(p)
+
+
+class TestRivinvaihdot(unittest.TestCase):
+    """CRLF-tuloste antaa saman profiilin kuin sama tuloste LF-rivinvaihdoilla (oikea komentoistunto.mallille)."""
+
+    HTTP = "HTTP/1.1 200 OK\nServer: nginx/1.25\nContent-Type: text/plain\n\nServer: Apache/9.9\nX-Runko: x\n"
+    # Lokirivi, joka paattyy tilakoodiin, ja versio rivin lopussa: CR ei saa tarttua arvoon.
+    LOKI_LYHYT = '192.0.2.1 - - [05/Dec/2026:10:00:01 +0000] "GET /a HTTP/1.1" 404\n' + _loki(n=2)
+    SYOTTEET = (("http", HTTP), ("porttiskannaus", PORTTISKANNAUS), ("loki", LOKI_LYHYT), ("nmap-xml", NMAP_XML),
+                ("ffuf-json", FFUF_JSON), ("ffuf-json", _ffuf(n=3)))
+    PITKAT = (("http", _vastaus()), ("porttiskannaus", _teksti()), ("loki", _loki()), ("nmap-xml", _xml()),
+              ("ffuf-json", _ffuf()), ("ffuf-json", _ffuf(n=200, indent=1)))
+
+    def samat(self, a, b):
+        # Ei assertEqual: isojen profiilien eron laskeminen kestaisi kaatuvassa testissa minuutteja.
+        self.assertTrue(a == b, "profiilit eroavat kentissa %s" % [k for k in a if a[k] != b[k]])
+
+    def vertaa(self, tyyppi, lf):
+        self.assertNotIn("\r", lf)
+        crlf = lf.replace("\n", "\r\n")
+        odotus = kp.jasenna(_mallille(lf))
+        self.assertEqual(odotus["lahteet"], [tyyppi])
+        for annettu in (None, tyyppi):
+            self.samat(kp.jasenna(_mallille(crlf), annettu), odotus)
+        return odotus
+
+    def test_kaikki_muodot(self):
+        self.assertEqual({t for t, _ in self.SYOTTEET}, set(kp.TYYPIT))
+        for tyyppi, lf in self.SYOTTEET:
+            with self.subTest(tyyppi=tyyppi):
+                self.assertNotIn(kp.HUOMIO_LYHENNETTY, self.vertaa(tyyppi, lf)["huomiot"])
+
+    def test_lyhennetty_kaikki_muodot(self):
+        self.assertEqual({t for t, _ in self.PITKAT}, set(kp.TYYPIT))
+        for tyyppi, lf in self.PITKAT:
+            with self.subTest(tyyppi=tyyppi):
+                self.assertIn(kp.HUOMIO_LYHENNETTY, self.vertaa(tyyppi, lf)["huomiot"])
+
+    def test_valittajan_alku_ja_loppu(self):
+        for tyyppi, lf in self.PITKAT:
+            with self.subTest(tyyppi=tyyppi):
+                alku, loppu = lf[:13000], lf[-5000:]
+                profiilit = [kp.jasenna(_mallille(*(o.replace("\n", vaihto) for o in (alku, loppu)), katkaistu=True))
+                             for vaihto in ("\n", "\r\n")]
+                self.assertEqual(profiilit[0]["lahteet"], [tyyppi])
+                self.samat(profiilit[0], profiilit[1])
+
+    def test_rungon_rivi_ei_ole_otsikko(self):
+        # curl -i: otsikot CRLF, runko LF.
+        otsikot, runko = self.HTTP.split("\n\n")
+        p = kp.jasenna(_mallille(otsikot.replace("\n", "\r\n") + "\r\n\r\n" + runko))
+        self.assertEqual(p["http"], {"tila": 200, "palvelin": "nginx/1.25",
+                                     "otsikot": {"server": "nginx/1.25", "content-type": "text/plain"}})
+
+    def test_yksinainen_cr_ei_luo_rivia(self):
+        p = kp.jasenna(_mallille("HTTP/1.1 200 OK\r\nServer: nginx\rX-Vale: 1\r\n\r\n"))
+        self.assertEqual(p["http"]["otsikot"], {"server": "nginx\\x0dX-Vale: 1"})
 
 
 if __name__ == "__main__":

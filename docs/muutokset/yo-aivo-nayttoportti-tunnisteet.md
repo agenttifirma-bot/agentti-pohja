@@ -1,0 +1,1 @@
+- aivo/itsetarkistus: näyttöportti tarkistaa numeron sisältävät sanat, polut, liput ja protokollan kokonaisina, ja otsikkorivin tunniste vaatii lokiviitteen. Ennen väärä versio (8.9p1, kun rivillä on 8.2p1), portti 80/udp ja otsikkoon piilotettu väite menivät läpi. Chatin itsetarkistus ennallaan.

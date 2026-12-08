@@ -15,6 +15,11 @@ Tiedosto `<kansio>/jatko.json` kirjoitetaan atomisesti (tilapaistiedosto + os.re
 kayttaa ensure_ascii=True (tiedosto pysyy ASCII-muodossa). Tama moduuli ei tee verkko-, malli- eika
 aliprosessikutsuja (vain stdlib) eika muuta koneprofiilia, suunnitelmaa tai virhelokia.
 
+Tiedosto on vierasta dataa: mallin kirjoitustyokalu sallii .json-paatteen, joten malli voi kirjoittaa jatko.jsonin
+itse. lataa hyvaksyy vain tietueen, jonka versio, tyypit, lukualueet, pituudet ja viitteiden maara kelpaavat;
+kelvoton tietue on sama asia kuin puuttuva (ei korjailua eika osittaista lukua). Kehotteessa jokainen teksti on
+yhdella rivilla. tallenna noudattaa samoja rajoja: pitkat tekstit katkaistaan, vaara lukualue nostaa ValueErrorin.
+
 Rajapinta silmukkaan (aivo.agentti.silmukka): tallenna_tuloksesta ottaa silmukan Tulos-olion ja poimii siita
 viimeiset lokiviitteet; pitaisiko_jatkaa(tulos) kertoo, osuiko ajo rajaan (Tulos.tila == RAJA). Moduuli ei
 muuta silmukkaa, joten sen rakennetestit pysyvat ehjina.
@@ -29,12 +34,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from .virheoppi import Lukuvirhe, lue_tavut, yksi_rivi
+
 TIEDOSTO = "jatko.json"
 KONEPROFIILI = "koneprofiili.json"
 SUUNNITELMA = "suunnitelma.md"
 VIITTEITA_MAX = 6          # kuinka monta viimeista lokiviitetta sailytetaan (vrt. kontekstiraja: viimeiset askeleet)
 SELITE_MAX = 200
 VERSIO = 1
+TIEDOSTO_MAX = 64 * 1024   # tavua; suurin tallenna-funktion kirjoittama tietue mahtuu (testi tarkistaa)
+VAIHE_MAX = 999
+ASKEL_MAX = 999999         # sama numeromaara kuin askelviitteen lokiviitteessa
 
 # Silmukan rajatila. Pidetaan tassa vakiona, jotta moduuli ei pakota tuomaan silmukkaa (joka tuo tyokalut).
 RAJA = "raja"
@@ -64,18 +74,32 @@ def _polku(kansio) -> Path:
     return Path(kansio) / TIEDOSTO
 
 
+def _luku(arvo, suurin: int) -> int:
+    if type(arvo) is not int or not 0 <= arvo <= suurin:
+        raise ValueError("luku ei ole valilla 0-%d" % suurin)
+    return arvo
+
+
+def _teksti(arvo) -> str:
+    if type(arvo) is not str or len(arvo) > SELITE_MAX:
+        raise ValueError("teksti ei kelpaa")
+    return arvo
+
+
 def tallenna(kansio, vaihe: int, vaihe_nimi: str, askelia: int,
              viimeiset: Optional[List[Viite]] = None, nyt: Callable[[], str] = _nyt_iso) -> None:
-    """Tallettaa jatkotietueen atomisesti. viimeiset katkaistaan VIITTEITA_MAX viimeiseen."""
+    """Tallettaa jatkotietueen atomisesti. viimeiset katkaistaan VIITTEITA_MAX viimeiseen ja tekstit
+    SELITE_MAX merkkiin. ValueError, jos vaihe tai askel ei ole sallitulla valilla (lataa hylkaisi tietueen)."""
     viimeiset = list(viimeiset or [])[-VIITTEITA_MAX:]
     tietue = {
         "versio": VERSIO,
-        "vaihe": int(vaihe),
-        "vaihe_nimi": str(vaihe_nimi),
-        "askelia": int(askelia),
-        "aika": str(nyt()),
+        "vaihe": _luku(int(vaihe), VAIHE_MAX),
+        "vaihe_nimi": str(vaihe_nimi)[:SELITE_MAX],
+        "askelia": _luku(int(askelia), ASKEL_MAX),
+        "aika": str(nyt())[:SELITE_MAX],
         "viimeiset": [
-            {"askel": int(v.askel), "nimi": str(v.nimi), "selite": str(v.selite)[:SELITE_MAX]}
+            {"askel": _luku(int(v.askel), ASKEL_MAX), "nimi": str(v.nimi)[:SELITE_MAX],
+             "selite": str(v.selite)[:SELITE_MAX]}
             for v in viimeiset
         ],
     }
@@ -121,32 +145,30 @@ def pitaisiko_jatkaa(tulos) -> bool:
 
 
 def lataa(kansio) -> Optional[Jatkotila]:
-    """Lukee jatkotietueen. Palauttaa None, jos tiedosto puuttuu tai on rikki."""
+    """Lukee jatkotietueen. Palauttaa None, jos tiedosto puuttuu, on rikki, liian iso tai ei noudata muotoa.
+    Mikaan tiedoston sisalto ei nosta poikkeusta."""
     try:
-        teksti = _polku(kansio).read_text(encoding="ascii")
-    except (OSError, UnicodeDecodeError):
+        raaka = lue_tavut(_polku(kansio), TIEDOSTO_MAX)
+        return None if raaka is None else _tulkitse(json.loads(raaka.decode("ascii")))
+    except (Lukuvirhe, ValueError, RecursionError):    # ValueError: myos UnicodeDecodeError ja JSONDecodeError
         return None
-    try:
-        d = json.loads(teksti)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(d, dict) or "vaihe" not in d:
-        return None
-    try:
-        viimeiset = [
-            Viite(askel=int(v.get("askel", 0)), nimi=str(v.get("nimi", "-")),
-                  selite=str(v.get("selite", ""))[:SELITE_MAX])
-            for v in d.get("viimeiset", []) if isinstance(v, dict)
-        ]
-        return Jatkotila(
-            vaihe=int(d["vaihe"]),
-            vaihe_nimi=str(d.get("vaihe_nimi", "")),
-            askelia=int(d.get("askelia", 0)),
-            aika=str(d.get("aika", "")),
-            viimeiset=viimeiset,
-        )
-    except (ValueError, TypeError):
-        return None
+
+
+def _tulkitse(d) -> Jatkotila:
+    """Tarkistaa jasennetyn tietueen. ValueError, jos jokin ei kelpaa."""
+    if type(d) is not dict or type(d.get("versio")) is not int or d["versio"] != VERSIO:
+        raise ValueError("tuntematon muoto tai versio")
+    viimeiset = d.get("viimeiset", [])
+    if type(viimeiset) is not list or len(viimeiset) > VIITTEITA_MAX or any(type(v) is not dict for v in viimeiset):
+        raise ValueError("viitteet eivat kelpaa")
+    return Jatkotila(
+        vaihe=_luku(d.get("vaihe"), VAIHE_MAX),
+        vaihe_nimi=_teksti(d.get("vaihe_nimi", "")),
+        askelia=_luku(d.get("askelia", 0), ASKEL_MAX),
+        aika=_teksti(d.get("aika", "")),
+        viimeiset=[Viite(askel=_luku(v.get("askel", 0), ASKEL_MAX), nimi=_teksti(v.get("nimi", "-")),
+                         selite=_teksti(v.get("selite", ""))) for v in viimeiset],
+    )
 
 
 def jatkettavissa(kansio):
@@ -175,12 +197,14 @@ def kehoteteksti(kansio) -> str:
     osat = [
         "JATKO: aiempi ajo keskeytyi. Ala aloita alusta; jatka talletetusta tilasta.",
         "Koneprofiili ja suunnitelma ovat ladattu tyokansiosta.",
-        "Senhetkinen vaihe: %d (%s). Askelia tehty: %d." % (t.vaihe, t.vaihe_nimi, t.askelia),
+        "Senhetkinen vaihe: %d (%s). Askelia tehty: %d." % (t.vaihe, yksi_rivi(t.vaihe_nimi, SELITE_MAX),
+                                                                    t.askelia),
     ]
     if t.viimeiset:
         osat.append("Viimeiset askeleet:")
         for v in t.viimeiset:
-            osat.append("- askel %d %s: %s" % (v.askel, v.nimi, v.selite))
+            osat.append("- askel %d %s: %s" % (v.askel, yksi_rivi(v.nimi, SELITE_MAX),
+                                                    yksi_rivi(v.selite, SELITE_MAX)))
     return "\n".join(osat)
 
 

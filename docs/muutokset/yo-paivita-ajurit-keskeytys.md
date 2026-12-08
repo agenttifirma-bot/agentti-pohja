@@ -1,0 +1,1 @@
+- paivita-ajurit: keskeytys (Ctrl-C, katkennut SSH) palauttaa vanhan koodin vaihdon jokaisessa välivaiheessa, toinen signaali ei katkaise palautusta ja loppurivi tulostuu aina. Samalla poistui CI:ssä satunnaisesti kaatuneen testin syy. Agenttikoodi (testit ja savutesti) ei peri rootin päätettä eikä päivityksen lukkoa.

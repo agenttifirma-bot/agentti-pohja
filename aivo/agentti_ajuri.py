@@ -35,6 +35,13 @@ hylkaavat kelvottoman arvon heti kaynnistyksessa (asetusvirhe), jottei jokainen 
 Rajaprofiili (A1237, K2): `palvelu --profiili harjoitus` ajaa jonon tehtavat agenttiytimen harjoitusrajoilla
 (malli.PROFIILIT). Oletus on "oletus". Profiili on vain palvelun komentoriviasetus: sita ei lueta ymparistosta eika
 pyynnosta, ja prosessin aikaraja on aina profiilin aikaraja + 60 s.
+
+Komentojen ajo (R2, valinnainen, vain harjoitusprofiili): valitsimet AJOVALITSIMET antavat komentovalittajan osoitteen,
+jaetun tunnuksen tiedoston, nollaustunnisteen ja kaytettyjen tunnisteiden tiedostot seka kohteen nimen. Joko kaikki tai
+ei mitaan, eika yhta aikaa haun kanssa. Arvot tulevat vain komentorivilta (ei ymparistosta eika pyynnosta). Lapsi
+aloittaa istunnon (kertakayttoinen nollaustunniste, komentovalittaja.Nollauskirjanpito) ennen ensimmaista mallikutsua;
+virhe antaa tuloksen VIRHE, jossa on vain lyhyt koodi. Komennot ja tulosteet kirjataan vain tiedostoon
+<perus>/ajoloki/<tunnus>/komennot.jsonl (kansiot 0700, tiedosto 0600, A1222), ei journaliin.
 """
 import argparse
 import fcntl
@@ -48,6 +55,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import komentoistunto, komentovalittaja
 from .agentti import malli, polut, tyokalut
 
 OLETUS_PERUS = "/var/lib/aivo-agentit"
@@ -59,6 +67,17 @@ TULOKSET = "tulokset"
 LUKKO = "ajuri.lukko"
 HAKUAVAIN = "haku-avain"
 HAKULOKI = "hakuloki"
+AJOLOKI = "ajoloki"
+KOMENTOLOKI = "komennot.jsonl"
+# Komentojen ajon valitsimet (palvelu ja lapsi): avain -> ohje. Jarjestys on myos lapsen komentorivin jarjestys.
+AJOVALITSIMET = {
+    "osoite": "komentovalittajan osoite http://isanta:portti (vain --profiili harjoitus; kaikki --ajo-* yhdessa)",
+    "tunnus": "valittajan jaetun tunnuksen tiedosto (0600, palvelun kayttajan oma)",
+    "nollaus": "nollaustunnisteen tiedosto (0600, isannan nollausskripti kirjoittaa)",
+    "kaytetyt": "kaytettyjen nollaustunnisteiden kirjanpito (ajuri kirjoittaa)",
+    "kohde": "harjoituskohteen nimi komentolokiin",
+}
+AJOPOLUT = ("tunnus", "nollaus", "kaytetyt")
 
 PROSESSIN_AIKARAJA_S = malli.AIKARAJA_S + 60   # agenttiytimen aikaraja + vara aliprosessin kaynnistykseen
 PROSESSIN_VARA_S = PROSESSIN_AIKARAJA_S - malli.AIKARAJA_S     # sama vara kaikille profiileille (60 s)
@@ -79,6 +98,10 @@ KENTAT = ("versio", "tunnus", "keskustelu", "tila", "syy", "raportti", "tarkastu
 
 class SyoteVirhe(Exception):
     """Pyynto ei kelpaa. Viesti on turvallinen tallentaa tulokseen (ei pyynnon sisaltoa)."""
+
+
+class AjoVirhe(Exception):
+    """Komentoistuntoa ei voi aloittaa. Viesti on lyhyt koodi (ei tunnusta, polkua eika osoitetta)."""
 
 
 class LukkoVarattu(Exception):
@@ -392,12 +415,81 @@ def prosessin_aikaraja(profiili=malli.OLETUS):
     return malli.tarkista_profiili(profiili)["aikaraja_s"] + PROSESSIN_VARA_S
 
 
-def lapsikomento(juuri, roolit, haku_osoite="", profiili=malli.OLETUS):
+def tarkista_ajoasetus(ajo, profiili, haku_osoite=""):
+    """Komentojen ajon asetus (avaimet AJOVALITSIMET) tai None, jos yhtaan arvoa ei ole annettu. Virhe: AgenttiVirhe
+    (viestit vakioita). Tiedostoja ei lueta: tunnus ja nollaustunniste luetaan vasta istuntoa aloitettaessa."""
+    ajo = {k: v for k, v in (ajo or {}).items() if v is not None}
+    if not ajo:
+        return None
+    if profiili != malli.HARJOITUS:
+        raise malli.AgenttiVirhe("--ajo-valitsimet vaativat profiilin harjoitus")
+    if set(ajo) != set(AJOVALITSIMET) or not all(isinstance(v, str) and v for v in ajo.values()):
+        raise malli.AgenttiVirhe("--ajo-valitsimet annetaan kaikki yhdessa (" + ", ".join(AJOVALITSIMET) + ")")
+    if haku_osoite:
+        raise malli.AgenttiVirhe("hakua ja komentojen ajoa ei kayteta yhta aikaa")
+    try:
+        komentoistunto.tarkista_osoite(ajo["osoite"])
+    except komentoistunto.KomentoVirhe:
+        raise malli.AgenttiVirhe("--ajo-osoite ei kelpaa") from None
+    tiedostot = [os.path.normpath(ajo[k]) for k in AJOPOLUT]
+    if not all(os.path.isabs(t) for t in tiedostot) or len(set(tiedostot)) != len(tiedostot):
+        raise malli.AgenttiVirhe("--ajo-tiedostojen polkujen pitaa olla absoluuttisia ja eri tiedostoja")
+    if not komentoistunto.KOHDE_RE.fullmatch(ajo["kohde"]):
+        raise malli.AgenttiVirhe("--ajo-kohde ei kelpaa")
+    return ajo
+
+
+def _oma_kansio(polku, saa_olla):
+    """Luo kansion (0700). Olemassa oleva kelpaa vain, jos `saa_olla` ja se on oma 0700-kansio (ei linkki)."""
+    try:
+        os.mkdir(polku, 0o700)
+    except FileExistsError:
+        if not saa_olla:
+            raise AjoVirhe("ajoloki_on_jo") from None
+    st = os.lstat(polku)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise AjoVirhe("ajoloki_oikeudet")
+
+
+def aloita_komentoistunto(juuri, ajo):
+    """Aloitettu Komentoistunto tarkistetusta asetuksesta. Loki luodaan ennen aloitusta, jottei lokivirhe kuluta
+    kertakayttoista nollaustunnistetta. Virhe: AjoVirhe (lyhyt koodi)."""
+    juuri = os.path.abspath(juuri)
+    tunnus = os.path.basename(juuri)
+    if not TUNNUS_RE.fullmatch(tunnus):
+        raise AjoVirhe("tunnus_muoto")
+    kansio = os.path.join(os.path.dirname(os.path.dirname(juuri)), AJOLOKI)
+    try:
+        _oma_kansio(kansio, True)
+        _oma_kansio(os.path.join(kansio, tunnus), False)
+    except OSError as e:
+        raise AjoVirhe("ajoloki (%s)" % type(e).__name__) from None
+    # "ajo-" eteen: numerolla alkava tunnus ei kelpaa ajotunnukseksi (tyokalutarve.AJO_RE)
+    lokitiedosto = komentoistunto.Tulosteloki(os.path.join(kansio, tunnus, KOMENTOLOKI), ajo="ajo-" + tunnus,
+                                              kohde=ajo["kohde"])
+    istunto = komentoistunto.Komentoistunto(ajo["osoite"], ajo["tunnus"], loki=lokitiedosto)
+    kirjanpito = komentovalittaja.Nollauskirjanpito(ajo["nollaus"], ajo["kaytetyt"])
+    try:
+        istunto.aloita(kirjanpito.hyvaksy)
+    except (komentoistunto.KomentoVirhe, komentovalittaja.Virhe) as e:
+        koodi = str(e)
+        if not tyokalut.KOMENTOKOODI_RE.fullmatch(koodi):   # esim. vastapuolen keksima koodi
+            koodi = "tuntematon_koodi"
+        raise AjoVirhe(koodi) from None
+    except (OSError, ValueError) as e:      # kirjanpitotiedosto: vain tyypin nimi
+        raise AjoVirhe("kirjanpito (%s)" % type(e).__name__) from None
+    return istunto
+
+
+def lapsikomento(juuri, roolit, haku_osoite="", profiili=malli.OLETUS, ajo=None):
     k = [sys.executable, "-m", "aivo.agentti_ajuri", "lapsi", "--juuri", juuri, "--roolit", roolit]
     if haku_osoite:
         k += ["--haku-osoite", haku_osoite]
     if profiili != malli.OLETUS:
         k += ["--profiili", profiili]
+    if ajo:
+        for nimi in AJOVALITSIMET:
+            k.append("--ajo-%s=%s" % (nimi, ajo[nimi]))
     return k
 
 
@@ -436,7 +528,7 @@ def aja_aliprosessina(komento, teksti, aikaraja_s):
 
 
 def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monotonic, haku_osoite="",
-                 profiili=malli.OLETUS):
+                 profiili=malli.OLETUS, ajo=None):
     """Ajaa jonon vanhimman pyynnon. Palauttaa tulos-sanakirjan tai None, jos jono on tyhja.
 
     `komento` ja `aikaraja_s` ovat testeja varten; aikaraja voi vain pienentya (enintaan profiilin
@@ -444,6 +536,7 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monoto
     """
     mallit = malli.tarkista_roolit(roolit)
     ylaraja = prosessin_aikaraja(profiili)
+    ajo = tarkista_ajoasetus(ajo, profiili, haku_osoite)
     aikaraja_s = ylaraja if aikaraja_s is None else min(aikaraja_s, ylaraja)
     jono = jonossa(perus)
     if not jono:
@@ -476,8 +569,8 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monoto
         tulos = perustulos(tunnus, keskustelu, malli.VIRHE, "tyokansiota ei voi luoda (%s)" % type(e).__name__,
                            mallit, profiili=profiili)
     else:
-        d, syy = aja_aliprosessina(komento or lapsikomento(juuri, _roolit_teksti(mallit), haku_osoite, profiili),
-                                   teksti, aikaraja_s)
+        d, syy = aja_aliprosessina(komento or lapsikomento(juuri, _roolit_teksti(mallit), haku_osoite, profiili,
+                                                           ajo), teksti, aikaraja_s)
         if d is None:
             tila = malli.KESKEYTETTY if syy == SYY_AIKARAJA else malli.VIRHE
             tulos = perustulos(tunnus, keskustelu, tila, syy, mallit, kulu_tuntematon=True, profiili=profiili)
@@ -503,10 +596,11 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monoto
 
 
 def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, haku_osoite="",
-            profiili=malli.OLETUS):
+            profiili=malli.OLETUS, ajo=None):
     """Pitkaikainen silmukka: yksi tehtava kerrallaan. `kierroksia` ja `kulutila` ovat testeja varten."""
     mallit = malli.tarkista_roolit(roolit)
     malli.tarkista_profiili(profiili)    # tuntematon -> AgenttiVirhe ennen jonon lukua
+    ajo = tarkista_ajoasetus(ajo, profiili, haku_osoite)
     paattely_max_ymparistosta()          # kelvoton arvo -> AgenttiVirhe (main: asetusvirhe, koodi 2)
     virheet = tarkista_kansiot(perus) + tarkista_kulukirjanpito(kulutila)
     if virheet:
@@ -525,7 +619,7 @@ def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, ha
                 if kelvottomat:
                     loki("jonossa %d tiedostoa, joiden nimi ei kelpaa (ohitetaan)" % kelvottomat)
                 nahty_kelvottomia = kelvottomat
-            if aja_seuraava(perus, mallit, haku_osoite=haku_osoite, profiili=profiili) is None:
+            if aja_seuraava(perus, mallit, haku_osoite=haku_osoite, profiili=profiili, ajo=ajo) is None:
                 time.sleep(odotus_s)
         return 0
     finally:
@@ -537,15 +631,33 @@ def paattely_max_ymparistosta(env=None):
     return malli.tarkista_paattely_max((os.environ if env is None else env).get(PAATTELY_MUUTTUJA))
 
 
-def lapsi(juuri, roolit, syote=None, haku_osoite="", **kw):
+def lapsi(juuri, roolit, syote=None, haku_osoite="", ajo=None, **kw):
     """Aliprosessin runko: lukee {"teksti"} syotteesta, ajaa agentin ja palauttaa tuloksen sanakirjana.
-    Paattelyn ylaraja luetaan ymparistosta (PAATTELY_MUUTTUJA), ellei `paattely_max` ole annettu."""
+    Paattelyn ylaraja luetaan ymparistosta (PAATTELY_MUUTTUJA), ellei `paattely_max` ole annettu.
+    `ajo` = komentojen ajon asetus (tarkista_ajoasetus) tai None: istunto aloitetaan ennen ensimmaista mallikutsua."""
+    profiili = kw.get("profiili", malli.OLETUS)
+    ajo = tarkista_ajoasetus(ajo, profiili, haku_osoite)
     kw.setdefault("paattely_max", os.environ.get(PAATTELY_MUUTTUJA))
     data = json.load(syote if syote is not None else sys.stdin)
     teksti = data["teksti"] if isinstance(data, dict) and isinstance(data.get("teksti"), str) else ""
     if not teksti:
         return perustulos("", "", malli.VIRHE, "tehtavan teksti puuttuu", {})
+    if ajo:
+        mallit = malli.tarkista_roolit(roolit)
+        try:
+            kw["ajo"] = aloita_komentoistunto(juuri, ajo)
+        except AjoVirhe as e:
+            return perustulos("", "", malli.VIRHE, "komentoistunto: " + str(e), mallit, profiili=profiili)
     return malli.aja(teksti, juuri, roolit, haku=hakuasetus(juuri, haku_osoite), **kw).sanakirja()
+
+
+def _lisaa_ajovalitsimet(p):
+    for nimi, ohje in AJOVALITSIMET.items():
+        p.add_argument("--ajo-" + nimi, help=ohje)
+
+
+def _ajovalitsimet(a):
+    return {nimi: getattr(a, "ajo_" + nimi) for nimi in AJOVALITSIMET}
 
 
 def main(argv=None):
@@ -558,6 +670,7 @@ def main(argv=None):
                    help="hakuvalittajan osoite http://isanta:portti; tyhja = ei verkkotyokaluja (oletus)")
     p.add_argument("--profiili", choices=tuple(malli.PROFIILIT), default=malli.OLETUS,
                    help="agenttiytimen rajaprofiili (oletus: %(default)s)")
+    _lisaa_ajovalitsimet(p)
     t = ali.add_parser("tarkista", help="tarkista kansioiden oikeudet ja rooliasetus")
     t.add_argument("--perus", default=OLETUS_PERUS)
     t.add_argument("--roolit")
@@ -566,11 +679,12 @@ def main(argv=None):
     c.add_argument("--roolit", required=True)
     c.add_argument("--haku-osoite", default="")
     c.add_argument("--profiili", choices=tuple(malli.PROFIILIT), default=malli.OLETUS)
+    _lisaa_ajovalitsimet(c)
     a = ap.parse_args(argv)
     try:
         if a.komento == "lapsi":
-            print(json.dumps(lapsi(a.juuri, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili),
-                             ensure_ascii=True))
+            print(json.dumps(lapsi(a.juuri, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili,
+                                   ajo=_ajovalitsimet(a)), ensure_ascii=True))
             return 0
         if a.komento == "tarkista":
             virheet = tarkista_kansiot(a.perus) + tarkista_kulukirjanpito()
@@ -587,7 +701,7 @@ def main(argv=None):
                 print("VIRHE " + v)
             print("OK" if not virheet else "VIRHEITA %d" % len(virheet))
             return 0 if not virheet else 1
-        return palvelu(a.perus, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili)
+        return palvelu(a.perus, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili, ajo=_ajovalitsimet(a))
     except malli.AgenttiVirhe as e:
         loki("asetusvirhe: %s" % e)
         return 2

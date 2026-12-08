@@ -274,7 +274,7 @@ valitse_pohja() {
   elif [ -n "$PCT_ON" ]; then
     POHJA=$(pveam list local 2>/dev/null | awk '{print $1}' \
       | sed -n 's#^local:vztmpl/##p' \
-      | grep -E '^debian-13-standard_.*_amd64\.tar\.(zst|xz|gz)$' | sort -V | tail -n 1)
+      | grep -E '^debian-13-standard_.*_amd64\.tar\.(zst|xz|gz)$' | sort -V | tail -n 1) || true  # tyhja haku: ilmoitus alla, ei set -e:n kaato
     [ -n "$POHJA" ] || virhe "Debian 13 -pohjaa ei ole: pveam update; pveam available --section system; pveam download local <pohja>"
   else
     POHJA="debian-13-standard_VERSIO_amd64.tar.zst"

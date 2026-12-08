@@ -1,0 +1,1 @@
+- aivo: T1-harjoitussarjan ohje (`docs/aivo-mallivertailu.md`) johtaa nyt kelvolliseen vertailuun: ajokomennoissa on `--lisatiedot`, ja osa-ajoista yhdistetään myös `.lisat`-tiedostot. Mukana on kokoonpanovertailu. Testi `test/test_aivo_t1_ohje.py` ajaa ohjeen vaiheet korvikemallilla ja kaatuu, jos komento ei enää sovi työkaluihin.

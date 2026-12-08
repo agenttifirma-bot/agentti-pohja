@@ -1,0 +1,1 @@
+- aivo: askelviite ei enää hylkää oikeaa perustelua siksi, että siinä on IPv4-osoite, ja tarkistaa version myös viitteen jälkeen sekä omalla rivillään olevaa viitettä edeltävältä riviltä (R6).

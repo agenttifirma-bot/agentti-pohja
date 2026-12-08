@@ -1,0 +1,2 @@
+- tyokalukirjasto: isanta/tyokalukirjasto/kayttoonotto.sh (asenna, kuittaa, savutesti, peruuta) ja eristyskoe ajoyksikölle. Miksi: käyttöönotto kontissa 122 yhdellä istumalla niin, että eristys todetaan ajamalla eikä yksikön tekstistä (A1256).
+- tyokalukirjasto: eristyskokeen läpäisy luetaan koeyksikön lopputuloksesta (`systemctl show`), ja `asenna` tarkistaa snapshotin olemassaolon `pct listsnapshot 122` -listasta. Miksi: koe ei saa mennä läpi ajamatta, eikä pelkkä snapshotin nimi todista mitään (#558).
