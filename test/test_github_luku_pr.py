@@ -12,6 +12,7 @@ from unittest import mock
 from agentti import github_luku as g
 
 TUNNUS = "testi_" + "y" * 30   # keksitty, ei oikea
+NOLLAUS = int(time.time()) + 3600   # suhteessa nykyhetkeen: testit eivat vanhene
 
 
 class Vast:
@@ -29,7 +30,7 @@ class Vast:
 
 
 def raja_otsakkeet(jaljella, etag=None):
-    o = {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": str(jaljella), "X-RateLimit-Reset": "1800000000"}
+    o = {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": str(jaljella), "X-RateLimit-Reset": str(NOLLAUS)}
     if etag:
         o["ETag"] = etag
     return o
@@ -54,7 +55,7 @@ class Tynka:
         self.pyynnot.append(req)
         if url.endswith("/rate_limit"):
             return Vast(json.dumps({"resources": {"core": {"limit": 60, "remaining": self.jaljella,
-                                                           "reset": 1800000000}}}).encode(), {})
+                                                           "reset": NOLLAUS}}}).encode(), {})
         etag = '"e%d"' % (hash(url.split("?")[0]) % 1000)
         if req.get_header("If-none-match") == etag:
             raise urllib.error.HTTPError(url, 304, "", raja_otsakkeet(self.jaljella), None)
@@ -257,7 +258,7 @@ class ListaTynka:
         url = req.full_url
         if url.endswith("/rate_limit"):
             return Vast(json.dumps({"resources": {"core": {"limit": 60, "remaining": self.jaljella,
-                                                           "reset": 1800000000}}}).encode(), {})
+                                                           "reset": NOLLAUS}}}).encode(), {})
         self.urlit.append(url)
         if self.koodi:
             raise urllib.error.HTTPError(url, self.koodi, "SALAINENRUNKO", {}, io.BytesIO(b"SALAINENRUNKO"))

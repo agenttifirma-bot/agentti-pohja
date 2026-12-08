@@ -306,7 +306,8 @@ def kommentit(repo, nro, raja=None, hak=None, viimeiset=10, koko=False, **kw):
 
 def prt(repo, raja=None, hak=None, **kw):
     """Palauttaa repon avoimet PR:t (vain GET), yksi rivi per PR ja lopuksi maara, seka tilamerkinnat.
-    Kaikki sivut haetaan; jos jokin sivu jaa saamatta, nostetaan poikkeus eika vajaata listaa palauteta."""
+    Kaikki sivut haetaan; jos jokin sivu jaa saamatta, nostetaan poikkeus eika vajaata listaa palauteta.
+    Rajoitus: jos PR suljetaan kesken monisivuisen haun, sivuraja siirtyy ja yksi avoin PR voi jaada listasta."""
     if not _repo_kelpaa(repo):
         raise ValueError("kayta: prt <repo tai omistaja/repo>")
     hak = hak or os.path.expanduser(VALIMUISTI_OLETUS)
