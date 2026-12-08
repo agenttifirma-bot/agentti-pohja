@@ -42,6 +42,11 @@ ei mitaan, eika yhta aikaa haun kanssa. Arvot tulevat vain komentorivilta (ei ym
 aloittaa istunnon (kertakayttoinen nollaustunniste, komentovalittaja.Nollauskirjanpito) ennen ensimmaista mallikutsua;
 virhe antaa tuloksen VIRHE, jossa on vain lyhyt koodi. Komennot ja tulosteet kirjataan vain tiedostoon
 <perus>/ajoloki/<tunnus>/komennot.jsonl (kansiot 0700, tiedosto 0600, A1222), ei journaliin.
+
+Turvaverkot (R6/K3b, oletus pois): `palvelu --turvaverkot 1` tai AIVO_TURVAVERKOT=1 antaa agentille koneprofiilin
+(koneprofiili.jasenna) ja askelviitteen tarkistuksen (askelviite.tarkista; silmukka.py:n portit). Vain komentoistunnon
+kanssa: muuten palvelu kirjaa rivin TURVAVERKOT_OHITETTU. Valitsin voittaa ympariston. Muu arvo kuin tyhja, 0 tai 1
+on asetusvirhe (koodi 2). Ympariston lukee vain palvelu; lapsi saa asetuksen komentorivilla.
 """
 import argparse
 import fcntl
@@ -55,11 +60,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import komentoistunto, komentovalittaja
+from . import askelviite, komentoistunto, komentovalittaja, koneprofiili
 from .agentti import malli, polut, tyokalut
 
 OLETUS_PERUS = "/var/lib/aivo-agentit"
 PAATTELY_MUUTTUJA = "AIVO_YKSITYINEN_PAATTELY_MAX"   # sama kuin chatissa, taustaajossa ja tiivistyksessa
+TURVAVERKOT_MUUTTUJA = "AIVO_TURVAVERKOT"
+TURVAVERKOT_OHITETTU = "turvaverkot ohitettu: ei komentoistuntoa"
 JONO = "jono"
 KASITELLYT = "kasitellyt"
 TYO = "tyo"
@@ -481,7 +488,7 @@ def aloita_komentoistunto(juuri, ajo):
     return istunto
 
 
-def lapsikomento(juuri, roolit, haku_osoite="", profiili=malli.OLETUS, ajo=None):
+def lapsikomento(juuri, roolit, haku_osoite="", profiili=malli.OLETUS, ajo=None, turvaverkot=False):
     k = [sys.executable, "-m", "aivo.agentti_ajuri", "lapsi", "--juuri", juuri, "--roolit", roolit]
     if haku_osoite:
         k += ["--haku-osoite", haku_osoite]
@@ -490,6 +497,8 @@ def lapsikomento(juuri, roolit, haku_osoite="", profiili=malli.OLETUS, ajo=None)
     if ajo:
         for nimi in AJOVALITSIMET:
             k.append("--ajo-%s=%s" % (nimi, ajo[nimi]))
+        if turvaverkot:
+            k.append("--turvaverkot=1")
     return k
 
 
@@ -528,7 +537,7 @@ def aja_aliprosessina(komento, teksti, aikaraja_s):
 
 
 def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monotonic, haku_osoite="",
-                 profiili=malli.OLETUS, ajo=None):
+                 profiili=malli.OLETUS, ajo=None, turvaverkot=False):
     """Ajaa jonon vanhimman pyynnon. Palauttaa tulos-sanakirjan tai None, jos jono on tyhja.
 
     `komento` ja `aikaraja_s` ovat testeja varten; aikaraja voi vain pienentya (enintaan profiilin
@@ -570,7 +579,7 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monoto
                            mallit, profiili=profiili)
     else:
         d, syy = aja_aliprosessina(komento or lapsikomento(juuri, _roolit_teksti(mallit), haku_osoite, profiili,
-                                                           ajo), teksti, aikaraja_s)
+                                                           ajo, turvaverkot), teksti, aikaraja_s)
         if d is None:
             tila = malli.KESKEYTETTY if syy == SYY_AIKARAJA else malli.VIRHE
             tulos = perustulos(tunnus, keskustelu, tila, syy, mallit, kulu_tuntematon=True, profiili=profiili)
@@ -596,7 +605,7 @@ def aja_seuraava(perus, roolit, komento=None, aikaraja_s=None, kello=time.monoto
 
 
 def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, haku_osoite="",
-            profiili=malli.OLETUS, ajo=None):
+            profiili=malli.OLETUS, ajo=None, turvaverkot=False):
     """Pitkaikainen silmukka: yksi tehtava kerrallaan. `kierroksia` ja `kulutila` ovat testeja varten."""
     mallit = malli.tarkista_roolit(roolit)
     malli.tarkista_profiili(profiili)    # tuntematon -> AgenttiVirhe ennen jonon lukua
@@ -609,6 +618,8 @@ def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, ha
         return 1
     lukko = Lukko(perus)
     try:
+        if turvaverkot:
+            loki("turvaverkot kaytossa" if ajo else TURVAVERKOT_OHITETTU)
         palauta_keskeneraiset(perus, mallit, profiili)
         nahty_kelvottomia = 0
         n = 0
@@ -619,7 +630,8 @@ def palvelu(perus, roolit, odotus_s=ODOTUS_S, kierroksia=None, kulutila=None, ha
                 if kelvottomat:
                     loki("jonossa %d tiedostoa, joiden nimi ei kelpaa (ohitetaan)" % kelvottomat)
                 nahty_kelvottomia = kelvottomat
-            if aja_seuraava(perus, mallit, haku_osoite=haku_osoite, profiili=profiili, ajo=ajo) is None:
+            if aja_seuraava(perus, mallit, haku_osoite=haku_osoite, profiili=profiili, ajo=ajo,
+                            turvaverkot=turvaverkot) is None:
                 time.sleep(odotus_s)
         return 0
     finally:
@@ -631,10 +643,20 @@ def paattely_max_ymparistosta(env=None):
     return malli.tarkista_paattely_max((os.environ if env is None else env).get(PAATTELY_MUUTTUJA))
 
 
-def lapsi(juuri, roolit, syote=None, haku_osoite="", ajo=None, **kw):
+def tarkista_turvaverkot(arvo):
+    """Kytkimen arvo -> bool. None, tyhja ja "0" = pois, "1" = paalla, muu -> AgenttiVirhe (arvoa ei toisteta)."""
+    if arvo in (None, "", "0"):
+        return False
+    if arvo == "1":
+        return True
+    raise malli.AgenttiVirhe("turvaverkot (--turvaverkot tai %s) pitaa olla tyhja, 0 tai 1" % TURVAVERKOT_MUUTTUJA)
+
+
+def lapsi(juuri, roolit, syote=None, haku_osoite="", ajo=None, turvaverkot=False, **kw):
     """Aliprosessin runko: lukee {"teksti"} syotteesta, ajaa agentin ja palauttaa tuloksen sanakirjana.
     Paattelyn ylaraja luetaan ymparistosta (PAATTELY_MUUTTUJA), ellei `paattely_max` ole annettu.
-    `ajo` = komentojen ajon asetus (tarkista_ajoasetus) tai None: istunto aloitetaan ennen ensimmaista mallikutsua."""
+    `ajo` = komentojen ajon asetus (tarkista_ajoasetus) tai None: istunto aloitetaan ennen ensimmaista mallikutsua.
+    `turvaverkot` = koneprofiili ja askelviite kayttoon; vain istunnon kanssa."""
     profiili = kw.get("profiili", malli.OLETUS)
     ajo = tarkista_ajoasetus(ajo, profiili, haku_osoite)
     kw.setdefault("paattely_max", os.environ.get(PAATTELY_MUUTTUJA))
@@ -648,6 +670,11 @@ def lapsi(juuri, roolit, syote=None, haku_osoite="", ajo=None, **kw):
             kw["ajo"] = aloita_komentoistunto(juuri, ajo)
         except AjoVirhe as e:
             return perustulos("", "", malli.VIRHE, "komentoistunto: " + str(e), mallit, profiili=profiili)
+    elif turvaverkot:
+        print(TURVAVERKOT_OHITETTU, file=sys.stderr)    # stdout on tuloksen JSON
+    paalla = bool(ajo and turvaverkot)
+    kw["profiloi"] = koneprofiili.jasenna if paalla else None
+    kw["askelviite"] = askelviite.tarkista if paalla else None
     return malli.aja(teksti, juuri, roolit, haku=hakuasetus(juuri, haku_osoite), **kw).sanakirja()
 
 
@@ -671,6 +698,8 @@ def main(argv=None):
     p.add_argument("--profiili", choices=tuple(malli.PROFIILIT), default=malli.OLETUS,
                    help="agenttiytimen rajaprofiili (oletus: %(default)s)")
     _lisaa_ajovalitsimet(p)
+    p.add_argument("--turvaverkot", default=os.environ.get(TURVAVERKOT_MUUTTUJA),
+                   help="1 = koneprofiili ja askelviite komentojen ajoon, 0 tai tyhja = pois (oletus)")
     t = ali.add_parser("tarkista", help="tarkista kansioiden oikeudet ja rooliasetus")
     t.add_argument("--perus", default=OLETUS_PERUS)
     t.add_argument("--roolit")
@@ -680,11 +709,13 @@ def main(argv=None):
     c.add_argument("--haku-osoite", default="")
     c.add_argument("--profiili", choices=tuple(malli.PROFIILIT), default=malli.OLETUS)
     _lisaa_ajovalitsimet(c)
+    c.add_argument("--turvaverkot")
     a = ap.parse_args(argv)
     try:
         if a.komento == "lapsi":
             print(json.dumps(lapsi(a.juuri, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili,
-                                   ajo=_ajovalitsimet(a)), ensure_ascii=True))
+                                   ajo=_ajovalitsimet(a), turvaverkot=tarkista_turvaverkot(a.turvaverkot)),
+                             ensure_ascii=True))
             return 0
         if a.komento == "tarkista":
             virheet = tarkista_kansiot(a.perus) + tarkista_kulukirjanpito()
@@ -692,6 +723,10 @@ def main(argv=None):
                 paattely_max_ymparistosta()
             except malli.AgenttiVirhe as e:
                 virheet.append("%s: %s" % (PAATTELY_MUUTTUJA, e))
+            try:
+                tarkista_turvaverkot(os.environ.get(TURVAVERKOT_MUUTTUJA))
+            except malli.AgenttiVirhe as e:
+                virheet.append(str(e))
             if a.roolit:
                 try:
                     malli.tarkista_roolit(a.roolit)
@@ -701,7 +736,8 @@ def main(argv=None):
                 print("VIRHE " + v)
             print("OK" if not virheet else "VIRHEITA %d" % len(virheet))
             return 0 if not virheet else 1
-        return palvelu(a.perus, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili, ajo=_ajovalitsimet(a))
+        return palvelu(a.perus, a.roolit, haku_osoite=a.haku_osoite, profiili=a.profiili, ajo=_ajovalitsimet(a),
+                       turvaverkot=tarkista_turvaverkot(a.turvaverkot))
     except malli.AgenttiVirhe as e:
         loki("asetusvirhe: %s" % e)
         return 2

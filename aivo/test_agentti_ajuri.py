@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from aivo import agentti_ajuri as aj
+from aivo import askelviite, koneprofiili
 from aivo import komentovalittaja as kv
 from aivo.agentti import malli as am
 from aivo.test_agentti_malli import AJO_LISAT, AVAIN, LOPPU, Pohja, MALLI, NYT
@@ -605,7 +606,7 @@ class KomentoPohja(Kansiot):
         return self.p(aj.AJOLOKI, tunnus, aj.KOMENTOLOKI)
 
 
-class KomentoKetjuTesti(KomentoPohja):
+class KetjuPohja(KomentoPohja):
     """Koko ketju: main(palvelu) -> jono -> main(lapsi) -> malli.aja korvikemallilla -> valittaja. Aliprosessin sijaan
     lapsi ajetaan samassa prosessissa, jotta mallin kuljetin voidaan korvata; komentorivi on ajurin oma."""
 
@@ -644,6 +645,8 @@ class KomentoKetjuTesti(KomentoPohja):
             koodi = aj.main(["palvelu", "--perus", self.perus, "--roolit", MALLI, *argv])
         return koodi, ulos.getvalue() + virhe.getvalue()
 
+
+class KomentoKetjuTesti(KetjuPohja):
     def test_paasta_paahan_ja_kaytetty_tunniste(self):
         self.jonoon(T1, aika=1)
         self.jonoon(T2, aika=2)
@@ -770,6 +773,117 @@ class KomentoKetjuTesti(KomentoPohja):
         self.assertFalse(os.path.lexists(self.p(aj.AJOLOKI)))
 
 
+class TurvaverkkoTesti(KetjuPohja):
+    """Turvaverkkojen kytkin (R6/K3b): main(palvelu) -> main(lapsi) -> malli.aja korvikemallilla -> valittaja."""
+
+    KOMENNOT = ("printf 'HTTP/1.1 200 OK\\r\\nServer: koe/1.0\\r\\n\\r\\n'", "printf VIITTEETON", "printf VIITTEELLINEN")
+
+    def setUp(self):
+        super().setUp()
+        lohkot = ["[[TYOKALU %s]]" % json.dumps({"nimi": "komento", "arg": {"komento": k, "aikaraja_s": 10}})
+                  for k in self.KOMENNOT]
+        # 1. komento: mihinkaan ei voi viela viitata; 2. ilman viitetta; 3. viite 1. komennon lokiin ja profiiliin
+        lohkot[2] = "Palvelin vastasi [loki: askel 1 komento] [rivi: http.otsikot.server].\n" + lohkot[2]
+        self.m.vastaukset["tekija"] = lohkot + [LOPPU]
+        self.kutsut = []
+        ymparisto = mock.patch.dict(os.environ)
+        ymparisto.start()
+        self.addCleanup(ymparisto.stop)
+        os.environ.pop(aj.TURVAVERKOT_MUUTTUJA, None)
+        oikea = am.aja
+
+        def vakooja(*a, **kw):
+            self.kutsut.append((kw["profiloi"], kw["askelviite"], kw.get("ajo") is not None))
+            return oikea(*a, **kw)
+        vakoilu = mock.patch.object(am, "aja", vakooja)
+        vakoilu.start()
+        self.addCleanup(vakoilu.stop)
+
+    def ajettu(self, *argv, ymparisto=None, istunto=True):
+        if ymparisto is not None:
+            os.environ[aj.TURVAVERKOT_MUUTTUJA] = ymparisto
+        self.jonoon(T1)
+        koodi, journal = self.palvelu("--profiili", "harjoitus", *(self.valitsimet() if istunto else ()), *argv)
+        self.assertEqual(koodi, 0, journal)
+        return journal
+
+    def tarkista_paalla(self, journal):
+        self.assertEqual(self.kutsut, [(koneprofiili.jasenna, askelviite.tarkista, True)])
+        self.assertIn("--turvaverkot=1", self.lapsiargv)
+        self.assertEqual(journal.count("turvaverkot kaytossa"), 1)
+        self.assertEqual([a[-1] for a in self.ajo_argv], [self.KOMENNOT[0], self.KOMENNOT[2]])
+        self.assertEqual([(x["nimi"], x["ok"]) for x in self.tulos(T1)["loki"]],
+                         [("komento", True), ("komento", False), ("komento", True), ("valmis", True)])
+        with open(self.p(aj.TYO, T1, "koneprofiili.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["http"]["otsikot"]["server"], "koe/1.0")
+
+    def tarkista_pois(self, journal):
+        self.assertEqual(self.kutsut, [(None, None, True)])
+        self.assertNotIn("turvaverkot", journal + " ".join(self.lapsiargv))
+        self.assertEqual([a[-1] for a in self.ajo_argv], list(self.KOMENNOT))
+        self.assertFalse(os.path.lexists(self.p(aj.TYO, T1, "koneprofiili.json")))
+
+    def test_oletus_pois(self):
+        self.tarkista_pois(self.ajettu())
+
+    def test_nolla_ja_tyhja_pois(self):
+        for arvo in (None, "0", ""):
+            self.assertIs(aj.tarkista_turvaverkot(arvo), False)
+        self.tarkista_pois(self.ajettu(ymparisto="0"))
+
+    def test_valitsin_voittaa_ympariston(self):
+        self.tarkista_pois(self.ajettu("--turvaverkot", "0", ymparisto="1"))
+
+    def test_paalla_ymparistosta(self):
+        self.tarkista_paalla(self.ajettu(ymparisto="1"))
+
+    def test_paalla_valitsimella(self):
+        self.tarkista_paalla(self.ajettu("--turvaverkot", "1"))
+
+    def test_ilman_istuntoa_ei_funktioita_ja_yksi_lokirivi(self):
+        self.jonoon(T2)
+        self.m.vastaukset["tekija"] = [LOPPU]
+        os.environ[aj.TURVAVERKOT_MUUTTUJA] = "1"
+        self.jonoon(T1)
+        koodi, journal = self.palvelu("--profiili", "harjoitus", kierroksia=2)
+        self.assertEqual((koodi, self.kutsut), (0, [(None, None, False)] * 2))
+        self.assertEqual(journal.count(aj.TURVAVERKOT_OHITETTU), 1)
+        self.assertNotIn("kaytossa", journal)
+        self.assertNotIn("--turvaverkot=1", self.lapsiargv)
+
+    def test_lapsi_ilman_istuntoa_pitaa_stdoutin_puhtaana(self):
+        juuri = self.p(aj.TYO, T1)
+        os.mkdir(juuri, 0o700)
+        self.m.vastaukset["tekija"] = [LOPPU]
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as virhe:
+            d, _ = self._aliprosessi([sys.executable, "-m", "aivo.agentti_ajuri", "lapsi", "--juuri", juuri,
+                                      "--roolit", MALLI, "--turvaverkot", "1"], "x", 1)
+        self.assertEqual((d["tila"], self.kutsut), (am.VALMIS, [(None, None, False)]))
+        self.assertEqual(virhe.getvalue(), aj.TURVAVERKOT_OHITETTU + "\n")
+
+    def test_kelvoton_arvo_on_kayttovirhe_ennen_kutsuja(self):
+        self.jonoon(T1)
+        yhteinen = ["--roolit", MALLI, "--profiili", "harjoitus", *self.valitsimet()]
+        for arvo in ("2", "true", "on", " 1", "01", "-"):
+            for alku in (["palvelu", "--perus", self.perus], ["lapsi", "--juuri", self.p(aj.TYO, T1)]):
+                for tapa in ("valitsin", "ymparisto"):
+                    if tapa == "ymparisto" and alku[0] == "lapsi":
+                        continue            # lapsi ei lue ymparistoa
+                    argv = alku + yhteinen + (["--turvaverkot=" + arvo] if tapa == "valitsin" else [])
+                    with self.subTest(arvo=arvo, komento=alku[0], tapa=tapa), \
+                            mock.patch.dict(os.environ, {aj.TURVAVERKOT_MUUTTUJA: arvo} if tapa == "ymparisto" else {}), \
+                            mock.patch("sys.stdin", io.StringIO('{"teksti": "x"}')), \
+                            mock.patch("sys.stdout", new_callable=io.StringIO) as ulos:
+                        self.assertEqual(aj.main(argv), 2)
+                        self.assertIn("asetusvirhe: turvaverkot", ulos.getvalue())
+        self.assertEqual((self.kutsut, self.m.rungot, self.aloituksia.call_count), ([], [], 0))
+        self.assertTrue(os.path.exists(self.p(aj.JONO, T1 + ".json")))
+
+    def test_pyynto_ei_voi_kytkea(self):
+        with self.assertRaises(aj.SyoteVirhe):
+            aj.tarkista_syote({"versio": 1, "teksti": "x", "turvaverkot": "1"})
+
+
 class KomentoAsetusTesti(KomentoPohja):
     def _palvelu(self, argv):
         self.jonoon(T1)
@@ -848,7 +962,7 @@ class RakenneTesti(unittest.TestCase):
                     # agenttiydin; verkko kulkee vain malli-moduulin ja (R2, harjoitusprofiili) komentoistunnon kautta
                     self.assertIn((n.level, n.module), ((1, "agentti"), (1, None)))
                     sallitut = ({"malli", "polut", "tyokalut"} if n.module
-                                else {"komentoistunto", "komentovalittaja"})
+                                else {"askelviite", "komentoistunto", "komentovalittaja", "koneprofiili"})
                     self.assertLessEqual({a.name for a in n.names}, sallitut)
                 else:
                     self.assertNotIn(n.module.split(".")[0], {"urllib", "socket", "http", "ssl", "aivo"}, n.module)

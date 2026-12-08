@@ -1,0 +1,1 @@
+- aivo/agentti_ajuri: harjoitusajon turvaverkot (koneprofiili ja askelviite) saa päälle kytkimellä `AIVO_TURVAVERKOT=1` tai `palvelu --turvaverkot 1`, jotta niiden vaikutusta voi kokeilla ilman koodimuutosta. Oletus on pois, ja kytkin vaikuttaa vain komentoistunnon kanssa (R6/K3b)
