@@ -1,0 +1,1 @@
+- github_luku: uusi alikomento `prt <repo>` listaa avoimet PR:t, pelkkä repon nimi täydentyy muotoon tonyweckstrom1987/repo ja HTTP 404 kertoo oikean omistajan, koska itsesuunnittelu haki toistuvasti arvatulla omistajalla.
