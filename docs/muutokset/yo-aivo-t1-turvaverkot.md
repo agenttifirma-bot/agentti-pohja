@@ -1,0 +1,1 @@
+- aivo: `aivo.t1ajo` sai valitsimen `--turvaverkot` (Aivo R6/K3), joka ajaa T1-sarjan koneprofiilin ja askelviitteen kanssa. Ilman valitsinta ajo on ennallaan, joten turvaverkkojen vaikutuksen voi mitata komennolla `aivo.sarjavertailu`.
