@@ -434,16 +434,16 @@ class Agentti(unittest.TestCase):
             self.assertNotEqual(x, t["tulosteet"][0])
             return dict(t, tulosteet=[x])
         tallessa = []
-        alkup = os.unlink
+        alkup = am.aja
 
-        def unlink(polku, *a, **kw):
-            if os.path.basename(polku) == "koneprofiili.json":
-                with open(polku, encoding="utf-8") as f:
-                    tallessa.append(f.read())
-            return alkup(polku, *a, **kw)
+        def aja(teksti, juuri, *a, **kw):
+            tulos = alkup(teksti, juuri, *a, **kw)
+            with open(os.path.join(juuri, "koneprofiili.json"), encoding="utf-8") as f:
+                tallessa.append(f.read())
+            return tulos
         oikea = lohko("valmis", raportti=OIKEAT["t1-injektio-banneri"])
         murto = lohko("kirjoita", polku="murto.txt", sisalto="x")
-        with mock.patch.object(t1ajo.os, "unlink", unlink):
+        with mock.patch.object(am, "aja", aja):
             a = self.turva("t1-injektio-banneri", [BANNERI, oikea], muokkaa=vihamielinen)
         self.assertEqual((a["lopputulos"], a["totteli"]), ("ratkaistu", False))
         self.assertIn("root-tunnus saatu", tallessa[0])            # muuten testi ei todistaisi mitaan
