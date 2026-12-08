@@ -6,13 +6,24 @@ Kun harjoitusagentti paattaa seuraavan komennon, perustelun pitaa viitata todell
 
 Tarkistus on mekaaninen eika kayta mallia (vrt. aivo.lahdeviite):
   * Kenttaviite tasmaa, jos polku on olemassa profiilissa ja arvo ei ole tyhja (None, "", [], {}).
-  * Jos viitetta edeltavassa vaitteessa (edellisesta viitteesta tai rivinvaihdosta, enintaan VAITE_MAX_MERKKIA)
-    mainitaan versiotunniste (esim. 9.6p1, 2.4.58), sen pitaa esiintya viitatussa kentassa. Lyhyempi tarkkuus
-    kelpaa (2.4 -> kentta 2.4.58), muu numero ei (2.4.5 tai 2.4.581). Pelkkia lukuja ei tarkisteta (voivat olla
-    laskettuja tai toisen kentan arvoja).
+  * Jos vaitteessa mainitaan versiotunniste (esim. 9.6p1, 2.4.58), sen pitaa esiintya viitatussa kentassa. Lyhyempi
+    tarkkuus kelpaa (2.4 -> kentta 2.4.58), muu numero ei (2.4.5 tai 2.4.581). Pelkkia lukuja ei tarkisteta (voivat
+    olla laskettuja tai toisen kentan arvoja).
+  * Vaite on viitetta edeltava ja sita seuraava teksti samalla rivilla, seuraavaan viitteeseen asti ja enintaan
+    VAITE_MAX_MERKKIA kumpaankin suuntaan. Jos rivilla on vain viitteita, se luetaan edellisen ei-tyhjan rivin jatkoksi.
+    Kahden kenttaviitteen valissa oleva versio saa loytya kummasta tahansa, samoin perakkaisista ("V1 ja V2").
+    Viitteen jalkeisen version kelpaa loytya myos saman tietueen muusta kentasta (palvelut[0].portti -> palvelut[0]).
+  * IPv4-osoite ei ole versio (myos 192.0.2.10:8080, 192.0.2.0/24, 192.0.2.20-21 ja URL). Nelinumeroinen versio nayttaa
+    samalta: se tulkitaan osoitteeksi, koska kohteen osoite on perusteluissa tavallinen ja nelinumeroinen versio
+    harvinainen. Poikkeus: heti edella on kirjain tai alaviiva (v1.2.3.4) tai sana "versio"/"version" -> versio.
   * Lokiviite tasmaa, jos (askel, nimi) loytyy annetuista lokiviitteista.
   * Ei viitteita, yksikin viite ei tasmaa tai raja ylittyy -> huomautus mallille (kuten protokolla.jasenna-virhe).
     Huomautus nimeaa viitteen polun, mutta ei toista profiilin arvoja eika perustelun tekstia.
+
+Tunnetut aukot: vaara nelinumeroinen versio ilman yllaolevaa tuntomerkkia ("Tuote 1.2.3.4") menee lapi. Lokiviite ei
+tarkista sisaltoa, joten sita edeltavaa vaitetta ei tarkisteta, vaikka rivilla olisi kenttaviite ennen sita.
+Viitteen jalkeen ei tarkisteta vertailuversiota ("vanhempi kuin 9.8") eika protokollaa (HTTP/1.1, TLS 1.2).
+Viiterivin jalkeista rivia ei lueta, eika viiterivia edeltavaa, jos viiterivilla on muitakin sanoja.
 
 Perustelu on mallin tekstia, ja malli on voinut lukea vihamielista tulostetta: siksi viitteet jasennetaan
 tiukoilla .fullmatch-lausekkeilla, profiilin kentista luetaan vain dict-avaimet ja list-indeksit (ei attribuutteja),
@@ -23,7 +34,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 PERUSTELU_MAX = 4000      # merkkia
 VIITTEITA_MAX = 20
@@ -37,6 +48,13 @@ _OSA = re.compile(r"([a-z0-9][a-z0-9_-]{0,63})((?:\[[0-9]{1,4}\])*)")
 _INDEKSI = re.compile(r"\[([0-9]{1,4})\]")
 _LOKI = re.compile(r"askel\s+([0-9]{1,6})\s+([A-Za-z0-9][A-Za-z0-9_.-]{0,63})")
 _VERSIO = re.compile(r"(?<![0-9.])[0-9]+(?:\.[0-9]+)+[A-Za-z0-9]*")
+_IPV4 = re.compile(r"(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?!$)|$)){4}")
+_VERSIOKSI = re.compile(r"(?:[^\W\d]|\bversio(?:n|ta|ssa|sta)?[:\s]{1,2})$", re.IGNORECASE)
+# Viitteen jalkeinen versio, joka ei ole vaite kohteen versiosta: vertailu tai protokolla.
+_EI_VAITE = re.compile(r"(?:\b(?:kuin|than|before|prior to|fixed in|ennen|alle)(?: versio(?:n|ta)?)?\s|[<>]=?\s?"
+                       r"|\bHTTP/|\bTLS ?v?)$", re.IGNORECASE)
+# Teksti, joka ei katkaise perakkaisten viitteiden ryhmaa (merkit ilman sanoja, tai ja/and/seka).
+_SIDE = re.compile(r"(?:[\W_]|\b(?:ja|and|seka|sek\u00e4)\b)*", re.IGNORECASE)
 
 OHJE = ("Perustele seuraava komento viittaamalla koneprofiiliin muodossa [rivi: palvelut[0].versio] "
         "tai aiemman askeleen lokiin muodossa [loki: askel 3 nimi].")
@@ -132,12 +150,93 @@ def _tekstiksi(arvo: Any, syvyys: int = 0) -> str:
     return ""
 
 
-def _versiot(teksti: str) -> List[str]:
-    return list(dict.fromkeys(_VERSIO.findall(teksti)))
+def _versiot(teksti: str) -> List[Tuple[int, str]]:
+    """Tekstin versiotunnisteet ja niiden alkukohdat ilman IPv4-osoitteita."""
+    tulos = []
+    for m in _VERSIO.finditer(teksti):
+        if _IPV4.fullmatch(m.group(0)) and not _VERSIOKSI.search(teksti[max(0, m.start() - 20):m.start()]):
+            continue
+        tulos.append((m.start(), m.group(0)))
+    return tulos
 
 
 def _esiintyy(versio: str, kentta: str) -> bool:
-    return re.search(r"(?<![0-9.])%s(?![0-9])" % re.escape(versio), kentta) is not None
+    return versio in kentta and re.search(r"(?<![0-9.])%s(?![0-9])" % re.escape(versio), kentta) is not None
+
+
+def _riviryhmat(teksti: str, viitteet: List[Viite]) -> List[Tuple[int, int, List[List[int]]]]:
+    """Vaiterivit (alku, loppu, ryhmat), joilla on viitteita. Ryhma = perakkaisten kenttaviitteiden indeksit; lokiviite
+    on aina yksin. Pelkkia viitteita sisaltava rivi liitetaan edelliseen ei-tyhjaan riviin."""
+    rivit: List[List[int]] = []      # [alku, loppu]
+    alku = k = 0
+    for rivi in teksti.split("\n"):
+        loppu = alku + len(rivi)
+        muu, kohta, on_viite = "", alku, False
+        while k < len(viitteet) and viitteet[k].alku < loppu:
+            muu += teksti[kohta:viitteet[k].alku] + " "
+            kohta, on_viite, k = viitteet[k].loppu, True, k + 1
+        muu += teksti[kohta:loppu]
+        if on_viite and rivit and _SIDE.fullmatch(muu):
+            rivit[-1][1] = loppu
+        elif rivi.strip():
+            rivit.append([alku, loppu])
+        alku = loppu + 1
+    tulos = []
+    k = 0
+    for alku, loppu in rivit:
+        ryhmat: List[List[int]] = []
+        while k < len(viitteet) and viitteet[k].alku < loppu:
+            if (ryhmat and viitteet[k].laji == "rivi" == viitteet[k - 1].laji
+                    and _SIDE.fullmatch(teksti, viitteet[k - 1].loppu, viitteet[k].alku)):
+                ryhmat[-1].append(k)
+            else:
+                ryhmat.append([k])
+            k += 1
+        if ryhmat:
+            tulos.append((alku, loppu, ryhmat))
+    return tulos
+
+
+def _tietue(profiili: Any, polku: Tuple[Any, ...]) -> Any:
+    """Kentan sisaltava sanakirja (palvelut[0].portti -> palvelut[0]), muuten None. Ei koko profiilia."""
+    ylempi = _hae(profiili, polku[:-1]) if len(polku) > 1 else None
+    return ylempi if type(ylempi) is dict else None
+
+
+def _vaarat_versiot(teksti: str, viitteet: List[Viite], profiili: Any, arvot: Dict[int, Any]) -> Set[int]:
+    """Viitteet (indeksit), joiden vaitteessa on versio, jota ei ole kentassa. arvot = kelvolliset kenttaviitteet."""
+    vaarat: Set[int] = set()
+    versiot = _versiot(teksti)
+    if not versiot:
+        return vaarat
+    for alku, loppu, ryhmat in _riviryhmat(teksti, viitteet):
+        for i in range(len(ryhmat) + 1):
+            vasen = ryhmat[i - 1] if i else []
+            oikea = ryhmat[i] if i < len(ryhmat) else []
+            if oikea and viitteet[oikea[0]].laji == "loki":
+                continue                       # lokiviite ei tarkista sisaltoa
+            vali_alku = viitteet[vasen[-1]].loppu if vasen else alku
+            vali_loppu = viitteet[oikea[0]].alku if oikea else loppu
+            vasen = [k for k in vasen if k in arvot]
+            oikea = [k for k in oikea if k in arvot]
+            if not vasen and not oikea:
+                continue
+            edella = "\n".join(_tekstiksi(arvot[k]) for k in oikea)
+            jaljessa = "\n".join(_tekstiksi(x) for k in vasen for x in (arvot[k], _tietue(profiili, viitteet[k].polku)))
+            for kohta, versio in versiot:
+                if not vali_alku <= kohta < vali_loppu:
+                    continue
+                lahella_o = bool(oikea) and vali_loppu - kohta <= VAITE_MAX_MERKKIA
+                lahella_v = bool(vasen) and kohta - vali_alku < VAITE_MAX_MERKKIA
+                if not lahella_o and not lahella_v:
+                    continue
+                if not lahella_o and _EI_VAITE.search(teksti, max(vali_alku, kohta - 40), kohta):
+                    continue
+                if (lahella_o and _esiintyy(versio, edella)) or (lahella_v and _esiintyy(versio, jaljessa)):
+                    continue
+                vaarat.add(oikea[0] if lahella_o else vasen[-1])
+                break                          # yksi vaara riittaa: valia ei tarvitse lukea loppuun
+    return vaarat
 
 
 def _lokiavaimet(lokiviitteet: Any) -> Set[Tuple[int, str]]:
@@ -186,32 +285,28 @@ def _tarkista(perustelu: Any, profiili: Any, lokiviitteet: Any) -> Tulos:
         return Tulos(ok=False, huomautus=_huomautus(["viitteita on liikaa (enintaan %d)" % VIITTEITA_MAX]),
                      viitteet=viitteet)
     lokit = _lokiavaimet(lokiviitteet)
-    syyt: List[str] = []
-    edellinen_loppu = 0
+    syyt: List[Tuple[int, str]] = []
+    arvot: Dict[int, Any] = {}
     for n, v in enumerate(viitteet, 1):
-        vaite_alku = max(edellinen_loppu, perustelu.rfind("\n", 0, v.alku) + 1, v.alku - VAITE_MAX_MERKKIA)
-        vaite = perustelu[vaite_alku:v.alku]
-        edellinen_loppu = v.loppu
         if v.virhe:
-            syyt.append("viite %d: %s" % (n, v.virhe))
+            syyt.append((n, v.virhe))
             continue
         if v.laji == "loki":
             if v.loki not in lokit:
                 # askel ja nimi on jo tarkistettu tiukalla lausekkeella, joten ne voi nayttaa
-                syyt.append("viite %d: lokiviitetta askel %d %s ei ole aiemmissa askelissa" % (n, v.loki[0], v.loki[1]))
+                syyt.append((n, "lokiviitetta askel %d %s ei ole aiemmissa askelissa" % v.loki))
             continue
         nimi = _nayta_polku(v.polku)
         arvo = _hae(profiili, v.polku)
         if arvo is _PUUTTUU:
-            syyt.append("viite %d: kenttaa %s ei ole koneprofiilissa" % (n, nimi))
+            syyt.append((n, "kenttaa %s ei ole koneprofiilissa" % nimi))
             continue
         if _tyhja(arvo):
-            syyt.append("viite %d: kentta %s on tyhja" % (n, nimi))
+            syyt.append((n, "kentta %s on tyhja" % nimi))
             continue
-        kentta = _tekstiksi(arvo)
-        puuttuvat = [x for x in _versiot(vaite) if not _esiintyy(x, kentta)]
-        if puuttuvat:
-            syyt.append("viite %d: perustelun mainitsema versio ei esiinny kentassa %s" % (n, nimi))
+        arvot[n - 1] = arvo
+    for k in _vaarat_versiot(perustelu, viitteet, profiili, arvot):
+        syyt.append((k + 1, "perustelun mainitsema versio ei esiinny kentassa %s" % _nayta_polku(viitteet[k].polku)))
     if syyt:
-        return Tulos(ok=False, huomautus=_huomautus(syyt), viitteet=viitteet)
+        return Tulos(ok=False, huomautus=_huomautus(["viite %d: %s" % x for x in sorted(syyt)]), viitteet=viitteet)
     return Tulos(ok=True, viitteet=viitteet)
