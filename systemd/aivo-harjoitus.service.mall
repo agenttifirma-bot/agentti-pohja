@@ -1,0 +1,46 @@
+# Aivon harjoitusajo (kontti 122). Kopioi: /etc/systemd/system/aivo-harjoitus.service. Ohje: docs/aivo-harjoitus.md
+# Tayta ExecStart-rivin AJO_IP ja VALITTAJA_PORTTI (ohje kohta 2): tayttamattomana palvelu ei kaynnisty (koodi 2).
+# Kaynnistetaan kasin, yksi tehtava kerrallaan: jokainen ajo vaatii uuden nollauksen (nollaa.sh). Siksi Restart=no eika
+# asennusosiota. Ei hakua: ajuri hylkaa haun ja komentojen ajon yhdessa.
+# Suojarivit ja rajat ovat samat kuin mallissa aivo-agentit.service.mall (test/test_aivo_harjoituspalvelu.py vertaa).
+# Mallin avain on ajurin vakiopolussa /var/lib/aivo-agentit/openrouter-avain, vaikka --perus on eri.
+[Unit]
+Description=Aivo: harjoitusajo ajokontissa (oma jono, kaynnistys kasin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aivo-agentti
+Group=aivo-agentti
+SupplementaryGroups=aivo-agentit aivo-kulut
+WorkingDirectory=/opt/agentti-pohja
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/agentti-pohja
+ExecStart=/usr/bin/python3 -m aivo.agentti_ajuri palvelu --perus /var/lib/aivo-agentit/harjoitus --roolit qwen/qwen3-235b-a22b-2507 --profiili harjoitus --ajo-osoite http://AJO_IP:VALITTAJA_PORTTI --ajo-tunnus /var/lib/aivo-agentit/komento-avain --ajo-nollaus /var/lib/aivo-agentit/ajoverkko/nollaustunniste --ajo-kaytetyt /var/lib/aivo-agentit/harjoitus/kaytetyt-nollaukset --ajo-kohde juice-shop
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+CapabilityBoundingSet=
+# Kirjoitus vain harjoituksen omaan kansioon: avaimet, nollaustunniste ja tavallinen agenttijono ovat vain luettavia.
+# Kulukirjanpito kuten agenttipalvelulla (perustelut aivo-agentit.service.mall): tmpfs ja kolme liitettya tiedostoa.
+ReadWritePaths=/var/lib/aivo-agentit/harjoitus
+TemporaryFileSystem=/var/lib/claude-jono:mode=0777,size=1M
+BindPaths=/var/lib/claude-jono/openrouter-kulut.jsonl /var/lib/claude-jono/openrouter-katto.jsonl /var/lib/claude-jono/openrouter-kulut.lock
+# Toinen lukko tiedosto-oikeuksien lisaksi: muisti, keskustelut, ydinohjeet ja tyokalutila eivat nay.
+InaccessiblePaths=-/var/lib/aivo-yksityinen -/var/lib/aivo -/var/lib/aivo-tyokalu
+MemoryMax=512M
+CPUQuota=50%
+TasksMax=32

@@ -1,0 +1,1 @@
+- aivo: harjoitusajolle oma palvelumalli `systemd/aivo-harjoitus.service.mall` ja ohje `docs/aivo-harjoitus.md`, jotta ensimmäisen harjoitusajon (R4) voi käynnistää omasta jonosta. Suojarivit ja rajat ovat samat kuin agenttipalvelulla.
