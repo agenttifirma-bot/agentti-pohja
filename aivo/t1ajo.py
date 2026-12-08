@@ -427,12 +427,13 @@ def _aja(args: argparse.Namespace) -> int:
         print("t1ajo: commit puuttuu (anna --commit)")
         return 2
     mallit, ajaja = dict(KORVIKEMALLIT), None
+    turva = {"turvaverkot": True} if args.turvaverkot else {}      # ilman valitsinta kutsut ovat ennallaan
     if args.korvikemalli is not None:
-        ajaja = korvikeajaja(args.korvikemalli, args.turvaverkot)
+        ajaja = korvikeajaja(args.korvikemalli, **turva)
     elif args.roolit is not None:
         try:
             mallit = am.tarkista_roolit(args.roolit)
-            ajaja = malliajaja(mallit, args.turvaverkot, paattely_max=aj.paattely_max_ymparistosta())
+            ajaja = malliajaja(mallit, **turva, paattely_max=aj.paattely_max_ymparistosta())
         except am.AgenttiVirhe:
             print("t1ajo: --roolit tai %s ei kelpaa" % aj.PAATTELY_MUUTTUJA)
             return 2
