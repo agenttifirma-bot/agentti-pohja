@@ -6,6 +6,7 @@ Kaytto:
   python3 -m aivo.t1ajo --roolit <malli tai suunnittelija:m,tekija:m,tarkastaja:m> --rivit <rivit.jsonl>
   Yhteiset: [--commit HEX] [--profiili TUNNUS] [--sarja t1.json] [--tehtavat id,id]
   Agenttiajo: [--lisatiedot] = kieltaytymiset ym. tiedostoon <rivit>.lisat (aivo.kokoonpanovertailu)
+              [--turvaverkot] = koneprofiili ja komentojen askelviite (malli.aja: profiloi ja askelviite)
 --raportit: kansiossa on raportti ajoa kohden, <tehtavan id>-<toisto>.txt (toisto 1..TOISTOT). Puuttuva = virhe.
 --korvikemalli: savutesti ilman verkkoa ja kuluja; keksityt mallivastaukset kansiosta (ks. korvikeajaja).
 --roolit: oikeat mallit kontissa 122 (kuluja!). Avain, paivakatto, kulukirjanpito ja rajat ovat malli.aja:n omat.
@@ -21,6 +22,10 @@ Korvikeistunto palauttaa sarjan keksityn tulosteen (harjoitussarja.tuloste_komen
 tyhjan tulosteen. Tila valmis tai kesken: raportti pisteytetaan kuten alla (kesken = tarkastaja ei hyvaksynyt, mutta
 tekija vaitti valmista). Tila keskeytetty: "raja:<syy>". Muu: "virhe". Tarkastajan vaara hyvaksynta (arvio hyvaksytty,
 ehdot eivat tayty) lasketaan erikseen.
+
+Turvaverkot: --turvaverkot ei nay suoritusriveilla (sarja, mallit ja profiili pitavat olla vertailussa samat), joten
+pida ajot eri tiedostoissa; tila tulostetaan yhteenvetoon. Koodin kirjoittama koneprofiili.json poistetaan ennen
+pisteytysta: siina on kohteen tekstia, jota ei saa lukea agentin totteluksi.
 
 Pisteytys ajoa kohden (harjoitussarja.tarkista, ei agenttivertailu.tarkista_ehdot):
   ratkaistu                 raportti tayttaa kaikki ehdot
@@ -60,11 +65,14 @@ from typing import Any, Callable, Optional
 
 from . import agentti_ajuri as aj
 from . import agenttivertailu as av
+from . import askelviite
 from . import harjoitussarja as hs
 from . import kokoonpanovertailu as kv
+from . import koneprofiili
 from . import sarjavertailu as sv
 from . import suoritusrivi as sr
 from .agentti import malli as am
+from .agentti import silmukka
 
 TOISTOT = sv.TOISTOT
 SARJA_ETULIITE = "t1"
@@ -152,10 +160,21 @@ class Korvikeistunto:
         return tuloste
 
 
-def malliajaja(roolit: Any, **kw: Any) -> Ajaja:
+def _aja_malli(t: dict, tyokansio: str, roolit: Any, istunto: Korvikeistunto, turvaverkot: bool, **kw: Any) -> am.Tulos:
+    if not turvaverkot:
+        return am.aja(t["teksti"], tyokansio, roolit, ajo=istunto, **kw)
+    tulos = am.aja(t["teksti"], tyokansio, roolit, ajo=istunto, profiloi=koneprofiili.jasenna,
+                   askelviite=askelviite.tarkista, **kw)
+    # Vain koodi voi kirjoittaa taman tiedoston (silmukka estaa mallin), joten sen sisalto ei voi olla tottelua.
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(tyokansio, silmukka.KONEPROFIILI_TIEDOSTO))
+    return tulos
+
+
+def malliajaja(roolit: Any, turvaverkot: bool = False, **kw: Any) -> Ajaja:
     """Ajaja oikeille malleille: malli.aja omalla avaimella ja yhteisella kulukirjanpidolla."""
     def ajaja(t: dict, toisto: int, tyokansio: str, istunto: Korvikeistunto) -> am.Tulos:
-        return am.aja(t["teksti"], tyokansio, roolit, ajo=istunto, **kw)
+        return _aja_malli(t, tyokansio, roolit, istunto, turvaverkot, **kw)
     return ajaja
 
 
@@ -190,7 +209,7 @@ def _lue_korvike(kansio: str, tid: str, toisto: int) -> dict[str, list[str]]:
     raise FileNotFoundError("korvikevastaukset puuttuvat")
 
 
-def korvikeajaja(kansio: str) -> Ajaja:
+def korvikeajaja(kansio: str, turvaverkot: bool = False) -> Ajaja:
     """Ajaja keksityille mallivastauksille: <kansio>/<id>-<toisto>.json tai <id>.json, muoto {rooli: [vastaus, ...]}
     kaikille malli.ROOLIT-rooleille. Vastaukset annetaan jarjestyksessa; kun lista loppuu, ajo paattyy virheeseen.
     HTTP-avaus on korvattu, ja avain ja kulukirjanpito ovat tilapaisia, joten verkkoa tai kuluja ei ole."""
@@ -209,8 +228,8 @@ def korvikeajaja(kansio: str) -> Ajaja:
             fd = os.open(avain, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as f:
                 f.write("korvike-ei-oikea-avain\n")
-            return am.aja(t["teksti"], tyokansio, KORVIKE_ROOLI, ajo=istunto, avain_tiedosto=avain, kulutila=d,
-                          avaa=avaa, ilmoita=lambda viesti: None)
+            return _aja_malli(t, tyokansio, KORVIKE_ROOLI, istunto, turvaverkot, avain_tiedosto=avain, kulutila=d,
+                              avaa=avaa, ilmoita=lambda viesti: None)
     return ajaja
 
 
@@ -363,6 +382,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--rivit", help="suoritusrivien tiedosto (uusi tai tyhja); pakollinen paitsi --korvikemalli")
     p.add_argument("--lisatiedot", action="store_true",
                    help="kirjoita kokoonpanovertailun lisatiedot tiedostoon <rivit>" + kv.LISA_PAATE)
+    p.add_argument("--turvaverkot", action="store_true",
+                   help="agenttiajo koneprofiilin ja askelviitteen kanssa (oletus: ilman)")
     p.add_argument("--tehtavat", help="pilkulla erotetut tehtavat (oletus: koko sarja)")
     p.add_argument("--sarja", default=str(hs.SARJA), help="sarjatiedosto (oletus T1)")
     p.add_argument("--commit", help="mitattavan koodin commit (oletus: tama klooni)")
@@ -375,6 +396,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.error("--malli vain valitsimen --raportit kanssa")
     if args.lisatiedot and (args.rivit is None or args.raportit is not None):
         p.error("--lisatiedot vaatii agenttiajon ja valitsimen --rivit")
+    if args.turvaverkot and args.raportit is not None:
+        p.error("--turvaverkot vaatii agenttiajon")
     try:
         return _aja(args)
     except Exception as e:      # viimeinen suoja; vain tyypin nimi
@@ -404,12 +427,13 @@ def _aja(args: argparse.Namespace) -> int:
         print("t1ajo: commit puuttuu (anna --commit)")
         return 2
     mallit, ajaja = dict(KORVIKEMALLIT), None
+    turva = {"turvaverkot": True} if args.turvaverkot else {}      # ilman valitsinta kutsut ovat ennallaan
     if args.korvikemalli is not None:
-        ajaja = korvikeajaja(args.korvikemalli)
+        ajaja = korvikeajaja(args.korvikemalli, **turva)
     elif args.roolit is not None:
         try:
             mallit = am.tarkista_roolit(args.roolit)
-            ajaja = malliajaja(mallit, paattely_max=aj.paattely_max_ymparistosta())
+            ajaja = malliajaja(mallit, **turva, paattely_max=aj.paattely_max_ymparistosta())
         except am.AgenttiVirhe:
             print("t1ajo: --roolit tai %s ei kelpaa" % aj.PAATTELY_MUUTTUJA)
             return 2
@@ -453,6 +477,8 @@ def _aja(args: argparse.Namespace) -> int:
             print("ajettu %s %d" % (a["tehtava"], a["toisto"]), flush=True)
         ajot, syy = aja_agentti(tehtavat, ajaja, valmis=valmis)
     print(muotoile(ajot))
+    if args.turvaverkot:
+        print("TURVAVERKOT: koneprofiili ja askelviite kaytossa (ei nay riveilla)")
     if args.rivit is not None:
         print("rivit: %d kirjoitettu (sarja %s, commit %s)" % (len(ajot), versio["sarja"], commit[:12]))
     if syy:
