@@ -2182,3 +2182,236 @@ class AikarajaTesti(unittest.TestCase):
 
     def test_varaus_kestaa_opus_ajon(self):
         self.assertGreater(ajuri.varaus_vanhenee_s({}), 90 * 60)
+
+
+class KeskenJaanytRebase(Pohja):
+    """Vika 8.12.2026: suunnittelun pull --rebase jai ristiriidassa kesken, ja kaikki kaistat kaatuivat noin neljan tunnin ajan.
+    Oikea add/add-ristiriita: bare-origin, ajurin klooni (self.repo) ja toinen kirjoittaja (self.muu)."""
+    TULOS = f"{ajuri.JONO}/tulokset/2026-12-07-24-x.md"
+    NYT = datetime(2026, 12, 8, 8, 55, tzinfo=timezone.utc)
+
+    def setUp(self):
+        super().setUp()
+        self.muu = self.tmp / "muu"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.muu)], check=True, capture_output=True)
+        git(self.muu, "config", "user.email", "m@m")
+        git(self.muu, "config", "user.name", "m")
+
+    def kirjoita(self, hak, teksti, viesti):
+        p = hak / self.TULOS
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(teksti)
+        git(hak, "add", "-A")
+        git(hak, "commit", "-q", "-m", viesti)
+
+    def ristiriita(self):
+        self.kirjoita(self.repo, "oma\n", "oma tulos")   # ei pushata
+        git(self.muu, "pull", "-q", "--rebase", "origin", "main")
+        self.kirjoita(self.muu, "toinen\n", "toinen tulos")
+        git(self.muu, "push", "-q", "origin", "main")
+
+    def poista_ristiriita(self):
+        git(self.muu, "rm", "-q", self.TULOS)
+        git(self.muu, "commit", "-q", "-m", "poista toinen tulos")
+        git(self.muu, "push", "-q", "origin", "main")
+
+    def jata_kesken(self):
+        """Edellinen ajo kuoli kesken rebasen: ajetaan git suoraan, ohi ajurin."""
+        r = subprocess.run(["git", "-C", str(self.repo), "pull", "-q", "--rebase", "origin", "main"], capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(self.kesken())
+
+    def kesken(self):
+        return any((self.repo / ".git" / n).exists() for n in ("rebase-merge", "rebase-apply"))
+
+    def assertEhja(self):
+        self.assertFalse(self.kesken(), "rebase jai kesken")
+        self.assertEqual(git_ulos(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertEqual(git_ulos(self.repo, "status", "--porcelain"), "")
+        self.assertIn("oma tulos", git_ulos(self.repo, "log", "--format=%s", "main").splitlines())
+        self.assertEqual((self.repo / self.TULOS).read_text(), "oma\n")
+
+    def suorita(self, tulos="r\nTodennettu k\u00e4yt\u00f6ss\u00e4: testi", sivu=None):
+        def f(kom, **kw):
+            if sivu:
+                sivu()
+            return subprocess.CompletedProcess(kom, 0, json.dumps({"subtype": "success", "result": tulos}), "")
+        return f
+
+    def aja(self, **kw):
+        return ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_ITSESUUNNITTELU": "0"}, suorita=self.suorita(**kw))
+
+    SUUNNITELMA = json.dumps({"tehtavat": [{"nimi": "uusi", "sisalto": "# A\nTavoite: yllapito"}], "tonylle": "kysymys"})
+
+    def suunnittele(self, sivu=None):
+        return ajuri.suunnittele(self.repo, self.tmp, {}, self.suorita(self.SUUNNITELMA, sivu), nyt=self.NYT)
+
+    def main(self, *argv):
+        """Paaohjelman kautta; Telegram on korvattu, jottei testi laheta mitaan."""
+        ymp = {"CLAUDEJONO_REPO": str(self.repo), "CLAUDEJONO_TYOHAK": str(self.tmp), "CLAUDEJONO_ITSESUUNNITTELU": "0"}
+        ulos, virhe = io.StringIO(), io.StringIO()
+        with mock.patch.dict("os.environ", ymp), mock.patch("yojono.ajuri.laheta_telegram", lambda *a, **k: None), \
+                mock.patch.object(ajuri, "aivo_arvioija", lambda: None), \
+                contextlib.redirect_stdout(ulos), contextlib.redirect_stderr(virhe):
+            return ajuri.main(list(argv)), ulos.getvalue(), virhe.getvalue()
+
+    # --- suunnittelu (8.12.2026 vika)
+
+    def test_suunnittelun_ristiriita_perutaan_eika_tehtavia_kirjoiteta(self):
+        v = self.suunnittele(sivu=self.ristiriita)
+        self.assertEhja()
+        self.assertIn("ristiriita", v)
+        self.assertFalse(v.startswith("jono"))   # "jono..." kaynnistaisi elonmerkin commitin vanhan tilan paalle
+        self.assertFalse((self.repo / ajuri.JONO / "tehtavat").exists())
+        self.assertFalse((self.repo / ajuri.JONO / ajuri.TONYLLE).exists())
+        self.assertEqual(git_ulos(self.repo, "log", "-1", "--format=%s"), "oma tulos")
+
+    def test_suunnittelun_verkkovirhe_toimii_kuten_ennen(self):
+        v = self.suunnittele(sivu=lambda: git(self.repo, "remote", "set-url", "origin", str(self.tmp / "ei-ole")))
+        self.assertIn("2026-12-08-01-auto-uusi.md", v)
+        self.assertFalse(self.kesken())
+        self.assertIn("itsesuunnittelu", git_ulos(self.repo, "log", "-1", "--format=%s"))
+
+    # --- kaistan alku
+
+    def test_kaistan_alun_ristiriita_nostaa_saman_virheen_ja_perutaan(self):
+        self.ristiriita()
+        with self.assertRaisesRegex(ajuri.JonoVirhe, r"git pull epaonnistui \(1\)"):
+            self.aja()
+        self.assertEhja()
+
+    def test_paaohjelman_ajo_ja_toipuminen(self):
+        self.ristiriita()
+        for _ in range(2):   # toinenkin ajo nakee varsinaisen ristiriidan, ei "unmerged files" -jumia
+            koodi, _ulos, virhe = self.main("ajo")
+            self.assertEqual(koodi, 1)
+            self.assertNotIn("unmerged files", virhe)
+            self.assertEhja()
+        self.poista_ristiriita()
+        koodi, ulos, _virhe = self.main("ajo")
+        self.assertEqual((koodi, ulos.strip()), (0, "jono tyhja"))
+        self.assertEhja()
+        self.assertIn("poista toinen tulos", git_ulos(self.repo, "log", "--format=%s").splitlines())
+
+    def test_paaohjelman_seuraava_perutaan(self):
+        self.ristiriita()
+        koodi, _ulos, virhe = self.main("seuraava")
+        self.assertEqual(koodi, 1)
+        self.assertIn("claude-jono virhe: git pull epaonnistui", virhe)
+        self.assertEhja()
+
+    def test_kaistan_alun_verkkovirhe(self):
+        self.kirjoita(self.repo, "oma\n", "oma tulos")
+        git(self.repo, "remote", "set-url", "origin", str(self.tmp / "ei-ole"))
+        with self.assertRaises(ajuri.JonoVirhe) as cm:
+            self.aja()
+        self.assertIs(type(cm.exception), ajuri.JonoVirhe)   # ei ristiriitavirhe
+        self.assertEhja()
+
+    # --- edellisesta ajosta jaanyt rebase
+
+    def test_vanha_kesken_jaanyt_perutaan_ennen_pullia_ja_kirjataan(self):
+        self.ristiriita()
+        self.jata_kesken()
+        self.poista_ristiriita()
+        koodi, ulos, virhe = self.main("ajo")
+        self.assertEqual((koodi, ulos.strip()), (0, "jono tyhja"))
+        self.assertIn("kesken jaanyt rebase peruttu", virhe)
+        self.assertEhja()
+
+    def test_kesken_jaaneen_rebasen_paalle_tehty_commit_sailyy(self):
+        self.ristiriita()
+        self.jata_kesken()
+        git(self.repo, "reset", "-q")   # kuten julkaise() tekee, kun indeksissa on muuta
+        (self.repo / "irto.md").write_text("irto\n")
+        git(self.repo, "add", "irto.md")
+        git(self.repo, "commit", "-q", "-m", "irtocommit")
+        irto = git_ulos(self.repo, "rev-parse", "HEAD")
+        self.poista_ristiriita()
+        with contextlib.redirect_stderr(io.StringIO()) as virhe:
+            self.assertEqual(self.aja(), "jono tyhja")
+        self.assertEhja()
+        self.assertEqual(git_ulos(self.repo, "for-each-ref", "--format=%(objectname)", "refs/claude-jono/talteen"), irto)
+        self.assertIn("talteen", virhe.getvalue())
+
+    def test_tulos_tallentuu_vaikka_rebase_jai_kesken_ajon_aikana(self):
+        self.lisaa_tehtava("2026-11-03-01-a.md")
+
+        def toinen_kuoli():
+            self.ristiriita()
+            self.jata_kesken()
+        with contextlib.redirect_stderr(io.StringIO()):
+            v = self.aja(sivu=toinen_kuoli)
+        self.assertIn("2026-11-03-01-a.md VALMIS (push epaonnistui)", v)
+        self.assertEhja()
+        self.assertIn("claude-jono: tulos 2026-11-03-01-a.md", git_ulos(self.repo, "log", "--format=%s", "main").splitlines())
+        self.poista_ristiriita()
+        self.assertEqual(self.aja(), "jono tyhja")
+        self.assertEhja()
+
+    def test_toisen_kaistan_kaynnissa_olevaa_rebasea_ei_peruta(self):
+        self.ristiriita()
+        tulos = []
+
+        def toinen():
+            try:
+                self.aja()
+            except ajuri.JonoVirhe as e:
+                tulos.append(e)
+        with ajuri.git_lukko(self.tmp):
+            self.jata_kesken()   # "toinen kaista" on juuri rebasen keskella ja pitaa lukkoa
+            s = threading.Thread(target=toinen)
+            s.start()
+            s.join(0.7)
+            self.assertTrue(s.is_alive())
+            self.assertTrue(self.kesken())
+            git(self.repo, "rebase", "--abort")
+        s.join(60)
+        self.assertEqual(len(tulos), 1)
+        self.assertEhja()
+
+    def test_aikakatkaisu_peruu_rebasen(self):
+        self.ristiriita()
+        aito = ajuri.git
+
+        def hidas(repo, *a, **kw):
+            r = aito(repo, *a, **kw)
+            if a[0] == "pull":
+                raise subprocess.TimeoutExpired("git", 300)
+            return r
+        with mock.patch.object(ajuri, "git", hidas), self.assertRaises(subprocess.TimeoutExpired):
+            self.aja()
+        self.assertEhja()
+
+    # --- korjaaja ja laatu
+
+    def test_korjaajan_alun_ristiriita_perutaan(self):
+        from claudejono import korjaaja
+        self.ristiriita()
+        self.assertIn("ei julkaistu", korjaaja.kasittele("trendit-paiva.service", self.repo, self.tmp, self.tmp / "k" / "tila.json",
+                                                             env={}, keraa=lambda y: "loki", aja=lambda *a: (True, "Syy: x"))[1])
+        self.assertEhja()
+
+    def test_korjaajan_pushin_torma_perutaan(self):
+        from claudejono import korjaaja
+        polku = korjaaja.kirjoita_korjaus(self.repo, "trendit-paiva.service", True, "Syy: x", self.NYT)
+        self.ristiriita()   # kirjoita() committaa myos korjauksen: muutetaan sita viela
+        polku.write_text(polku.read_text() + "lisa\n")
+        self.assertIs(korjaaja.julkaise_korjaus(self.repo, polku), False)
+        self.assertEhja()
+
+    def test_laatu_perutaan(self):
+        from claudejono import laatu
+        self.ristiriita()
+        with mock.patch.dict("os.environ", {"CLAUDEJONO_REPO": str(self.repo), "CLAUDEJONO_TYOHAK": str(self.tmp)}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(laatu.main(["laatu"]), 1)
+        self.assertEhja()
+
+    # --- rakenne
+
+    def test_pull_vain_yhteisen_apufunktion_kautta(self):
+        kansio = Path(ajuri.__file__).resolve().parent
+        osumat = [f"{p.name}:{i}" for p in sorted(kansio.glob("*.py")) if not p.name.startswith("test_")
+                  for i, r in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if '"--rebase"' in r]
+        self.assertEqual(len(osumat), 1, osumat)

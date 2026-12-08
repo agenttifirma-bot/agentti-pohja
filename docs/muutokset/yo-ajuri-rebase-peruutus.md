@@ -1,0 +1,1 @@
+- claudejono: docs-kloonin `pull --rebase` kulkee yhden apufunktion (`pull_rebase`) kautta, joka peruu epäonnistuneen tai edellisestä ajosta kesken jääneen rebasen git-lukon sisällä. Ristiriita ei enää jätä kloonia jumiin (vika 8.12.2026), ja suunnittelu ei kirjoita tehtäviä vanhentuneen tilan päälle.

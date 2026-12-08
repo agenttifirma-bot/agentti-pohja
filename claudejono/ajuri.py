@@ -172,6 +172,10 @@ class JonoVirhe(RuntimeError):
     pass
 
 
+class RebaseRistiriita(JonoVirhe):
+    """pull --rebase paattyi ristiriitaan (rebase on jo peruttu). Viesti on sama kuin muussakin pull-virheessa."""
+
+
 def kelvollinen_nimi(nimi):
     return bool(TEHTAVA_RE.match(nimi))
 
@@ -946,8 +950,57 @@ def kirjoita_tulos(repo, nimi, ok, teksti, nyt=None, tila=None, malli=None):
 def git(repo, *args, check=True):
     r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False, timeout=300)
     if check and r.returncode != 0:
-        raise JonoVirhe(f"git {args[0]} epaonnistui ({r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
+        raise JonoVirhe(_git_virhe(args[0], r))
     return r
+
+
+def _git_virhe(komento, r):
+    return f"git {komento} epaonnistui ({r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}"
+
+
+def rebase_kesken(repo):
+    r = git(repo, "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply", check=False)
+    return r.returncode == 0 and any((Path(repo) / p).exists() for p in r.stdout.splitlines())
+
+
+TALTEEN = "refs/claude-jono/talteen"
+
+
+def peru_vanha_rebase(repo):
+    """Peruu aiemmasta ajosta kesken jaaneen rebasen (esim. prosessi kuoli). Vain git-lukon sisalla: kaikki ajurin rebaset
+    tehdaan samassa lukossa, joten tassa nahty rebase ei ole kenenkaan kaynnissa. Kesken olevan rebasen paalle tehdyt
+    commitit eivat ole missaan haarassa, joten HEAD tallennetaan ensin viitteeseen TALTEEN/<sha>. True = peruttiin."""
+    with git_lukko(Path(repo).parent):
+        if not rebase_kesken(repo):
+            return False
+        # Uusi = ei loydy mistaan haarasta eika etahaarasta (rebasen aikana oma haara osoittaa viela vanhaan karkeensa).
+        talteen = ""
+        if git(repo, "rev-list", "-1", "HEAD", "--not", "--branches", "--remotes").stdout.strip():
+            sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+            git(repo, "update-ref", f"{TALTEEN}/{sha}", sha)
+            talteen = f", irralliset commitit talteen: {TALTEEN}/{sha}"
+        ok = git(repo, "rebase", "--abort", check=False).returncode == 0
+        print(f"claude-jono: edellisesta ajosta kesken jaanyt rebase {'peruttu' if ok else 'jai: peruminen epaonnistui'}{talteen}",
+              file=sys.stderr, flush=True)
+        return ok
+
+
+def pull_rebase(repo, check=True):
+    """Ainoa tapa ajaa `pull --rebase` docs-kloonissa: klooni ei jaa kesken (vika 8.12.2026, jono seisoi nelja tuntia).
+    Ristiriidassa rebase perutaan, paikalliset commitit sailyvat eika kumpaakaan puolta valita. check=True nostaa JonoVirheen
+    (ristiriidassa RebaseRistiriita), check=False palauttaa gitin tuloksen. Ottaa git-lukon itse (sisakkain uudelleenkaytettava)."""
+    with git_lukko(Path(repo).parent):
+        peru_vanha_rebase(repo)
+        ristiriita = False
+        try:
+            r = git(repo, "pull", "-q", "--rebase", "origin", "main", check=False)
+        finally:   # myos aikakatkaisussa
+            if rebase_kesken(repo):
+                ristiriita = True
+                git(repo, "rebase", "--abort", check=False)
+        if check and r.returncode != 0:
+            raise (RebaseRistiriita if ristiriita else JonoVirhe)(_git_virhe("pull", r))
+        return r
 
 
 AUTO_MAX_PAIVA = 60     # Tonyn paatos A1008 18.11.2026: itse keksittyja tehtavia enintaan 60 / vrk (30.10.: 6 -> 30, 18.11.: 30 -> 60; koodi on laki)
@@ -1121,8 +1174,7 @@ def _tyonna(repo):
     for _ in range(3):
         if git(repo, "push", "-q", "origin", "HEAD", check=False).returncode == 0:
             return True
-        if git(repo, "pull", "-q", "--rebase", "origin", "main", check=False).returncode != 0:
-            git(repo, "rebase", "--abort", check=False)
+        pull_rebase(repo, check=False)
     return False
 
 
@@ -1522,7 +1574,12 @@ def suunnittele(repo, tyohak, env, suorita, laheta=None, nyt=None, kaista=1, hae
         return "jono tyhja (suunnittelu ei tuottanut kelvollista JSONia)"
     with git_lukko(Path(repo).parent):   # kirjoitukset ja julkaisu yhden lukon sisalla: toisen kaistan pull --rebase ei nae puolivalmista tyopuuta
         polut = []
-        git(repo, "pull", "-q", "--rebase", "origin", "main", check=False)   # nae muiden samaan aikaan lisaamat tehtavat ennen vertailua
+        try:
+            pull_rebase(repo)   # nae muiden samaan aikaan lisaamat tehtavat ennen vertailua
+        except RebaseRistiriita:   # tila on vanhentunut eika pushaus onnistuisi: ei uusia tehtavia sen paalle
+            return "claude-jono: suunnittelu keskeytetty (docs-repon ristiriita, tehtavia ei kirjoitettu)"
+        except JonoVirhe:
+            pass   # esim. verkkovirhe: jatketaan paikallisella tilalla
         nro = seuraava_numero(repo, pvm)
         # Porttitarkistin (Tonyn linjaus 2.11.): julkaisu, raha, oikeudet, katot, ajastukset ja uusi suunta Tonylle, ei jonoon.
         hyvaksytyt, sunnuntai, _hylatyt_portti = silmukka.suodata(suunn["tehtavat"])
@@ -1805,7 +1862,7 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
     # Hylkaystulosten julkaisu (commit + push) tehdaan viela taman lukon sisalla (lukko on sisakkain uudelleenkaytettava):
     # muuten toisen kaistan pull --rebase voisi lomittua kirjoitetun tuloksen ja sen commitin valiin (PR #295, tarkastus).
     with git_lukko(tila) as odotus, _hylkayksen_julkaisu(repo, hylatyt):
-        git(repo, "pull", "-q", "--rebase", "origin", "main")
+        pull_rebase(repo)
         hylkaa_ilman_nykytilaa(repo, laheta)
         varoita_kelvottomista(repo, tila, laheta)   # muuten vaarin nimetty tehtava jaa jonoon nakymatta
         if env.get("CLAUDEJONO_ITSESUUNNITTELU", "1") == "1" and env.get("CLAUDEJONO_TOISTUVAT") == "1":
@@ -1889,6 +1946,7 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
                 kirjaa_kaistaloki(tila, kaista, "tehtava", t.name, False, kesto, teksti, getattr(r, "stdout", "") or "", None, odotus, malli=m.tunniste)
                 return f"claude-jono: {t.name} KAYTTORAJA, kaistat tauolla {tauko // 60} min{leima}"
         with git_lukko(tila) as odotus2:
+            peru_vanha_rebase(repo)   # ennen kirjoituksia: peruminen palauttaisi muutetut tiedostot, ja commit jaisi irralleen haarasta
             # Todennusportti koskee Claude-reitin tyota (koodi, PR:t); OpenRouter-rutiini (tiivistelmat, luokittelu) ei tuota todennusrivia.
             tila_nimi = "KESKEN" if ok and m.reitti == "claude" and (not on_todennettu(teksti) or ilmoittaa_kesken(teksti)) else ("VALMIS" if ok else "EPAONNISTUI")
             ohitetut = []
@@ -1928,8 +1986,8 @@ def main(argv=None):
     tyohak = Path(os.environ.get("CLAUDEJONO_TYOHAK", "/opt/agentscope"))
     if a.komento == "seuraava":
         try:
-            git(repo, "pull", "-q", "--rebase", "origin", "main")
-        except JonoVirhe as virhe:
+            pull_rebase(repo)
+        except (JonoVirhe, OSError) as virhe:   # OSError: git-lukkoa ei saa avata (vaara kayttaja)
             print(f"claude-jono virhe: {virhe}", file=sys.stderr)
             return 1
         t = seuraava_tehtava(repo)
