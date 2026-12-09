@@ -258,7 +258,7 @@ def main(argv=None):
     except Exception:
         laheta_telegram = None
     try:
-        ajuri.git(repo, "pull", "-q", "--rebase", "origin", "main")
+        ajuri.pull_rebase(repo)
         print(laatuotos(repo, tyohak, dict(os.environ), laheta=laheta_telegram, pvm=a.pvm))
     except Exception as virhe:
         print(f"laatuotos virhe: {type(virhe).__name__}", file=sys.stderr)

@@ -163,7 +163,7 @@ def julkaise_korjaus(repo, polku):
     for _ in range(3):
         if ajuri.git(repo, "push", "-q", "origin", "HEAD", check=False).returncode == 0:
             return True
-        ajuri.git(repo, "pull", "-q", "--rebase", "origin", "main", check=False)
+        ajuri.pull_rebase(repo, check=False)
     return False
 
 
@@ -235,8 +235,8 @@ def kasittele(yksikko, repo, tyohak, tila_polku, env=None, nyt_epoch=None, keraa
         lukko = ota_lukko(Path(repo).parent / "lukko")
         if lukko is None:
             raise KorjaajaVirhe("repon lukko varattu")
-        with lukko:
-            ajuri.git(repo, "pull", "-q", "--rebase", "origin", "main")
+        with lukko, ajuri.git_lukko(Path(repo).parent):   # kaistat kayttavat git-lukkoa, eivat enaa repo.parent/lukko-tiedostoa
+            ajuri.pull_rebase(repo)
             polku = kirjoita_korjaus(repo, yksikko, ok, teksti, nyt)
             julkaistu = julkaise_korjaus(repo, polku)
     except (ajuri.JonoVirhe, KorjaajaVirhe) as virhe:
