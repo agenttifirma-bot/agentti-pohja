@@ -22,15 +22,27 @@ from zoneinfo import ZoneInfo
 import collectors
 import config
 import llm
-import paluukoodi
 import posti
 import profiili
 import proposals
 import render
 import send
 
-OK, VIRHE, LAHETETTY_ILMAN_LUKKOA = paluukoodi.OK, paluukoodi.VIRHE, paluukoodi.LAHETETTY_ILMAN_LUKKOA  # yksi lahde
-KULUKATTO, KAYTTOVIRHE = 2, 64
+try:                        # tuotantokopioon kopioidaan tiedostot kasin: puuttuva paluukoodi.py ei saa estaa lahetysta
+    import paluukoodi as _paluukoodi_moduuli
+except ImportError:
+    _paluukoodi_moduuli = None
+
+OK, VIRHE, KULUKATTO, LAHETETTY_ILMAN_LUKKOA, KAYTTOVIRHE = 0, 1, 2, 3, 64   # testi vertaa paluukoodi.py:n arvoihin
+
+
+def _paluukoodi(koodit, lahetetty, ilman_lukkoa, err=None):
+    """Poistumiskoodi viestin toimituksen jalkeen. Ilman paluukoodi.py:ta kaytetaan vanhaa saantoa: koodit -> 1."""
+    if _paluukoodi_moduuli is None:
+        if koodit and not ilman_lukkoa:
+            print("VAROITUS: paluukoodi.py puuttuu, kaytetaan vanhaa saantoa (virhekoodit -> 1)", file=err or sys.stderr)
+        return LAHETETTY_ILMAN_LUKKOA if ilman_lukkoa else (VIRHE if koodit else OK)
+    return _paluukoodi_moduuli.paluukoodi(koodit, lahetetty=lahetetty, ilman_lukkoa=ilman_lukkoa)
 
 _SUODATIN = (
     (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer [suodatettu]"),
@@ -206,7 +218,7 @@ def ajo(kayta_llm=False, laheta=False, *, env=None, nyt=None, polut=None, http_l
         koodeja_ennen = len(koodit)
         ilman_lukkoa = _toimita(viesti, laheta, asetukset, http_send, arkisto, aika, viive, koodit, ulos, err)
         toimitettu = laheta and len(koodit) == koodeja_ennen      # _toimita lisaa koodin aina, kun lahetys epaonnistuu
-        return viimeistele(paluukoodi.paluukoodi(koodit, lahetetty=toimitettu, ilman_lukkoa=ilman_lukkoa))
+        return viimeistele(_paluukoodi(koodit, toimitettu, ilman_lukkoa, err))
     except Exception as e:
         koodit.append("odottamaton_" + type(e).__name__)
         print(f"Ajo epaonnistui: {type(e).__name__}", file=err)
