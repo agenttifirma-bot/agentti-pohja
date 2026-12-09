@@ -1,0 +1,1 @@
+- paivakatsaus: run.py palauttaa koodin 0, kun viesti lähti ja virhekoodit koskevat vain sisältöä (collector_virhe, profiili_virhe, ehdotukset_virhe, llm_*); päätös uudessa moduulissa paluukoodi.py. Toimitus-, lukko-, odottamaton- ja tuntemattomat koodit antavat edelleen 1, jotta paivakatsaus.service ei näy turhaan epäonnistuneena.

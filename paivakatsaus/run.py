@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import collectors
 import config
 import llm
+import paluukoodi
 import posti
 import profiili
 import proposals
@@ -202,7 +203,7 @@ def ajo(kayta_llm=False, laheta=False, *, env=None, nyt=None, polut=None, http_l
                                 virhe=render.virherivit(koodit, kaytto))
         vaihe = "laheta" if laheta else "tulosta"
         ilman_lukkoa = _toimita(viesti, laheta, asetukset, http_send, arkisto, aika, viive, koodit, ulos, err)
-        return viimeistele(LAHETETTY_ILMAN_LUKKOA if ilman_lukkoa else (VIRHE if koodit else OK))
+        return viimeistele(paluukoodi.paluukoodi(koodit, lahetetty=laheta, ilman_lukkoa=ilman_lukkoa))
     except Exception as e:
         koodit.append("odottamaton_" + type(e).__name__)
         print(f"Ajo epaonnistui: {type(e).__name__}", file=err)
