@@ -29,7 +29,8 @@ import proposals
 import render
 import send
 
-OK, VIRHE, KULUKATTO, LAHETETTY_ILMAN_LUKKOA, KAYTTOVIRHE = 0, 1, 2, 3, 64
+OK, VIRHE, LAHETETTY_ILMAN_LUKKOA = paluukoodi.OK, paluukoodi.VIRHE, paluukoodi.LAHETETTY_ILMAN_LUKKOA  # yksi lahde
+KULUKATTO, KAYTTOVIRHE = 2, 64
 
 _SUODATIN = (
     (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer [suodatettu]"),
@@ -202,8 +203,10 @@ def ajo(kayta_llm=False, laheta=False, *, env=None, nyt=None, polut=None, http_l
         viesti = render.renderoi(tulos, lahteet, kulu, paiva, ehdotukset_numeroin=ehdotukset, postivaroitus=posti_ei_lukuoikeutta,
                                 virhe=render.virherivit(koodit, kaytto))
         vaihe = "laheta" if laheta else "tulosta"
+        koodeja_ennen = len(koodit)
         ilman_lukkoa = _toimita(viesti, laheta, asetukset, http_send, arkisto, aika, viive, koodit, ulos, err)
-        return viimeistele(paluukoodi.paluukoodi(koodit, lahetetty=laheta, ilman_lukkoa=ilman_lukkoa))
+        toimitettu = laheta and len(koodit) == koodeja_ennen      # _toimita lisaa koodin aina, kun lahetys epaonnistuu
+        return viimeistele(paluukoodi.paluukoodi(koodit, lahetetty=toimitettu, ilman_lukkoa=ilman_lukkoa))
     except Exception as e:
         koodit.append("odottamaton_" + type(e).__name__)
         print(f"Ajo epaonnistui: {type(e).__name__}", file=err)
