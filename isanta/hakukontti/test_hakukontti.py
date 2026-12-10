@@ -72,6 +72,7 @@ class PohjaTesti(unittest.TestCase):
         self.assertIn('oif "lo" meta skuid "aivo-haku" tcp dport { 8888, 9050 } accept', rivit)
         self.assertIn('oif "lo" meta skuid "_apt" tcp dport 9050 accept', rivit)
         self.assertIn('iifname "eth0" ip saddr $CT122 tcp dport 8890 ct state new accept', rivit)
+        self.assertIn('iifname "eth0" ip saddr $CT126 tcp dport 8891 ct state new accept', rivit)
         # Sovelluskayttajilla ei ole yhtaan muuta sallivaa saantoa.
         for kayttaja in ("searxng", "aivo-haku", "_apt"):
             omat = [r for r in rivit if 'skuid "%s"' % kayttaja in r]
@@ -79,9 +80,9 @@ class PohjaTesti(unittest.TestCase):
             self.assertTrue(omat[0].startswith('oif "lo"'), omat[0])
         # Nimipalvelua ei sallita kenellekaan.
         self.assertNotRegex(teksti, r"dport\s+(\{[^}]*\b53\b|53\b)")
-        # eth0:aan sallitaan vain vastaukset kontille 122 ja ytimen WireGuard-liikenne VPN-palvelimelle.
+        # eth0:aan sallitaan vain vastaukset kontille 122 ja 126 seka ytimen WireGuard-liikenne VPN-palvelimelle.
         ulos = [r for r in rivit if 'oifname "eth0"' in r and r.endswith("accept")]
-        self.assertEqual(ulos, [VASTAUS_122, WG_ULOS])
+        self.assertEqual(ulos, [VASTAUS_122, VASTAUS_126, WG_ULOS])
         # debian-tor: vain TCP ja vain wg0:n kautta. Ainoa UDP-sallinta on WireGuard (merkitty ytimen soketti).
         self.assertEqual([r for r in rivit if 'skuid "debian-tor"' in r], [TOR_ULOS])
         self.assertIn("meta l4proto tcp", TOR_ULOS)
@@ -92,6 +93,18 @@ class PohjaTesti(unittest.TestCase):
         # Mikaan sallinta ei kayta wg0:aa muille kuin debian-torille.
         self.assertEqual([r for r in output if "wg0" in r and r.endswith("accept")], [TOR_ULOS])
         self.assertIn('include "/etc/nftables.d/hakukontti-osoitteet.nft"', rivit)
+
+    def test_sisaan_vain_kontit_omiin_portteihinsa(self):
+        # A1284: kontti 126 (OpenClaw) vain porttiin 8891, kontti 122 (Aivo) vain porttiin 8890. Ei muita sallintoja
+        # eth0:sta sisaan (avattujen yhteyksien sallinta on yleinen).
+        rivit = aktiiviset(lue("nftables.conf"))
+        alku = rivit.index("chain input {")
+        sisaan = rivit[alku + 1:rivit.index("}", alku)]
+        self.assertEqual([r for r in sisaan if r.startswith('iifname "eth0"')],
+                         ['iifname "eth0" ip saddr $CT122 tcp dport 8890 ct state new accept',
+                          'iifname "eth0" ip saddr $CT126 tcp dport 8891 ct state new accept'])
+        self.assertEqual([r for r in sisaan if r.endswith("accept") and not r.startswith(("iifname", "icmpv6"))],
+                         ['iif "lo" accept', "ct state established,related accept"])
 
     def test_systemd_yksikko(self):
         s = lue("searxng.service")
@@ -120,6 +133,8 @@ def ip4(a, b, c, d):
 
 
 VASTAUS_122 = 'oifname "eth0" ip daddr $CT122 tcp sport 8890 ct state established accept'
+# OpenClaw-kontti 126 (A1284): vain vastaukset hakuvalittajan OpenClaw-instanssin portista 8891.
+VASTAUS_126 = 'oifname "eth0" ip daddr $CT126 tcp sport 8891 ct state established accept'
 # Tor tarvitsee vain TCP:n: UDP (myos portti 53) ei saa paasta ulos debian-torinakaan (tarkastus 26.11.2026).
 # Tor kulkee WireGuard-VPN:n (wg0) sisalla (A1119): debian-tor ei paase eth0:aan lainkaan.
 TOR_ULOS = 'meta skuid "debian-tor" oifname "wg0" meta l4proto tcp accept'
@@ -189,11 +204,11 @@ class YksityisetEstoTesti(unittest.TestCase):
         for esto in ESTOT:
             self.assertIn(esto, self.output)
         ensimmainen = min(self.output.index(e) for e in ESTOT)
-        # Ennen estoja sallitaan vain silmukka, IPv6-naapurinhaku ja vastaukset kontille 122 portista 8890.
+        # Ennen estoja sallitaan vain silmukka, IPv6-naapurinhaku ja vastaukset kontille 122 (8890) ja 126 (8891).
         for r in self.output[:ensimmainen]:
             if not r.endswith("accept"):
                 continue
-            self.assertTrue(r.startswith('oif "lo" ') or r.startswith("icmpv6 type {") or r == VASTAUS_122, r)
+            self.assertTrue(r.startswith('oif "lo" ') or r.startswith("icmpv6 type {") or r in (VASTAUS_122, VASTAUS_126), r)
         naapuri = [r for r in self.output[:ensimmainen] if r.startswith("icmpv6 type {")]
         self.assertEqual(len(naapuri), 1)
         tyypit = {t.strip() for t in naapuri[0][len("icmpv6 type {"):naapuri[0].index("}")].split(",")}
@@ -221,6 +236,12 @@ class YksityisetEstoTesti(unittest.TestCase):
         self.assertEqual(poikkeus, [VASTAUS_122])
         self.assertIn("ct state established", VASTAUS_122)
         self.assertNotIn("new", VASTAUS_122)
+
+    def test_kontille_126_vain_vastaus_portista_8891(self):
+        self.assertEqual([r for r in self.output if "$CT126" in r], [VASTAUS_126])
+        self.assertIn("ct state established", VASTAUS_126)
+        self.assertNotIn("new", VASTAUS_126)
+        self.assertNotIn("related", VASTAUS_126)
 
     def test_tor_ei_salli_sisaisia_osoitteita(self):
         rivit = aktiiviset(lue("torrc"))
@@ -272,7 +293,8 @@ class NftSyntaksiTesti(unittest.TestCase):
         with tempfile.TemporaryDirectory() as hak:
             osoitteet = os.path.join(hak, "osoitteet.nft")
             with open(osoitteet, "w", encoding="utf-8") as f:
-                f.write("define CT122 = 198.51.100.7\ndefine LAHIVERKOT4 = { 203.0.113.0/24 }\n"
+                f.write("define CT122 = 198.51.100.7\ndefine CT126 = 198.51.100.8\n"
+                        "define LAHIVERKOT4 = { 203.0.113.0/24 }\n"
                         "define WG_PALVELIN = 192.0.2.10\ndefine WG_PORTTI = 51820\n")
             teksti = teksti.replace("/etc/nftables.d/hakukontti-osoitteet.nft", osoitteet)
             for i, kayttaja in enumerate(("searxng", "aivo-haku", "_apt", "debian-tor", "root")):

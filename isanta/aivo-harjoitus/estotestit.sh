@@ -519,6 +519,19 @@ hakuverkon_vika() {  # silta ulossilta
     'input type filter hook input priority filter; policy accept;'
     "input iifname $s counter drop"
   )
+  # OpenClaw-kontti (A1284, valinnainen): jos taulussa on portin 8891 rivit, pohjaan lisataan tasan kaksi rivia omille
+  # paikoilleen: sallinta OpenClaw-sillalta vain porttiin 8891 ja vastaukset vain siita portista. OpenClaw-silta ei saa
+  # olla sisa- eika ulossilta.
+  if grep -q $'^forward\t.* tcp [ds]port 8891 ' <<<"$r"; then
+    local o='"[A-Za-z0-9_.-]{1,15}"'
+    POHJA=("${POHJA[@]:0:3}"
+      "forward iifname $o oifname $s ip saddr $ip ip daddr $ip tcp dport 8891 ct state new accept"
+      "${POHJA[@]:3:5}"
+      "forward iifname $s oifname $o ip saddr $ip ip daddr $ip tcp sport 8891 ct state established accept"
+      "${POHJA[@]:8}")
+    x=$(sed -nE 's/^forward\tiifname "([^"]*)" oifname .* tcp dport 8891 .*/\1/p; s/^forward\tiifname [^ ]+ oifname "([^"]*)" .* tcp sport 8891 .*/\1/p' <<<"$r")
+    if grep -qxF -e "$1" -e "$2" <<<"$x"; then echo "eroaa-pohjasta(openclaw-silta)"; return 0; fi
+  fi
   x=$(vertaa_pohjaan "$r")
   if [ -n "$x" ]; then echo "$x"; return 0; fi
   x=$(puuttuva_alue "$r" "ip daddr" " counter drop")

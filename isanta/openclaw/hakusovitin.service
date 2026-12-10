@@ -1,0 +1,52 @@
+# Hakusovitin OpenClaw-kontissa 126 (pohja, A1284). Asennus: /etc/systemd/system/hakusovitin.service.
+# Ohje: docs/openclaw-haku.md. Koodi: /usr/local/lib/hakusovitin/hakusovitin.py (root:root 0644).
+# Kuuntelee vain silmukkaosoitetta 127.0.0.1:8899 (OpenClaw'n SearXNG-lisaosan baseUrl) ja valittaa haut hakukontin
+# hakuvalittajan OpenClaw-instanssiin (portti 8891) Bearer-avaimella. Avain: /etc/hakusovitin/avain
+# (0640 root:hakusovitin); OpenClaw'n kayttaja ei voi lukea sita. Hakuvalittajan osoite: /etc/hakusovitin/osoite.env
+# (HAKUSOVITIN_VALITTAJA=http://IP:8891), kirjoitetaan asennuksessa komennoilla; repossa ei ole osoitteita.
+# Lokiin vain tila, virhekoodi, kesto ja tulosten maara: ei hakusanoja, ei URL-osoitteita, ei avainta.
+# Kaynnistystarkistus (ExecStartPre) avaa avaimen samalla funktiolla ja samoin liputuksin kuin palvelu.
+# Kontin 122 opit (virheloki 25.11.2026): ei PrivateTmp-asetusta (tmpfs sticky-bitilla kaatuu
+# kayttajanimiavaruuden kontissa; palvelu ei kirjoita tiedostoja) eika IPAddressDeny-asetusta (cgroup-BPF ei ole
+# varmasti kaytossa kontissa); osoiterajaus on koodissa (vain 127.0.0.1 sisaan, vain yksityinen IP ulos).
+[Unit]
+Description=Hakusovitin (OpenClaw-kontti, SearXNG-muoto -> hakukontin hakuvalittaja, vain 127.0.0.1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hakusovitin
+Group=hakusovitin
+EnvironmentFile=/etc/hakusovitin/osoite.env
+ExecStartPre=/usr/bin/python3 -I /usr/local/lib/hakusovitin/hakusovitin.py --kuuntele 127.0.0.1:8899 --valittaja ${HAKUSOVITIN_VALITTAJA} --tarkista
+ExecStart=/usr/bin/python3 -I /usr/local/lib/hakusovitin/hakusovitin.py --kuuntele 127.0.0.1:8899 --valittaja ${HAKUSOVITIN_VALITTAJA}
+Restart=on-failure
+RestartSec=10
+UMask=0077
+MemoryMax=100M
+TasksMax=32
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
