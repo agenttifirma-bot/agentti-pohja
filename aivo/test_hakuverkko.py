@@ -39,7 +39,7 @@ class HakuPohja(Pohja):
                               kysy_yks=lambda muisti, historia, ohjeet: self.vastaus,
                               vartija_kysy=self._vartija, **lisa)
         self.srv = chat.kaynnista(LOOP, 0, self.tila)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.ev = self.kirjaudu()
 
     def _vartija(self, viestit):

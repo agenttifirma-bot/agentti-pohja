@@ -222,7 +222,7 @@ class KanariaTesti(unittest.TestCase):
                              ehdotukset=str(yp["ehdotukset"]), kysy_yks=kysy_yks)
         cls.srv = chat.kaynnista("127.0.0.1", 0, cls.tila)
         cls.portti = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

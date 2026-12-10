@@ -65,7 +65,7 @@ class Pohja(unittest.TestCase):
                               yks_tiivistelmat=str(self.yks / "tiivistelmat"),
                               kysy_yks=lambda muisti, historia, ohjeet: "Keksitty vastaus.")
         self.srv = chat.kaynnista(ip(127, 0, 0, 1), 0, self.tila)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.ev = self.kirjaudu()
 
     def tearDown(self):

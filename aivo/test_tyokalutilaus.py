@@ -184,7 +184,7 @@ class AvaaIssueTesti(unittest.TestCase):
             def log_message(self, *a):
                 pass
         palvelin = http.server.HTTPServer(("127.0.0.1", 0), K)
-        threading.Thread(target=palvelin.serve_forever, daemon=True).start()
+        threading.Thread(target=palvelin.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(palvelin.server_close)
         self.addCleanup(palvelin.shutdown)
         with self.assertRaises(YksityinenVirhe) as k:

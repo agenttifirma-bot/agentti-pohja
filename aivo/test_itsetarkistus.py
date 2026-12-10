@@ -431,7 +431,7 @@ class Palvelin(unittest.TestCase):
                               roolit="tarkastaja:%s" % M2, **kw)
         srv = chat.kaynnista("127.0.0.1", 0, self.tila)
         self.addCleanup(srv.server_close)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(srv.shutdown)
         self.portti = srv.server_address[1]
         c = http.client.HTTPConnection("127.0.0.1", self.portti, timeout=10)

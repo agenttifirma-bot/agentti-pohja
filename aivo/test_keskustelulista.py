@@ -263,7 +263,7 @@ class AvausMalliTesti(unittest.TestCase):
                               ydinohjeet=str(r / "yks" / "ydin"), ehdotukset=str(r / "yks" / "ehd"),
                               taustapaa="openrouter", or_mallit=[self.MUU, self.SENS])
         self.srv = chat.kaynnista(ip(127, 0, 0, 1), 0, self.tila)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.srv.shutdown()

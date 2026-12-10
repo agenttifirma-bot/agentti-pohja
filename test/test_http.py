@@ -47,7 +47,7 @@ class HttpTesti(unittest.TestCase):
     def setUpClass(cls):
         cls.palvelin = http.server.HTTPServer(("127.0.0.1", 0), Kasittelija)
         cls.osoite = "http://127.0.0.1:%d" % cls.palvelin.server_port
-        threading.Thread(target=cls.palvelin.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.palvelin.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

@@ -319,7 +319,7 @@ class KehoteTesti(unittest.TestCase):
     @classmethod
     def _palvelin(cls, tila):
         srv = chat.kaynnista("127.0.0.1", 0, tila)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         if not hasattr(cls, "palvelimet"):
             cls.palvelimet = []
         cls.palvelimet.append(srv)

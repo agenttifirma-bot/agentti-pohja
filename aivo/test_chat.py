@@ -356,7 +356,7 @@ class PalveluTesti(unittest.TestCase):
                              kysy=kysy, julkaise=julkaise)
         cls.srv = chat.kaynnista(ip(127, 0, 0, 1), 0, cls.tila)
         cls.portti = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -406,7 +406,7 @@ class PalveluTesti(unittest.TestCase):
     def test_vaara_salasana_ja_lukitus(self):
         tila = chat.Tila(salasana_apu.tiiviste(SAL), self.tmp.name, self.tmp.name, [TS])
         srv = chat.kaynnista(ip(127, 0, 0, 1), 0, tila)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         try:
             def yrita(sal):
                 c = http.client.HTTPConnection(ip(127, 0, 0, 1), srv.server_address[1], timeout=10)
@@ -546,7 +546,7 @@ class ChatPalveluPohja(unittest.TestCase):
                              ydinohjeet=str(r / "yks" / "ydin"), ehdotukset=str(r / "yks" / "ehd"), kysy_yks=kysy_yks)
         cls.srv = chat.kaynnista(ip(127, 0, 0, 1), 0, cls.tila)
         cls.portti = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

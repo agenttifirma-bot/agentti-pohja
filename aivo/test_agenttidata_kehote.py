@@ -225,7 +225,7 @@ class ChatTesti(Pohja):
                          ydinohjeet=str(r / "yks" / "ydin"), ehdotukset=str(r / "yks" / "ehd"), kysy_yks=kysy_yks,
                          agenttidata=agenttidata)
         srv = chat.kaynnista("127.0.0.1", 0, tila)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
         self.portti = srv.server_address[1]
 
