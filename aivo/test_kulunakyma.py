@@ -181,7 +181,7 @@ class KulutReittiTesti(unittest.TestCase):
         cls.tila.kulut_kerroin = chat.lue_kulukerroin("0.9")
         cls.srv = chat.kaynnista(ip(127, 0, 0, 1), 0, cls.tila)
         cls.portti = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

@@ -177,7 +177,7 @@ class HttpTesti(unittest.TestCase):
         cls.llm = FakeLLM("Moi maailma")
         cls.srv = portti.luo_palvelin(tee_portti(tee_hakemisto(), cls.llm), "127.0.0.1", 0)
         cls.url = "http://127.0.0.1:%d" % cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -497,7 +497,7 @@ def raaka(srv, teksti):
 class PalvelinTesti(unittest.TestCase):
     def kaynnista(self, p):
         srv = portti.luo_palvelin(p, "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
         return srv
 
@@ -709,7 +709,7 @@ class HttpLuentaTesti(unittest.TestCase):
     def setUp(self):
         self.srv = portti.luo_palvelin(tee_portti(tee_hakemisto(), FakeLLM("Moi")), "127.0.0.1", 0)
         self.osoite = ("127.0.0.1", self.srv.server_address[1])
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def tearDown(self):
         self.srv.shutdown()

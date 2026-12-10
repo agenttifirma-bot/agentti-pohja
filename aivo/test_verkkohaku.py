@@ -298,7 +298,7 @@ class KuljetinTesti(Tmp):
         self.srv = ThreadingHTTPServer((LOOP, 0), _Kasittelija)
         self.srv.pyynnot = []
         self.srv.vastaus = (200, {"tulokset": TULOKSET}, {})
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
         self.avain = self.d / "avain"
@@ -558,7 +558,7 @@ class ChatHakuTesti(Pohja):
                               ydinohjeet=str(self.ydin), ehdotukset=str(r / "yks" / "ehd"),
                               kysy_yks=self._kysy_yks, vartija_kysy=self._vartija, haku_jono=str(self.jono))
         self.srv = chat.kaynnista(LOOP, 0, self.tila)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.ev = self.kirjaudu()
         self.ohjeet = []
 

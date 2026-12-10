@@ -1,0 +1,1 @@
+- testit: testien HTTP-palvelimet ajetaan serve_forever(poll_interval=0.05), jolloin jokainen shutdown() odottaa enintaan 0,05 s eika 0,5 s. Vain testikoodi muuttui, tarkistukset ennallaan; koko sarja nopeutui, jotta yojonon ja pushin aikaraja ei taytu.

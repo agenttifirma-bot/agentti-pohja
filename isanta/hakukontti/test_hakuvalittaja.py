@@ -350,7 +350,7 @@ class Pohja(unittest.TestCase):
         Web.searxng_ohjaus = False
         self.web = ThreadingHTTPServer(("127.0.0.1", 0), Web)
         self.web.daemon_threads = True
-        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        threading.Thread(target=self.web.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.socks = ValeSocks(self.web.server_address, estetyt={"estetty.esimerkki.fi"})
         self.tor = ValeTor(self.tmp.name)
         self.loki = io.StringIO()
@@ -360,7 +360,7 @@ class Pohja(unittest.TestCase):
                                       **self.valittaja_lisa)
         self.palvelin = hv.Palvelin(("127.0.0.1", 0), hv.tee_kasittelija(self.valittaja), {"127.0.0.1"},
                                     kirjaa=self.valittaja.kirjaa)
-        threading.Thread(target=self.palvelin.serve_forever, daemon=True).start()
+        threading.Thread(target=self.palvelin.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.osoite = "http://127.0.0.1:%d" % self.palvelin.server_address[1]
         self.avaaja = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -702,7 +702,7 @@ class OikeaTls(Pohja):
         self.tls = ThreadingHTTPServer(("127.0.0.1", 0), Web)
         self.tls.daemon_threads = True
         self.tls.socket = konteksti.wrap_socket(self.tls.socket, server_side=True)
-        threading.Thread(target=self.tls.serve_forever, daemon=True).start()
+        threading.Thread(target=self.tls.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.socks.kohde = self.tls.server_address
 
     def tearDown(self):
@@ -812,7 +812,7 @@ class Asiakasrajaus(Pohja):
 
     def uusi_palvelin(self, sallitut):
         p = hv.Palvelin(("127.0.0.1", 0), hv.tee_kasittelija(self.valittaja), sallitut, kirjaa=self.valittaja.kirjaa)
-        threading.Thread(target=p.serve_forever, daemon=True).start()
+        threading.Thread(target=p.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(p.server_close)
         self.addCleanup(p.shutdown)
         return p

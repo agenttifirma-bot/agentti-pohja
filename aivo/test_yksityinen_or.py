@@ -307,7 +307,7 @@ class TyokalutilaTesti(Pohja):
                          taustapaa="openrouter", or_malli=MALLI, or_avain=str(self.avain), or_kulutila=str(self.kulut))
         srv = chat.kaynnista("127.0.0.1", 0, tila)
         self.addCleanup(srv.server_close)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(srv.shutdown)
         portti = srv.server_address[1]
 
@@ -341,7 +341,7 @@ class TyokalutilaTesti(Pohja):
                          taustapaa="openrouter", or_malli=MALLI, or_avain=str(self.avain), or_kulutila=str(self.kulut))
         srv = chat.kaynnista("127.0.0.1", 0, tila)
         self.addCleanup(srv.server_close)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(srv.shutdown)
         portti = srv.server_address[1]
         c = http.client.HTTPConnection("127.0.0.1", portti, timeout=10)
@@ -386,7 +386,7 @@ class ValintaTekstiTesti(unittest.TestCase):
                 self.assertEqual(tila.taustapaa, tp)
                 srv = chat.kaynnista("127.0.0.1", 0, tila)
                 self.addCleanup(srv.server_close)
-                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
                 self.addCleanup(srv.shutdown)
                 portti = srv.server_address[1]
                 c = http.client.HTTPConnection("127.0.0.1", portti, timeout=10)

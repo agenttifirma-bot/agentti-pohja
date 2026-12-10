@@ -181,7 +181,7 @@ class _Palvelin(http.server.BaseHTTPRequestHandler):
 class HttpPostTesti(unittest.TestCase):
     def setUp(self):
         self.srv = http.server.HTTPServer(("127.0.0.1", 0), _Palvelin)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
         self.url = "http://127.0.0.1:%d/x" % self.srv.server_address[1]

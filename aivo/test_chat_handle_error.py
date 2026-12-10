@@ -25,7 +25,7 @@ class HandleErrorTesti(unittest.TestCase):
         srv = chat.kaynnista(OSOITE, 0, Myrkkytila())
         self.assertIsInstance(srv, chat.AivoPalvelin)
         portti = srv.server_address[1]
-        saie = threading.Thread(target=srv.serve_forever, daemon=True)
+        saie = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         virta = io.StringIO()
         with redirect_stderr(virta):
             saie.start()

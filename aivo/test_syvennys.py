@@ -34,7 +34,7 @@ class SyvennysPohja(Pohja):
         self.jono = r / "tyot"
         self.tila = self.tee_tila(r, tausta_jono=str(self.jono), tausta_paivaraja=self.paivaraja)
         self.srv = chat.kaynnista(LOOP, 0, self.tila)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.ev = self.kirjaudu()
 
     def tee_tila(self, r, **lisa):

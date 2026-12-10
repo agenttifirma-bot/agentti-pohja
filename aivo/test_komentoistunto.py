@@ -330,7 +330,7 @@ class TestOikeaValittaja(Pohja):
         self.valittaja = kv.Valittaja(TUNNUS, kaynnista, self.nollaus, self.tila, loki=self.loki)
         self.palvelin = kv.Palvelin(("127.0.0.1", 0), kv.tee_kasittelija(self.valittaja), {"127.0.0.1"},
                                     kirjaa=self.valittaja.kirjaa)
-        self.saie = threading.Thread(target=self.palvelin.serve_forever, daemon=True)
+        self.saie = threading.Thread(target=self.palvelin.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.saie.start()
         self.osoite = "http://127.0.0.1:%d" % self.palvelin.server_address[1]
 

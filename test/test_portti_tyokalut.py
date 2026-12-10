@@ -271,7 +271,7 @@ class StreamTesti(unittest.TestCase):
         s = Skripti(kutsu("hae_netista", {"kysely": "mcp spec"}), teksti("Loppu"))
         d, p = portti_tyokaluilla(s, hae_netista_f=haku_ok)
         srv = portti.luo_palvelin(p, "127.0.0.1", 0)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         try:
             r = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % srv.server_address[1],
                                        data=json.dumps({"model": "tutkija", "stream": True, "messages": VIESTI}).encode(),
