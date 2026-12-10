@@ -44,7 +44,7 @@ class Jasennys(unittest.TestCase):
 
 class SuunnitteluKehote(unittest.TestCase):
     """suunnittelu.md ei saa ohjata luomaan tehtavia, joiden Tavoite-arvon ajuri hylkaa (PR #376)."""
-    POHJA = "<portfolio | ansainta | Aivo | yllapito>"
+    POHJA = "<portfolio | ansainta | Aivo | yllapito | openclaw>"
 
     def setUp(self):
         self.teksti = ajuri.SUUNNITTELU.read_text(encoding="utf-8")
@@ -69,6 +69,15 @@ class SuunnitteluKehote(unittest.TestCase):
                 self.assertIsNotNone(tavoite.normalisoi(sana), sana)
 
 
+    def test_painopiste_openclaw_eika_uusia_aivo_tehtavia(self):
+        # A1274/A1279: itsesuunnittelu ehdottaa OpenClaw-, yllapito- ja koulutukitehtavia, ei uusia Aivo-tehtavia
+        kohdat = re.findall(r"ehdota vain ([^.(]*?)tehtavia", self.teksti)
+        self.assertTrue(any("OpenClaw" in k for k in kohdat), kohdat)
+        self.assertFalse(any("Aivo" in k for k in kohdat), kohdat)
+        self.assertIn("Ala ehdota uusia Aivo-tehtavia", self.teksti)
+        self.assertIn("Tavoite: openclaw", self.teksti)
+
+
 class Kaistat(unittest.TestCase):
     def setUp(self):
         self.h = tempfile.mkdtemp()
@@ -88,11 +97,11 @@ class Kaistat(unittest.TestCase):
 
     # --- A1061 (22.11.2026): kaistat 1-2 ottavat ensin Aivon, sitten yllapidon ---
     def test_kaistan_jarjestys_kaikki_kaistat_2_3_4_kaistan_tilassa(self):
-        A, Y, P, N = tavoite.AIVO, tavoite.YLLAPITO, tavoite.PORTFOLIO, tavoite.ANSAINTA
-        odotettu = {
-            2: {1: (P, Y, N, A), 2: (N, Y, P, A), 3: (P, Y, N, A), 4: (P, Y, N, A)},
-            3: {1: (A, Y, P, N), 2: (A, Y, P, N), 3: (A,), 4: (P, Y, N)},
-            4: {1: (A, Y, P, N), 2: (A, Y, P, N), 3: (A,), 4: (A,)},
+        A, Y, P, N, O = tavoite.AIVO, tavoite.YLLAPITO, tavoite.PORTFOLIO, tavoite.ANSAINTA, tavoite.OPENCLAW
+        odotettu = {   # A1279 (10.12.2026): OpenClaw Aivon paikalla ja sen edella kaikilla kaistamaarilla
+            2: {1: (P, Y, N, O, A), 2: (N, Y, P, O, A), 3: (P, Y, N, O, A), 4: (P, Y, N, O, A)},
+            3: {1: (O, A, Y, P, N), 2: (O, A, Y, P, N), 3: (O, A), 4: (P, Y, N)},
+            4: {1: (O, A, Y, P, N), 2: (O, A, Y, P, N), 3: (O, A), 4: (O, A)},
         }
         for kaistoja, kaistat in odotettu.items():
             for kaista, jarj in kaistat.items():
@@ -100,7 +109,7 @@ class Kaistat(unittest.TestCase):
         # kaista 3 ilman Aivo-tehtavia: vain yllapito (ennallaan); kaista 4 nelikaistatilassa: vain Aivo
         for kaistoja in (3, 4):
             self.assertEqual(tavoite.kaistan_jarjestys(3, kaistoja, False), (Y,))
-        self.assertEqual(tavoite.kaistan_jarjestys(4, 4, False), (A,))
+        self.assertEqual(tavoite.kaistan_jarjestys(4, 4, False), (O, A))
 
     def test_kaistat_1_2_aivo_ensin_sitten_yllapito_kolmen_ja_neljan_kaistan_tilassa(self):
         for kaistoja in (3, 4):
@@ -169,6 +178,90 @@ class Kaistat(unittest.TestCase):
         self.assertTrue(tavoite.kirjaa_hylkays(t, "a.md", "syy"))
         self.assertFalse(tavoite.kirjaa_hylkays(t, "a.md", "syy"))
         self.assertEqual(len((Path(t) / tavoite.HYLKAYSLOKI).read_text().splitlines()), 1)
+
+
+class OpenClaw(unittest.TestCase):
+    """A1274/A1279 (Tony 10.12.2026: "Kaikki jutut Openclawiin"): tavoitearvo openclaw ja kaistajarjestys."""
+
+    def setUp(self):
+        self.h = tempfile.mkdtemp()
+        self.ts = {}
+        for i, t in enumerate(("portfolio", "ansainta", "aivo", "yllapito", "openclaw"), 1):
+            self.ts[t] = kirj(self.h, f"2026-12-10-0{i}-{t}.md", f"Tavoite: {t}\n")
+        self.kaikki = [(p, None) for p in self.ts.values()]
+
+    def nimet(self, kaista, kaistoja, odottavat=None):
+        return [p.name.split("-", 4)[-1][:-3] for p in tavoite.valitse(self.kaikki if odottavat is None else odottavat, kaista, kaistoja)]
+
+    def test_arvot_hyvaksytaan(self):
+        for rivi in ("openclaw", "OpenClaw", "OpenClaw-koe", "openclaw koe", "OPENCLAW."):
+            self.assertEqual(tavoite.tavoite_tekstista(f"# T\nTavoite: {rivi}\n"), "openclaw", rivi)
+            self.assertEqual(tavoite.hylkaysperuste(f"Tavoite: {rivi}\n"), "", rivi)
+        self.assertIn(tavoite.OPENCLAW, tavoite.TAVOITTEET)
+        self.assertEqual(tavoite.NAYTTONIMI[tavoite.OPENCLAW], "OpenClaw")
+
+    def test_vaarat_muodot_hylataan(self):
+        for rivi in ("open claw", "openclaw-x", "OpenClaw ja Aivo", "claw"):
+            self.assertIsNone(tavoite.tavoite_tekstista(f"Tavoite: {rivi}\n"), rivi)
+
+    def test_hylkaysperuste_luettelee_openclawn(self):
+        for teksti in ("ei rivia", "Tavoite: rahaa\n"):
+            self.assertIn("openclaw", tavoite.hylkaysperuste(teksti))
+
+    def test_luokittele_uusi_tehtava(self):
+        self.assertEqual(tavoite.luokittele(self.ts["openclaw"]), ("openclaw", ""))
+
+    def test_openclaw_ennen_aivoa_kaikilla_kaistamaarilla(self):
+        for kaistoja in (1, 2, 3, 4):
+            for kaista in range(1, kaistoja + 1):
+                n = self.nimet(kaista, kaistoja)
+                self.assertIn("openclaw", n, (kaista, kaistoja))
+                self.assertLess(n.index("openclaw"), n.index("aivo"), (kaista, kaistoja))
+
+    def test_kaistat_1_2_openclaw_ensin(self):
+        for kaistoja in (3, 4):
+            for k in (1, 2):
+                self.assertEqual(self.nimet(k, kaistoja), ["openclaw", "aivo", "yllapito", "portfolio", "ansainta"], (k, kaistoja))
+
+    def test_kaistat_3_4_ottavat_openclawn_ilman_aivoa(self):
+        ilman_aivoa = [x for x in self.kaikki if "aivo" not in x[0].name]
+        self.assertEqual(self.nimet(3, 3, ilman_aivoa), ["openclaw"])
+        self.assertEqual(self.nimet(3, 4, ilman_aivoa), ["openclaw"])
+        self.assertEqual(self.nimet(4, 4, ilman_aivoa), ["openclaw"])
+        self.assertEqual(self.nimet(4, 4), ["openclaw", "aivo"])
+
+    def test_kaista3_yllapito_kun_ei_openclawta_eika_aivoa(self):
+        muut = [x for x in self.kaikki if "aivo" not in x[0].name and "openclaw" not in x[0].name]
+        self.assertEqual(self.nimet(3, 3, muut), ["yllapito"])
+        self.assertEqual(self.nimet(4, 4, muut), [])
+
+    def test_kaistalle4_kiinnitetty_openclaw_pysyy_kaistalla4(self):
+        pin = [(self.ts["openclaw"], 4), (self.ts["portfolio"], 4)]
+        self.assertEqual(self.nimet(4, 4, pin), ["openclaw"])
+        self.assertEqual(self.nimet(1, 4, pin), ["portfolio"])
+
+    def test_alle_kolme_kaistaa_openclaw_aivon_paikalla(self):
+        self.assertEqual(self.nimet(1, 2), ["portfolio", "yllapito", "ansainta", "openclaw", "aivo"])
+        self.assertEqual(self.nimet(2, 2), ["ansainta", "yllapito", "portfolio", "openclaw", "aivo"])
+
+    def test_aivo_opus_saanto_sailyy_openclaw_noudattaa_malli_rivia(self):
+        from claudejono import malli
+        self.assertEqual(malli.valitse("x.md", "Tavoite: Aivo\nMalli: sonnet\n").lahde, "aivo-opus")
+        self.assertNotEqual(malli.valitse("x.md", "Tavoite: openclaw\nMalli: sonnet\n").lahde, "aivo-opus")
+
+    def test_ajurin_viestit_luettelevat_openclawn(self):
+        self.assertIn("openclaw", ajuri.AIVO_KEHOTE)
+        self.assertIn("openclaw", tavoite.SALLITUT_RIVI)
+
+    def test_hylkaystulos_korjausohje_luettelee_openclawn(self):
+        repo = Path(tempfile.mkdtemp()) / "docs"
+        teht = repo / "claude-jono" / "tehtavat"
+        teht.mkdir(parents=True)
+        (repo / "claude-jono" / "tulokset").mkdir()
+        p = kirj(teht, "2026-12-10-01-x.md", "Tavoite: rahaa\n")
+        ajuri.kirjaa_hylkaystulos(repo, repo.parent, p, tavoite.hylkaysperuste("Tavoite: rahaa\n"), [])
+        teksti = (repo / "claude-jono" / "tulokset" / p.name).read_text(encoding="utf-8")
+        self.assertIn("Tavoite: " + tavoite.SALLITUT_RIVI, teksti)
 
 
 class AjuriValinta(unittest.TestCase):

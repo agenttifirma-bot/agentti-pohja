@@ -1,15 +1,18 @@
 """Tehtavien tavoitesidonta, kaistaosuudet ja jalkimittari (Tonyn paatokset A839-A840, 7.11.2026).
 
-Jokainen uusi tehtava nimeaa kompassin tavoitteen riviilla `Tavoite: <portfolio | ansainta | Aivo | yllapito>`
-(hyvaksytaan myos `TO-paikka/portfolio`). Ilman rivia tehtavaa ei aloiteta; ajuri kirjaa hylkayksen (ei kaatumista).
+Jokainen uusi tehtava nimeaa kompassin tavoitteen riviilla `Tavoite: <portfolio | ansainta | Aivo | yllapito | openclaw>`
+(hyvaksytaan myos `TO-paikka/portfolio` ja `OpenClaw-koe`). Ilman rivia tehtavaa ei aloiteta; ajuri kirjaa hylkayksen (ei kaatumista).
 Rivi on dataa: vain tama suljettu lista kelpaa.
 
+OpenClaw (Tonyn paatokset A1274 ja A1279, 10.12.2026: "Kaikki jutut Openclawiin"; Aivo on tauolla): OpenClaw-tehtavat
+ovat kaistajarjestyksessa Aivon paikalla ja sen edella kaikilla kaistamaarilla. Aivo-tehtavat toimivat edelleen.
+
 Kaistaosuudet (koodissa):
-- kaista 4 (kun kaistoja on 4; A991): vain Aivo-tehtavat. Jos Aivo-tehtavia ei ole, kaista odottaa eika ota mitaan muuta.
-- kaista 3 (kun kaistoja on vahintaan 3): vain Aivo-tehtavat; jos Aivo-tehtavia ei ole, vain yllapito.
-- kaistat 1-2 (kun kaistoja on vahintaan 3; Tonyn paatos A1061, 22.11.2026): Aivo, sitten yllapito, sitten portfolio,
-  sitten ansainta. Aivo-tehtavat eivat siis jonota yhden kaistan takana.
-- alle 3 kaistaa: kaista 1 portfolio, yllapito, ansainta, Aivo; kaista 2 ansainta, yllapito, portfolio, Aivo.
+- kaista 4 (kun kaistoja on 4; A991): vain OpenClaw- ja Aivo-tehtavat. Jos niita ei ole, kaista odottaa eika ota mitaan muuta.
+- kaista 3 (kun kaistoja on vahintaan 3): vain OpenClaw ja Aivo; jos kumpaakaan ei ole, vain yllapito.
+- kaistat 1-2 (kun kaistoja on vahintaan 3; Tonyn paatos A1061, 22.11.2026): OpenClaw, Aivo, sitten yllapito, sitten
+  portfolio, sitten ansainta. Naiden tehtavat eivat siis jonota yhden kaistan takana.
+- alle 3 kaistaa: kaista 1 portfolio, yllapito, ansainta, OpenClaw, Aivo; kaista 2 ansainta, yllapito, portfolio, OpenClaw, Aivo.
 Tama ei muuta kulukattoja, oikeuksia eika polkurajoja.
 """
 import json
@@ -20,9 +23,12 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-PORTFOLIO, ANSAINTA, AIVO, YLLAPITO = "portfolio", "ansainta", "aivo", "yllapito"
-TAVOITTEET = (PORTFOLIO, ANSAINTA, AIVO, YLLAPITO)
-NAYTTONIMI = {PORTFOLIO: "TO-paikka/portfolio", ANSAINTA: "ansainta", AIVO: "Aivo", YLLAPITO: "yll\u00e4pito"}
+PORTFOLIO, ANSAINTA, AIVO, YLLAPITO, OPENCLAW = "portfolio", "ansainta", "aivo", "yllapito", "openclaw"
+TAVOITTEET = (PORTFOLIO, ANSAINTA, AIVO, YLLAPITO, OPENCLAW)
+NAYTTONIMI = {PORTFOLIO: "TO-paikka/portfolio", ANSAINTA: "ansainta", AIVO: "Aivo", YLLAPITO: "yll\u00e4pito", OPENCLAW: "OpenClaw"}
+SALLITUT_TEKSTI = "portfolio, ansainta, Aivo, yllapito, openclaw"   # hylkaysviestit ja ajurin korjausohje
+SALLITUT_RIVI = "portfolio|ansainta|Aivo|yllapito|openclaw"
+ETUKAISTA = (OPENCLAW, AIVO)   # kaistat 3-4 ja kaistojen 1-2 karki (A1061 + A1279: OpenClaw Aivon paikalla ja edella)
 
 # Pakollisuus alkaa tasta paivasta (tiedostonimen paivays). Vanhat jonossa odottavat tehtavat ajetaan ilman rivia
 # vapaina yllapitotehtavina, jotta jono ei jumiudu muutoksen yhdistamiseen.
@@ -43,6 +49,8 @@ def normalisoi(arvo):
     a = _ascii(arvo).rstrip(".")
     if a in ("portfolio", "to-paikka", "to-paikka/portfolio", "to paikka/portfolio"):
         return PORTFOLIO
+    if a in ("openclaw", "openclaw-koe", "openclaw koe"):
+        return OPENCLAW
     return a if a in (ANSAINTA, AIVO, YLLAPITO) else None
 
 
@@ -57,7 +65,7 @@ def hylkaysperuste(teksti):
     m = TAVOITERIVI_RE.search((teksti or "")[:LUKU_MAX])
     if m and normalisoi(m.group(1)):
         return ""
-    sallitut = "portfolio, ansainta, Aivo, yllapito"
+    sallitut = SALLITUT_TEKSTI
     if not m:
         return f"Tavoite-rivi puuttuu (rivi muotoa `Tavoite: <arvo>`; sallitut: {sallitut})"
     rivinro = (teksti or "")[:m.start()].count("\n") + 1
@@ -94,17 +102,18 @@ def luokittele(polku):
 
 
 def kaistan_jarjestys(kaista, kaistoja, aivo_odottaa):
-    """Tavoitteet etusijajarjestyksessa kaistalle; tavoite, jota listassa ei ole, jaa tekematta talla kaistalla."""
+    """Tavoitteet etusijajarjestyksessa kaistalle; tavoite, jota listassa ei ole, jaa tekematta talla kaistalla.
+    aivo_odottaa = jonossa on OpenClaw- tai Aivo-tehtava (ETUKAISTA)."""
     if kaistoja >= 3:
         if kaista == 4 and kaistoja >= 4:
-            return (AIVO,)   # Aivo-kaista: ei koskaan muuta, vaikka Aivo-jono olisi tyhja
+            return ETUKAISTA   # OpenClaw/Aivo-kaista: ei koskaan muuta, vaikka jono olisi tyhja
         if kaista == 3:
-            return (AIVO,) if aivo_odottaa else (YLLAPITO,)
+            return ETUKAISTA if aivo_odottaa else (YLLAPITO,)
         if kaista in (1, 2):
-            return (AIVO, YLLAPITO, PORTFOLIO, ANSAINTA)   # A1061: Aivo ensin, sitten yllapito
+            return (*ETUKAISTA, YLLAPITO, PORTFOLIO, ANSAINTA)   # A1061 + A1279: OpenClaw, Aivo, sitten yllapito
         return (PORTFOLIO, YLLAPITO, ANSAINTA)   # kaista 4 ilman nelikaistatilaa (tarkista_kaista hylkaa sen); ennallaan
-    # Alle 3 kaistaa: ei Aivo-rajausta. Kaista 2 suosii ansaintaa, muut portfoliota.
-    muut = (ANSAINTA, YLLAPITO, PORTFOLIO, AIVO) if kaista == 2 else (PORTFOLIO, YLLAPITO, ANSAINTA, AIVO)
+    # Alle 3 kaistaa: ei Aivo-rajausta. Kaista 2 suosii ansaintaa, muut portfoliota. OpenClaw Aivon paikalla ja edella.
+    muut = (ANSAINTA, YLLAPITO, PORTFOLIO, *ETUKAISTA) if kaista == 2 else (PORTFOLIO, YLLAPITO, ANSAINTA, *ETUKAISTA)
     return muut
 
 
@@ -120,10 +129,10 @@ def valitse(odottavat, kaista, kaistoja, ohitettu=None):
             if ohitettu and (pin is None or pin == kaista):
                 ohitettu(p, peruste)
             continue
-        if kaistoja >= 4 and pin == 4 and tav != AIVO:
-            pin = None   # Aivo-kaista ei ota muuta; kiinnitys ei saa jattaa tehtavaa ilman ottajaa
+        if kaistoja >= 4 and pin == 4 and tav not in ETUKAISTA:
+            pin = None   # kaista 4 ottaa vain OpenClaw/Aivo; kiinnitys ei saa jattaa tehtavaa ilman ottajaa
         luokat.append((p, pin, tav))
-    aivo_odottaa = any(t == AIVO for _, _, t in luokat)
+    aivo_odottaa = any(t in ETUKAISTA for _, _, t in luokat)
     jarj = kaistan_jarjestys(kaista, kaistoja, aivo_odottaa)
     ulos = [p for p, pin, _ in luokat if pin == kaista]
     for tav in jarj:
