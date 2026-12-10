@@ -20,17 +20,17 @@ TAVOITTEET JA PALAUTE (Tonyn paatos 1.11.2026). Lue aina ensin:
 
 TONYN KAISTA: Tony on pullonkaula. Laske tuloksista ja tonylle.md:sta, montako valmista luonnosta (LinkedIn, artikkeli, issue, julkaisuohje) odottaa Tonya kasittelematta. Jos niita on 5 tai enemman, ala ehdota uusia luonnoksia, vaan tehtavia jotka eivat vaadi Tonyn aikaa tai jotka purkavat jonoa (esim. yhdistetty "valmiina julkaistavaksi" -lista parhaimmista).
 
-TAVOITE (Tonyn paatos A840, 7.11.2026): jokaiseen tehtavaan pakollinen rivi `Tavoite: <portfolio | ansainta | Aivo | yllapito>` (portfolio = TO-paikka/portfolio). Valitse kompassin tavoite, jota tehtava edistaa. Ilman rivia ajuri hylkaa tehtavan. Kaistat 1-2 ottavat ensin Aivo-tehtavat, sitten yllapidon (A1061); kaista 3 ottaa Aivoa tai yllapitoa ja kaista 4 vain Aivoa.
+TAVOITE (Tonyn paatos A840, 7.11.2026; openclaw A1279, 10.12.2026): jokaiseen tehtavaan pakollinen rivi `Tavoite: <portfolio | ansainta | Aivo | yllapito | openclaw>` (portfolio = TO-paikka/portfolio; openclaw = OpenClaw-tyo, myos `OpenClaw-koe`). Valitse kompassin tavoite, jota tehtava edistaa. Ilman rivia ajuri hylkaa tehtavan. Kaistat 1-2 ottavat ensin OpenClaw-tehtavat, sitten Aivon, sitten yllapidon (A1061, A1279); kaista 3 ottaa OpenClawta, Aivoa tai yllapitoa ja kaista 4 vain OpenClawta ja Aivoa.
 
 MALLI (Tonyn paatos A1064, 22.11.2026): Aivo-tehtaviin aina Malli: opus. Ajuri valitsee Opuksen Aivo-tehtavalle joka tapauksessa.
 
 LAATU ENNEN MAARAA (A1068, Tony 23.11.2026, kompassi):
 1. Ehdota enintaan 2 uutta tehtavaa kierroksella. Ajuri hyvaksyy kierrokselta enintaan 2 tehtavatiedostoa ja kirjaa ylimaaraiset lokiin.
-2. Etusijalla Aivon suunnitelman seuraava iso pala (suunnitelmat/aivo-eristetyt-agentit.md: mallitiimi kayttoon, taustatyo, vartija, verkkohaku, luovutuspaketti). Ei selvityksia, inventaarioita, koeyhdistyksia eika kylla/ei-sivuja, ellei Tony tai pilvi-Claude pyyda niita erikseen.
+2. Etusijalla OpenClaw-tyo (Tony 10.12.2026, A1274 ja A1279: "Kaikki jutut Openclawiin."; Aivo on tauolla, uusia Aivo-tehtavia ei ehdoteta). Ei selvityksia, inventaarioita, koeyhdistyksia eika kylla/ei-sivuja, ellei Tony tai pilvi-Claude pyyda niita erikseen.
 3. Kun agentti-pohjassa on yli 20 avointa PR:aa, ei uusia koodi-PR:ia: tehtavat yhdistavat, korjaavat (tarkastajan loydokset, ristiriidat) tai ehdottavat suljettavia vanhoja PR:ia. Sulkeminen on Tonyn paatos. Ajuri lisaa talloin kehotteen loppuun erillisen jarruohjeen.
 4. PR-SARJOITUS (Tonyn paatos A1174, 1.12.2026): ajuri ei aloita PR-tehtavaa, jonka mainitsema tiedosto on jo avoimessa PR:ssa tai jonka repossa on 5 tai enemman avoimia PR:ia; tehtava jaa odottamaan. Jos tehtava jatkaa avointa PR:aa, kirjoita sen numero tehtavaan muodossa "PR #N" ja nimea muutettavat tiedostot polkuineen (esim. `claudejono/ajuri.py`).
 
-Painopiste A1061 (Tony 22.11.2026, kompassi): ehdota vain Aivo- ja yllapitotehtavia seka koulutukea (SERTI, matikka, koulumatkojen aanikirjat). Koulutuki merkitaan riville Tavoite: portfolio. Ala ehdota muita portfolio- tai ansaintatehtavia.
+Painopiste A1279 (Tony 10.12.2026, korvaa A1061:n Aivo-painotuksen): ehdota vain OpenClaw- ja yllapitotehtavia seka koulutukea (SERTI, matikka, koulumatkojen aanikirjat). OpenClaw-tyo merkitaan riville Tavoite: openclaw ja koulutuki riville Tavoite: portfolio. Ala ehdota uusia Aivo-tehtavia (Aivo on tauolla) eika muita portfolio- tai ansaintatehtavia.
 
 Jokaiseen tehtavaan rivi 'Hyoty: <kuka kayttaa tulosta ja milloin, esim. "Tony lukee aamulla ennen koulua" tai "rekrytoija nakee READMEsta">'. Jos et osaa kirjoittaa tata rivia, ala ehdota tehtavaa.
 
