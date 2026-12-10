@@ -22,7 +22,7 @@ Lukko estää kaksi ajoa yhtä aikaa.
     python3 -B -m yojono ajo     # ajaa jonon
     python3 -B -m yojono tila    # tulostaa tila.json:n
 
-Ympäristö: `YOJONO_PERUS` (oletus `/var/lib/yojono`), `YOJONO_KATSELMOI` (oletus `/opt/yojono/katselmoi.sh`).
+Ympäristö: `YOJONO_PERUS` (oletus `/var/lib/yojono`). Tehtäväskriptien oletuspolut ovat `ajuri.py`:n vieressä (`yojono/katselmoi.sh`, `ideoi.sh`, `kehitys.sh`, `tarkkailu.sh`), joten `isanta/paivita-ajurit.sh` päivittää ne samalla kuin ajurin. Ympäristömuuttujat `YOJONO_KATSELMOI`, `YOJONO_IDEOI`, `YOJONO_KEHITYS` ja `YOJONO_TARKKAILU` ohittavat oletuksen. Aiemmat oletukset `/opt/yojono/*.sh` olivat käsin tehtyjä kopioita, joita päivitys ei koskenut.
 
 Katselmointi on rajattu muutoksiin (`rajaus.py`, kutsuu `katselmoi.sh`): katselmoija saa vain `git diff` edellisen onnistuneen katselmoinnin jälkeen ja muuttuneiden tiedostojen listan. Pohja on `<perus>/rajaus/<repo>.commit` (kirjoitetaan vain ehjän raportin jälkeen: claude ei palauttanut virhettä, raportti alkaa mallin `# `-otsikolla ja on vähintään 200 tavua; vajaa raportti ei siirrä pohjaa, joten seuraava ajo katselmoi samat muutokset uudelleen), sen puuttuessa viimeisimmän ehjän raportin `<pvm>-<repo>.md` päivä ja sen puuttuessa viimeiset 7 päivää. Jos diff on yli 150 000 tavua, mukaan otetaan suurimmat tiedostomuutokset rajan sisään ja raportin alkuun kirjataan, mitä jäi pois. Jos muutoksia ei ole, claudea ei kutsuta (kulu 0). Budjetti ei muutu. `katselmoi.sh` tarvitsee `YOJONO_AJURI`-hakemiston (oletus `/opt/yojono-ajuri`), jossa `yojono/rajaus.py` on; päivitä ajuri ennen skriptikopiota.
 

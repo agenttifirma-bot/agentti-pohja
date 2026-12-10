@@ -1,4 +1,4 @@
-# kehitys-tehtävä: skriptin vaatimukset (`/opt/yojono/kehitys.sh`)
+# kehitys-tehtävä: skriptin vaatimukset (`yojono/kehitys.sh`, ajurin vieressä)
 
 Ajuri kutsuu `kehitys.sh <repo> <budjetti> <aihe>` (aihe: `readme`, `testit` tai `riippuvuudet`). Skripti elää palvelimella, koska se käyttää
 CT115:n avainta ja asetuksia; tässä on sen sopimus. Pohjana `katselmoi.sh`.

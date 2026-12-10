@@ -25,17 +25,21 @@ from agentti import pr_kutsu
 from agentti.pr_kutsu import REPOT as PR_REPOT
 
 OLETUS_PERUS = "/var/lib/yojono"
-OLETUS_KATSELMOI = "/opt/yojono/katselmoi.sh"
+# Skriptien oletuspolut ovat taman tiedoston vieressa (sama kopio kuin ajuri: isanta/paivita-ajurit.sh paivittaa ne yhdessa).
+# Ennen oletus oli /opt/yojono/*.sh: kasin tehdyt kopiot, joita paivitys ei koskenut, joten yhdistetyt korjaukset eivat tulleet kayttoon.
+# Ymparistomuuttuja (YOJONO_KATSELMOI jne.) ohittaa oletuksen.
+SKRIPTIHAKEMISTO = Path(__file__).resolve().parent
+OLETUS_KATSELMOI = str(SKRIPTIHAKEMISTO / "katselmoi.sh")
 # Tehtavatyyppi -> (ymparistomuuttuja, oletuspolku) skriptille. Skripti kutsutaan `<skripti> <repo> <budjetti>` ja se tuottaa
 # raportit hakemistoon <perus>/raportit/: katselmointi `<pvm>-<repo>.json|md`, muut `<pvm>-<tyyppi>-<repo>.json|md`.
 SKRIPTIT = {
     "katselmointi": ("YOJONO_KATSELMOI", OLETUS_KATSELMOI),
-    "ideointi": ("YOJONO_IDEOI", "/opt/yojono/ideoi.sh"),
+    "ideointi": ("YOJONO_IDEOI", str(SKRIPTIHAKEMISTO / "ideoi.sh")),
     # kehitys: muuttaa koodia haarassa `yo/...` ja avaa PR:n (agentti/pr_kutsu.py); kutsu `<skripti> <repo> <budjetti> <aihe>`
-    "kehitys": ("YOJONO_KEHITYS", "/opt/yojono/kehitys.sh"),
+    "kehitys": ("YOJONO_KEHITYS", str(SKRIPTIHAKEMISTO / "kehitys.sh")),
     # tarkkailu: vain luku. Agentti lukee tilannekuvan (GitHub, yojono, kulut, palvelin) ja kirjoittaa jarjestetyn ehdotusraportin;
     # `teema` = rooli (+ valinnainen tarkennus). Kutsu `<skripti> <repo> <budjetti>`.
-    "tarkkailu": ("YOJONO_TARKKAILU", "/opt/yojono/tarkkailu.sh"),
+    "tarkkailu": ("YOJONO_TARKKAILU", str(SKRIPTIHAKEMISTO / "tarkkailu.sh")),
 }
 TARKKAILU_ROOLIT = ("infra", "automaatio", "laatu", "kasvu")
 KEHITYS_AIHEET = ("readme", "testit", "riippuvuudet", "ominaisuus")  # ominaisuus vaatii `teema`n (mita toteutetaan)

@@ -1,0 +1,1 @@
+- yojono: tehtäväskriptien oletuspolut (katselmoi, ideoi, kehitys, tarkkailu) osoittavat nyt ajuri.py:n viereen eivätkä käsin tehtyihin /opt/yojono-kopioihin, joten paivita-ajurit.sh tuo yhdistetyt skriptikorjaukset (esim. kehitysskriptin todennusrivi) käyttöön; ympäristömuuttujat ohittavat oletuksen kuten ennen.

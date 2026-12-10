@@ -1696,6 +1696,47 @@ class MainTarkkaTesti(Pohja):
             p.assert_called_once_with(str(self.perus))
 
 
+class SkriptipolkuTesti(unittest.TestCase):
+    """Oletusskriptit ovat ajuri.py:n vieressa (paivita-ajurit.sh paivittaa ne), eivat kasin tehdyissa /opt/yojono-kopioissa."""
+    MUUTTUJAT = {nimi: muuttuja for nimi, (muuttuja, _) in ajuri.SKRIPTIT.items()}
+
+    def _mainin_skriptit(self, ymparisto):
+        """Ajaa main(["kuiva"]) ja palauttaa aja():lle annetun skripti-sanakirjan (ei oikeaa jonoa, verkkoa eika skripteja)."""
+        siivottu = {k: v for k, v in os.environ.items() if k not in self.MUUTTUJAT.values()}
+        siivottu.update(ymparisto)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, siivottu, clear=True), \
+                mock.patch.dict(os.environ, {"YOJONO_PERUS": d}), \
+                mock.patch.object(ajuri, "aja", return_value="") as aja, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ajuri.main(["kuiva"]), 0)
+        return aja.call_args[0][1]
+
+    def test_oletuspolut_ovat_ajurin_vieressa_ja_olemassa(self):
+        hakemisto = Path(ajuri.__file__).resolve().parent
+        skriptit = self._mainin_skriptit({})
+        self.assertEqual(set(skriptit), {"katselmointi", "ideointi", "kehitys", "tarkkailu"})
+        for tyyppi, polku in skriptit.items():
+            with self.subTest(tyyppi=tyyppi):
+                self.assertEqual(Path(polku).parent, hakemisto)
+                self.assertTrue(os.path.isfile(polku), polku)
+                self.assertNotIn("/opt/yojono/", polku)
+        self.assertTrue((hakemisto / "osaraportti.py").is_file())   # kehitys.sh ja katselmoi.sh kayttavat sita vierestaan
+
+    def test_ymparistomuuttuja_ohittaa_oletuksen(self):
+        ymparisto = {muuttuja: f"/tmp/ohitus-{nimi}.sh" for nimi, muuttuja in self.MUUTTUJAT.items()}
+        self.assertEqual(set(ymparisto), {"YOJONO_KATSELMOI", "YOJONO_IDEOI", "YOJONO_KEHITYS", "YOJONO_TARKKAILU"})
+        skriptit = self._mainin_skriptit(ymparisto)
+        for nimi, muuttuja in self.MUUTTUJAT.items():
+            self.assertEqual(skriptit[nimi], ymparisto[muuttuja])
+        # yksi ohitus ei vaikuta muihin
+        skriptit = self._mainin_skriptit({"YOJONO_KEHITYS": "/tmp/k.sh"})
+        self.assertEqual(skriptit["kehitys"], "/tmp/k.sh")
+        self.assertEqual(skriptit["katselmointi"], ajuri.OLETUS_KATSELMOI)
+
+    def test_oletuskehitysskripti_muodostaa_todennusrivin(self):
+        teksti = Path(ajuri.SKRIPTIT["kehitys"][1]).read_text(encoding="utf-8")
+        self.assertRegex(teksti, r'TODENNUS="Todennettu kaytossa: ')
+
+
 class PalvelunYmparistoEiVuodaTesti(unittest.TestCase):
     """Yojono ajaa taman sarjan palvelun ymparistossa (YOJONO_PEILAA, YOJONO_LOKI asetettu): testit eivat saa kayttaa niita."""
     def test_ajo_ei_kaynnista_palvelun_peilausta(self):
