@@ -488,7 +488,7 @@ class MittausTesti(unittest.TestCase):
         }
         cls.palvelin = http.server.HTTPServer(("127.0.0.1", 0), Valepalvelin)
         cls.osoite = "http://127.0.0.1:%d" % cls.palvelin.server_address[1]
-        cls.saie = threading.Thread(target=cls.palvelin.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        cls.saie = threading.Thread(target=cls.palvelin.serve_forever, daemon=True)
         cls.saie.start()
 
     @classmethod
