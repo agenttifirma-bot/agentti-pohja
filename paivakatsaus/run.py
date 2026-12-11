@@ -28,7 +28,22 @@ import proposals
 import render
 import send
 
-OK, VIRHE, KULUKATTO, LAHETETTY_ILMAN_LUKKOA, KAYTTOVIRHE = 0, 1, 2, 3, 64
+try:                        # tuotantokopioon kopioidaan tiedostot kasin: puuttuva paluukoodi.py ei saa estaa lahetysta
+    import paluukoodi as _paluukoodi_moduuli
+except ImportError:
+    _paluukoodi_moduuli = None
+
+OK, VIRHE, KULUKATTO, LAHETETTY_ILMAN_LUKKOA, KAYTTOVIRHE = 0, 1, 2, 3, 64   # testi vertaa paluukoodi.py:n arvoihin
+
+
+def _paluukoodi(koodit, lahetetty, ilman_lukkoa, err=None, skeema_syy=None):
+    """Poistumiskoodi viestin toimituksen jalkeen. Ilman paluukoodi.py:ta kaytetaan vanhaa saantoa: koodit -> 1.
+    skeema_syy: llm.py:n kiintea diagnoosi; erottaa arvovirheen injektion merkista (vieras kentta)."""
+    if _paluukoodi_moduuli is None:
+        if koodit and not ilman_lukkoa:
+            print("VAROITUS: paluukoodi.py puuttuu, kaytetaan vanhaa saantoa (virhekoodit -> 1)", file=err or sys.stderr)
+        return LAHETETTY_ILMAN_LUKKOA if ilman_lukkoa else (VIRHE if koodit else OK)
+    return _paluukoodi_moduuli.paluukoodi(koodit, lahetetty=lahetetty, ilman_lukkoa=ilman_lukkoa, skeema_syy=skeema_syy)
 
 _SUODATIN = (
     (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer [suodatettu]"),
@@ -201,8 +216,10 @@ def ajo(kayta_llm=False, laheta=False, *, env=None, nyt=None, polut=None, http_l
         viesti = render.renderoi(tulos, lahteet, kulu, paiva, ehdotukset_numeroin=ehdotukset, postivaroitus=posti_ei_lukuoikeutta,
                                 virhe=render.virherivit(koodit, kaytto))
         vaihe = "laheta" if laheta else "tulosta"
+        koodeja_ennen = len(koodit)
         ilman_lukkoa = _toimita(viesti, laheta, asetukset, http_send, arkisto, aika, viive, koodit, ulos, err)
-        return viimeistele(LAHETETTY_ILMAN_LUKKOA if ilman_lukkoa else (VIRHE if koodit else OK))
+        toimitettu = laheta and len(koodit) == koodeja_ennen      # _toimita lisaa koodin aina, kun lahetys epaonnistuu
+        return viimeistele(_paluukoodi(koodit, toimitettu, ilman_lukkoa, err, skeema_syy=kaytto.get("skeema_syy")))
     except Exception as e:
         koodit.append("odottamaton_" + type(e).__name__)
         print(f"Ajo epaonnistui: {type(e).__name__}", file=err)
