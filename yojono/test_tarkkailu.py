@@ -198,6 +198,80 @@ class TarkkailuTesti(Pohja):
         self.assertIn('"Bash" "Edit" "Write"', s)
 
 
+class VirtaJaTulostusrajaTesti(Pohja):
+    """Laatu 26.11., 5.12. ja 9.12.: budjetti loppui (subtype error_max_budget_usd, stop_reason end_turn) ja result puuttui,
+    joten maksettu raportti katosi. Virtamuodosta agentin tekstit saadaan talteen; kehote rajaa tulostuksen."""
+
+    def virta_agentti(self, rivit, kutsut=None):
+        tiedosto = self.t / "virta_sisalto.jsonl"
+        tiedosto.write_text("".join(json.dumps(r) + "\n" for r in rivit))
+        alku = f'echo "$@" > {kutsut}\n' if kutsut else ""
+        self.agentti_skripti(alku + f"cat {tiedosto}")
+
+    @staticmethod
+    def teksti(t):
+        return {"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}
+
+    def test_budjettikaatuminen_tallentaa_osittaisen_raportin(self):
+        self.virta_agentti([{"type": "system", "subtype": "init"},
+                            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}}]}},
+                            self.teksti("## Havainnot\n- a (github.md)\n## Ehdotukset\n1. PARAS korjaa testit"),
+                            {"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 0.96,
+                             "stop_reason": "end_turn", "terminal_reason": "budget_exhausted"}])
+        r = self.aja(teema="laatu")
+        self.assertEqual(r.returncode, 1, r.stderr)        # ajo on silti epaonnistunut: ajuri kirjaa budjetti_loppui
+        teksti = self.raportti()
+        self.assertIn("OSITTAINEN: lopullista raporttia ei tallentunut (subtype: error_max_budget_usd, kulu 0.96 USD)", teksti)
+        self.assertIn("1. PARAS korjaa testit", teksti)
+        js = json.loads((self.perus / "raportit" / "2026-10-24-tarkkailu-t-agentti-pohja.json").read_text())
+        self.assertEqual((js["subtype"], js["total_cost_usd"]), ("error_max_budget_usd", 0.96))   # ajuri lukee kulun ja virhekoodin
+
+    def test_budjettikaatuminen_ilman_tekstia_ei_tulosta(self):
+        self.virta_agentti([{"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": 0.8}])
+        r = self.aja()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ei agentin tulosta (subtype: error_max_budget_usd", self.raportti())
+
+    def test_onnistunut_virta_kayttaa_lopullista_vastausta(self):
+        kutsut = self.t / "kutsut"
+        self.virta_agentti([self.teksti("valiteksti"),
+                            {"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.5,
+                             "result": "## Havainnot - lopullinen ## Ehdotukset 1. PARAS"}], kutsut)
+        r = self.aja()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        teksti = self.raportti()
+        self.assertIn("lopullinen", teksti)
+        self.assertNotIn("valiteksti", teksti)
+        self.assertNotIn("OSITTAINEN", teksti)
+        self.assertIn("--output-format stream-json --verbose", kutsut.read_text())
+        self.assertEqual(json.loads((self.perus / "raportit" / "2026-10-24-tarkkailu-t-agentti-pohja.json").read_text())["total_cost_usd"], 0.5)
+
+    def test_kehote_rajaa_tulostuksen(self):
+        kutsut = self.t / "kutsut"
+        self.agentti_skripti(f'echo "$@" > {kutsut}\necho \'{{"total_cost_usd": 0, "result": "ok"}}\'')
+        self.assertEqual(self.aja().returncode, 0)
+        teksti = kutsut.read_text()
+        self.assertIn("kirjoita raportti vain kerran, viimeisena viestina", teksti)
+        self.assertIn("ala kirjoita tekstia tyokalukutsujen valissa", teksti)
+        self.assertIn("enintaan 6000 merkkia", teksti)
+        self.assertEqual(self.aja(TARKKAILU_RAPORTTI_MAX="4000").returncode, 0)
+        self.assertIn("enintaan 4000 merkkia", kutsut.read_text())
+
+    def test_kuiva_ajo_nayttaa_kehotteen_ja_rajan(self):
+        r = self.aja(teema="laatu", TARKKAILU_KUIVA="1", TARKKAILU_CLAUDE="/ei/ole")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kuiva-ajo: kehote", r.stdout)
+        self.assertIn("enintaan 6000 merkkia", r.stdout)
+
+    def test_budjetti_ja_malli_ennallaan(self):
+        kutsut = self.t / "kutsut"
+        self.agentti_skripti(f'echo "$@" > {kutsut}\necho \'{{"total_cost_usd": 0, "result": "ok"}}\'')
+        self.assertEqual(self.aja(budjetti="0.80").returncode, 0)
+        teksti = kutsut.read_text()
+        self.assertIn("--max-budget-usd 0.80", teksti)
+        self.assertIn("--model haiku", teksti)
+
+
 class OhitusTesti(Pohja):
     """Mallikutsu ohitetaan, kun GitHub-tilannekuva on sama kuin saman roolin viimeksi analysoitu."""
 
