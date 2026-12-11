@@ -2,6 +2,7 @@
 # peilaa.sh: vie siivotut yojono-raportit yksityiseen repoon (kansio raportit-palvelin/), josta Claude lukee ne pilvessa.
 # Kaytto: peilaa.sh   (ymparisto: PEILAA_URL, PEILAA_AVAIN, PEILAA_PERUS, PEILAA_PYTHON, YOJONO_AJURI, PEILAA_KANSIO)
 # Oletukset: URL git@github.com:tonyweckstrom1987/agenttifirma-docs.git, deploy-avain /etc/yojono/peilaus_avain (vain taman repon kirjoitusoikeus).
+# Mukana on varmuuskopio.json: yon varmuuskopion tila, jonka isanta vie tiedostoon $PEILAA_PERUS/varmuuskopio-tila.json (isanta/varmuuskopio_tila.py).
 # Virhe ei kaada yojonoa: skripti palauttaa 1 ja ajuri ohittaa sen.
 set -eu
 URL="${PEILAA_URL:-git@github.com:tonyweckstrom1987/agenttifirma-docs.git}"

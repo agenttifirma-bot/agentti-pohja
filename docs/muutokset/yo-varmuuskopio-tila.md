@@ -1,0 +1,1 @@
+- varmuuskopio: isanta/varmuuskopio_tila.py tarkistaa öisin vzdump-arkistot, niiden Drive-kopiot ja varmuuskopiolevyn täyttöasteen ja vie tilan konttiin 115; raporttipeilaus kirjoittaa sen tiedostoon raportit-palvelin/varmuuskopio.json, jotta pilvi-Claude näkee yön varmuuskopion tilan. Puuttuva tai yli 30 h vanha tila näkyy muodossa "ei tietoa".
