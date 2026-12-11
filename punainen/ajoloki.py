@@ -11,8 +11,12 @@ Kaytto:
 
 Rivin kentat (muita ei hyvaksyta): aikaleima (UTC), ajo_id, vuoro, tyokalu, kohde, rc, kesto_s, malli,
 tokenit_sisaan, tokenit_ulos, kulu_usd (null = ei tiedossa), huom (vapaa teksti).
-aikaleima, ajo_id ja vuoro asetetaan lokissa itse. Kentista kohde ja huom poistetaan URL:n kayttajatieto
-(user:pass@) seka Authorization-tyyppiset otsakkeet ja Bearer-tunnukset ennen kirjoitusta.
+aikaleima, ajo_id ja vuoro asetetaan lokissa itse. Tekstikentista (kohde, huom, malli) poistetaan URL:n
+kayttajatieto (user:pass@) seka Authorization-, Cookie-, API-avain- ja salasanatyyppiset arvot ja
+Bearer-tunnukset ennen kirjoitusta. Suodatus on parhaan yrityksen suoja (esim. URL-koodattua tekstia
+ei pureta), joten tyokalujen raakatulostetta ei kirjata lokiin.
+Yksi kirjoittaja per ajo_id: kaksi samanaikaista Ajoloki-oliota samalla ajo_id:lla antaisivat saman
+vuoronumeron, ja yhteenveto hylkaa sellaisen lokin.
 """
 import datetime
 import json
@@ -24,16 +28,21 @@ import sys
 KENTAT = ("aikaleima", "ajo_id", "vuoro", "tyokalu", "kohde", "rc", "kesto_s", "malli",
           "tokenit_sisaan", "tokenit_ulos", "kulu_usd", "huom")
 ITSE_ASETETUT = ("aikaleima", "ajo_id", "vuoro")
-TEKSTIT = ("kohde", "huom")
+TEKSTIT = ("kohde", "huom", "malli")
 AJO_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 TYOKALU = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 MAX_TEKSTI = 2000
 MAX_RIVI = 16384
 MAX_TAVUT = 50_000_000
 
-_URL_KAYTTAJA = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
+# Kayttajatieto poistetaan viimeiseen @-merkkiin asti ennen polkua, jotta @, # ja ? salasanassa eivat vuoda.
+_URL_KAYTTAJA = re.compile(r"(?i)((?:[a-z][a-z0-9+.-]*:)?//)[^\s/]*@")
+# Skeematon user:pass@host (vaatii kaksoispisteen, joten tavallinen sahkopostiosoite sailyy).
+_KAYTTAJA_SALASANA = re.compile(r"(?<![\w/@.%+-])[\w.%+-]+:[^\s@/]+@")
+# Otsakkeen tai avaimen nimi (myos JSON-avain lainausmerkeissa) ja arvo, joka voi olla lainausmerkeissa.
 _OTSAKE = re.compile(
-    r"(?i)\b((?:proxy-)?authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)(\s*[:=]\s*)[^\r\n\"']*")
+    r"(?i)(?<![a-z0-9])([a-z0-9_-]*(?:authorization|cookie|api[-_]?key|auth[-_]?token|access[-_]?token"
+    r"|private[-_]?token|password|passwd|secret)[\"']?)(\s*[:=]\s*)(\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\r\n\"',}]*)")
 _BEARER = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
 POISTETTU = "[poistettu]"
 
@@ -45,14 +54,19 @@ class Hylkays(ValueError):
 def suodata(teksti):
     """Poistaa URL:n kayttajatiedon ja Authorization-tyyppiset otsakkeet. Katkaisee pitkan tekstin."""
     s = _URL_KAYTTAJA.sub(lambda m: m.group(1) + POISTETTU + "@", teksti)
+    s = _KAYTTAJA_SALASANA.sub(POISTETTU + "@", s)
     s = _OTSAKE.sub(lambda m: m.group(1) + m.group(2) + POISTETTU, s)
     s = _BEARER.sub(lambda m: m.group(1) + " " + POISTETTU, s)
     return s[:MAX_TEKSTI]
 
 
 def _ei_neg_luku(arvo):
-    return (isinstance(arvo, (int, float)) and not isinstance(arvo, bool)
-            and math.isfinite(arvo) and arvo >= 0)
+    if not isinstance(arvo, (int, float)) or isinstance(arvo, bool):
+        return False
+    try:
+        return math.isfinite(float(arvo)) and arvo >= 0
+    except OverflowError:  # valtava kokonaisluku
+        return False
 
 
 def _ei_neg_kokonais(arvo):
@@ -82,7 +96,7 @@ def tarkista_rivi(rivi):
         raise Hylkays("vuoro ei ole positiivinen kokonaisluku")
     if not isinstance(rivi["tyokalu"], str) or not TYOKALU.match(rivi["tyokalu"]):
         raise Hylkays("tyokalu ei kelpaa")
-    for k in TEKSTIT + ("malli",):
+    for k in TEKSTIT:
         if rivi[k] is not None and not isinstance(rivi[k], str):
             raise Hylkays("%s ei ole teksti" % k)
     if rivi["rc"] is not None and (not isinstance(rivi["rc"], int) or isinstance(rivi["rc"], bool)):
@@ -198,7 +212,7 @@ def yhteenveto(polku):
             raise Hylkays("rivi %d: tyhja rivi" % n)
         try:
             d = json.loads(r.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as e:
+        except (ValueError, UnicodeDecodeError, RecursionError) as e:
             raise Hylkays("rivi %d: rikkinainen JSON (%s)" % (n, type(e).__name__))
         try:
             tarkista_rivi(d)
@@ -220,7 +234,7 @@ def yhteenveto(polku):
         "vuorot": len(rivit),
         "kesto_s_summa": round(sum(d["kesto_s"] for d in rivit), 6),
         "seinakello_s": round((ajat[-1] - ajat[0]).total_seconds(), 6) if ajat else 0.0,
-        "kulu_usd_summa": round(sum(kulut), 6),
+        "kulu_usd_summa": round(sum(kulut), 6) if kulut else None,  # ei yhtaan tunnettua kulua -> null
         "kulu_tiedossa_vuoroja": len(kulut),
         "kulu_null_vuoroja": len(rivit) - len(kulut),
         "tokenit_sisaan": sum(d["tokenit_sisaan"] or 0 for d in rivit),

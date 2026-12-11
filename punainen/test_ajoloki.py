@@ -122,9 +122,31 @@ class TestSalaisuudet(Pohja):
         self.assertEqual(r["kohde"], "https://[poistettu]@juice.local:3000/rest/user?q=1")
         self.assertIn("Authorization: [poistettu]", r["huom"])
 
+    def test_ohitusyritykset_suodatetaan(self):
+        tapaukset = {
+            'Authorization: "salainen1"': "salainen1",
+            "authorization='salainen2'": "salainen2",
+            '{"Authorization": "salainen3"}': "salainen3",
+            "https://user:p@salainen4@host/x": "salainen4",
+            "https://u:a#salainen5?c@host/": "salainen5",
+            "user:salainen6@host": "salainen6",
+            "//user:salainen7@host/": "salainen7",
+            "x_authorization: salainen8": "salainen8",
+            "api_key=salainen9": "salainen9",
+            "PRIVATE-TOKEN: salainen10": "salainen10",
+            "password=salainen11": "salainen11",
+        }
+        for teksti, salainen in tapaukset.items():
+            self.assertNotIn(salainen, al.suodata(teksti), teksti)
+
+    def test_malli_kentta_suodatetaan(self):
+        al.Ajoloki(self.loki, "ajo-1").kirjaa("nmap", 1, malli="https://u:salainen@h/")
+        self.assertEqual(self.rivit()[0]["malli"], "https://[poistettu]@h/")
+
     def test_vastakoe_tavallinen_teksti_sailyy(self):
-        teksti = "GET https://juice.local:3000/rest/products?q=apple rc=0 user@example.com"
-        self.assertEqual(al.suodata(teksti), teksti)
+        for teksti in ("GET https://juice.local:3000/rest/products?q=apple rc=0 user@example.com",
+                       "http://h/a?email=a@b.c", "juice.local:3000 klo 10:00:01", "malli qwen-coder"):
+            self.assertEqual(al.suodata(teksti), teksti)
 
     def test_pitka_teksti_katkaistaan(self):
         self.assertEqual(len(al.suodata("x" * 5000)), al.MAX_TEKSTI)
@@ -177,7 +199,14 @@ class TestYhteenveto(Pohja):
     def test_tyhja_loki(self):
         self.kirjoita_raaka("")
         y = al.yhteenveto(self.loki)
-        self.assertEqual((y["vuorot"], y["kulu_usd_summa"]), (0, 0.0))
+        self.assertEqual((y["vuorot"], y["kulu_usd_summa"]), (0, None))
+
+    def test_pelkat_null_kulut_eivat_ole_nolla(self):
+        lk = al.Ajoloki(self.loki, "ajo-1")
+        lk.kirjaa("a", 1)
+        lk.kirjaa("b", 1)
+        y = al.yhteenveto(self.loki)
+        self.assertEqual((y["kulu_usd_summa"], y["kulu_null_vuoroja"]), (None, 2))
 
     def hylkaa(self, lisays, syy):
         self.tee_loki()
@@ -223,6 +252,16 @@ class TestYhteenveto(Pohja):
 
     def test_negatiivinen_kulu(self):
         self.hylkaa(self.kelvollinen(kulu_usd=-1), r"rivi 4: kulu_usd")
+
+    def test_valtava_luku(self):
+        self.hylkaa(self.kelvollinen(kesto_s=10 ** 400), r"rivi 4: kesto_s")
+
+    def test_valtava_luku_api(self):
+        with self.assertRaisesRegex(al.Hylkays, "kesto_s"):
+            al.Ajoloki(self.loki, "ajo-1").kirjaa("nmap", 10 ** 400)
+
+    def test_syva_sisakkaisyys(self):
+        self.hylkaa("[" * 100000 + "\n", r"rivi 4: rikkinainen JSON \(RecursionError\)")
 
     def test_ei_objekti(self):
         self.hylkaa("[1, 2]\n", r"rivi 4: rivi ei ole objekti")
