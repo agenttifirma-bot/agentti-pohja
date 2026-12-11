@@ -41,7 +41,7 @@ Osoitteita ei ole repossa. Ohje selvittää ne komennoilla ja kirjoittaa ne tied
 - **SearXNG vain Torin kautta:** kaikki ulosmeno kulkee `socks5h://127.0.0.1:9050`:n kautta. Palomuuri sallii käyttäjälle `searxng` vain silmukan Tor-portin, ja yksikön `IPAddressDeny=any` + `IPAddressAllow=localhost` on toinen kerros.
 - **Ei suoraa ulosmenoa:** alkuasennuksen jälkeen myös pakettipäivitykset kulkevat Torin (ja siis VPN:n) kautta (`apt-transport-tor`, lähteet `tor+https://`). Vain `tor`, `apt-transport-tor`, `nftables` ja `wireguard-tools` asennetaan suoraan, ennen kuin kontissa on mitään hakuihin liittyvää.
 - **Nimipalvelu:** Tor ratkaisee nimet itse. Järjestelmän nimipalvelua käytetään vain alkuasennuksessa. `wg0.conf`:ssa ei ole DNS-riviä.
-- **Sisään vain kontista 122:** sekä kontin oma nftables että Proxmox-palomuuri sallivat vain kontin 122 hakuvälittäjän porttiin 8890.
+- **Sisään vain kontista 122:** sekä kontin oma nftables että Proxmox-palomuuri sallivat vain kontin 122 hakuvälittäjän porttiin 8890. Lisäksi OpenClaw-kontti 126 pääsee vain hakuvälittäjän omaan OpenClaw-instanssiin porttiin 8891 (A1284, `docs/openclaw-haku.md`).
 - **Ei sisältöä lokeihin:** SearXNG:n palvelin (Granian) ei kirjoita pääsylokia, Torissa on `SafeLogging 1`, ja journald säilyttää lokit 30 päivää.
 - **Avaimet:** SearXNG:n `secret_key` ja hakuvälittäjän jaettu avain luodaan komennoilla, jotka eivät tulosta niitä. WireGuard-avain on vain VPN-palvelun tiedostossa, joka siirretään konttiin `pct push` -komennolla. `wg_asetus.py` ei tulosta avaimia.
 

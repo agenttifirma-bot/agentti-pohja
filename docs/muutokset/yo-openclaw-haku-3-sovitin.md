@@ -1,0 +1,1 @@
+- openclaw-haku (osa 3/3): OpenClaw-konttiin hakusovitin (isanta/openclaw/hakusovitin.py, vain 127.0.0.1:8899, SearXNG-muoto -> POST /haku Bearer-avaimella, ei hakusanoja lokiin) ja yksikko; ohje docs/openclaw-haku.md ja docs/aivo-hakukontti.md paivitetty (A1284). Aivon portti 8890 ennallaan.
