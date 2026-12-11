@@ -14,6 +14,11 @@ Alikomennot:
   isanta TIEDOSTO --mall M --pohja P --asetukset A
                                     tulostaa isannan taulun (pohja M) taytettyna: osoitteet asetustiedostosta A,
                                     kielletyt alueet kontin palomuuripohjasta P ja WireGuard-palvelin tiedostosta.
+                                    Valinnaiset IPOC ja OCSILTA (OpenClaw-kontti 126, A1284): jos kumpaakaan ei ole,
+                                    pohjan rivit, joissa ne esiintyvat, jatetaan pois. Vain toinen = virhe.
+                                    --nft: TIEDOSTO on wg0.confin sijaan kontin osoitetiedosto
+                                    (hakukontti-osoitteet.nft, rivit define WG_PALVELIN/WG_PORTTI), jossa ei ole
+                                    avaimia: isannan taulun voi kirjoittaa uudelleen ilman wg0.confia (A1284).
 """
 import argparse
 import ipaddress
@@ -27,6 +32,8 @@ SALLITUT_INTERFACE = {"privatekey", "address", "listenport", "fwmark", "mtu", "t
 SALLITUT_PEER = {"publickey", "presharedkey", "allowedips", "endpoint", "persistentkeepalive"}
 KOUKUT = {"preup", "postup", "predown", "postdown", "saveconfig"}
 ASETUKSET_AVAIMET = ("SILTA", "SISASILTA", "IP122", "IP123")
+# Valinnaiset: OpenClaw-kontin osoite ja silta. Joko molemmat tai ei kumpaakaan.
+VALINNAISET_AVAIMET = ("IPOC", "OCSILTA")
 NIMI_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 
 
@@ -160,6 +167,24 @@ def nft_maaritykset(palvelin, portti):
     return "define WG_PALVELIN = %s\ndefine WG_PORTTI = %d\n" % (palvelin, portti)
 
 
+def lue_nft_maaritykset(teksti):
+    """Palauttaa (palvelin, portti) kontin osoitetiedoston riveista define WG_PALVELIN = ... ja define WG_PORTTI = ...
+    Samat vaatimukset kuin wg0.confin Endpointille: julkinen IPv4-osoite ja portti 1-65535, kumpikin tasan kerran."""
+    palvelin = re.findall(r"^define WG_PALVELIN = ([0-9.]+)\s*$", teksti, re.MULTILINE)
+    portti = re.findall(r"^define WG_PORTTI = ([0-9]{1,5})\s*$", teksti, re.MULTILINE)
+    if len(palvelin) != 1 or len(portti) != 1:
+        raise AsetusVirhe("nft_maaritys_puuttuu")
+    try:
+        osoite = ipaddress.IPv4Address(palvelin[0])
+    except ValueError:
+        raise AsetusVirhe("endpoint_ei_ipv4") from None
+    if not osoite.is_global:
+        raise AsetusVirhe("endpoint_ei_julkinen")
+    if not 1 <= int(portti[0]) <= 65535:
+        raise AsetusVirhe("endpoint_portti")
+    return str(osoite), int(portti[0])
+
+
 def lue_asetukset(teksti):
     arvot = {}
     for rivi in teksti.splitlines():
@@ -177,6 +202,22 @@ def lue_asetukset(teksti):
             ipaddress.IPv4Address(arvot[k])
         except ValueError:
             raise AsetusVirhe("asetus_osoite_" + k) from None
+    annetut = [k for k in VALINNAISET_AVAIMET if arvot.get(k)]
+    if annetut and len(annetut) != len(VALINNAISET_AVAIMET):
+        puuttuva = [k for k in VALINNAISET_AVAIMET if k not in annetut][0]
+        raise AsetusVirhe("asetus_puuttuu_" + puuttuva)
+    if annetut:
+        if not NIMI_RE.match(arvot["OCSILTA"]) or arvot["OCSILTA"] in (arvot["SILTA"], arvot["SISASILTA"]):
+            raise AsetusVirhe("asetus_nimi_OCSILTA")
+        try:
+            ipaddress.IPv4Address(arvot["IPOC"])
+        except ValueError:
+            raise AsetusVirhe("asetus_osoite_IPOC") from None
+        if arvot["IPOC"] in (arvot["IP122"], arvot["IP123"]):
+            raise AsetusVirhe("asetus_osoite_IPOC")
+    else:
+        for k in VALINNAISET_AVAIMET:
+            arvot.pop(k, None)
     return arvot
 
 
@@ -191,6 +232,12 @@ def kielletyt4(pohja_teksti):
 def tayta_isanta(mall, asetukset, palvelin, portti, kielletyt):
     arvot = {"SILTA": asetukset["SILTA"], "SISASILTA": asetukset["SISASILTA"], "IP122": asetukset["IP122"],
              "IP123": asetukset["IP123"], "WG_PALVELIN": palvelin, "WG_PORTTI": str(portti), "KIELLETYT4": kielletyt}
+    if all(asetukset.get(k) for k in VALINNAISET_AVAIMET):
+        arvot.update({k: asetukset[k] for k in VALINNAISET_AVAIMET})
+    else:
+        # Ilman OpenClaw-asetuksia sen rivit jatetaan pois kokonaan (ei puolitaytettyja saantoja).
+        mall = "".join(r for r in mall.splitlines(True)
+                       if not any("%" + k + "%" in r for k in VALINNAISET_AVAIMET))
     tulos = re.sub(r"%([A-Z0-9_]+)%", lambda m: arvot[m.group(1)] if m.group(1) in arvot else m.group(0), mall)
     jaljella = re.findall(r"%[A-Z0-9_]+%", tulos)
     if jaljella:
@@ -213,6 +260,7 @@ def main(argv=None):
     i.add_argument("--mall", required=True)
     i.add_argument("--pohja", required=True)
     i.add_argument("--asetukset", required=True)
+    i.add_argument("--nft", action="store_true", help="TIEDOSTO on kontin osoitetiedosto, ei wg0.conf")
     a = p.parse_args(argv)
     try:
         if a.komento == "siivoa":
@@ -221,7 +269,10 @@ def main(argv=None):
             kirjoita_600(a.ulos, puhdas)
             print("WG_ASETUS: SIIVOTTU palvelin %s portti %d" % (palvelin, portti))
             return 0
-        palvelin, portti = tarkista(lue(a.tiedosto))
+        if a.komento == "isanta" and a.nft:
+            palvelin, portti = lue_nft_maaritykset(lue(a.tiedosto))
+        else:
+            palvelin, portti = tarkista(lue(a.tiedosto))
         if a.komento == "tarkista":
             print("WG_ASETUS: OK palvelin %s portti %d" % (palvelin, portti))
         elif a.komento == "nft":

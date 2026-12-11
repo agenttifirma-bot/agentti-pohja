@@ -193,6 +193,69 @@ class IsantaPohjaTesti(unittest.TestCase):
         self.assertNotIn("%", o.getvalue())
 
 
+SIM_ASETUKSET_OC = SIM_ASETUKSET + "IPOC=198.18.8.2\nOCSILTA=vmbr8\n"
+
+
+class IsantaOpenClawTesti(unittest.TestCase):
+    """A1284: valinnaiset IPOC ja OCSILTA lisaavat isannan tauluun vain kontin 126 reitin porttiin 8891."""
+
+    def taulu(self, asetukset):
+        return wg.tayta_isanta(lue("isanta-nat.nft.mall"), wg.lue_asetukset(asetukset), "203.0.113.10", 51820,
+                               wg.kielletyt4(lue("nftables.conf")))
+
+    def test_ilman_asetuksia_ei_openclaw_riveja(self):
+        ilman = self.taulu(SIM_ASETUKSET)
+        self.assertNotIn("8891", "\n".join(aktiiviset(ilman)))
+        self.assertNotIn("%", ilman)
+        # Muut rivit pysyvat samoina kuin ennen OpenClaw-rivien lisaysta.
+        mukana = self.taulu(SIM_ASETUKSET_OC)
+        self.assertEqual([r for r in aktiiviset(mukana) if "8891" not in r], aktiiviset(ilman))
+
+    def test_puolikas_tai_virheellinen_asetus_hylataan(self):
+        for lisa, koodi in (("IPOC=198.18.8.2\n", "asetus_puuttuu_OCSILTA"),
+                            ("OCSILTA=vmbr8\n", "asetus_puuttuu_IPOC"),
+                            ("IPOC=kone\nOCSILTA=vmbr8\n", "asetus_osoite_IPOC"),
+                            ("IPOC=198.18.0.2\nOCSILTA=vmbr8\n", "asetus_osoite_IPOC"),
+                            ("IPOC=198.18.8.2\nOCSILTA=vmbr8; flush ruleset\n", "asetus_nimi_OCSILTA"),
+                            ("IPOC=198.18.8.2\nOCSILTA=vmbr3\n", "asetus_nimi_OCSILTA")):
+            with self.assertRaises(wg.AsetusVirhe) as k:
+                wg.lue_asetukset(SIM_ASETUKSET + lisa)
+            self.assertEqual(k.exception.args[0], koodi, lisa)
+
+    def test_isanta_kontin_osoitetiedostosta_ilman_wg0_confia(self):
+        # Sama taulu syntyy kontin osoitetiedostosta (ei avaimia) kuin wg0.confista.
+        with tempfile.TemporaryDirectory() as d:
+            conf = os.path.join(d, "wg0.conf")
+            nft = os.path.join(d, "hakukontti-osoitteet.nft")
+            env = os.path.join(d, "asetukset.env")
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(kelvollinen())
+            with open(nft, "w", encoding="utf-8") as f:
+                f.write("define CT122 = 198.18.0.2\ndefine CT126 = 198.18.8.2\n" + wg.nft_maaritykset(JULKINEN, 51820))
+            with open(env, "w", encoding="utf-8") as f:
+                f.write(SIM_ASETUKSET_OC)
+            tulosteet = []
+            for argv in (["isanta", conf], ["isanta", nft, "--nft"]):
+                o = io.StringIO()
+                with redirect_stdout(o), redirect_stderr(io.StringIO()):
+                    rc = wg.main(argv + ["--mall", os.path.join(TAMA, "isanta-nat.nft.mall"),
+                                         "--pohja", os.path.join(TAMA, "nftables.conf"), "--asetukset", env])
+                self.assertEqual(rc, 0, argv)
+                tulosteet.append(o.getvalue())
+        self.assertEqual(tulosteet[0], tulosteet[1])
+
+    def test_osoitetiedoston_virheet(self):
+        for teksti, koodi in (("define WG_PORTTI = 51820\n", "nft_maaritys_puuttuu"),
+                              (wg.nft_maaritykset(JULKINEN, 51820) * 2, "nft_maaritys_puuttuu"),
+                              ("define WG_PALVELIN = 198.18.0.9\ndefine WG_PORTTI = 51820\n", "endpoint_ei_julkinen"),
+                              ("define WG_PALVELIN = 1.0.0.300\ndefine WG_PORTTI = 51820\n", "endpoint_ei_ipv4"),
+                              ("define WG_PALVELIN = 1.0.0.1\ndefine WG_PORTTI = 0\n", "endpoint_portti")):
+            with self.assertRaises(wg.AsetusVirhe) as k:
+                wg.lue_nft_maaritykset(teksti)
+            self.assertEqual(k.exception.args[0], koodi, teksti)
+        self.assertEqual(wg.lue_nft_maaritykset("define CT122 = x\n" + wg.nft_maaritykset(JULKINEN, 1)), (JULKINEN, 1))
+
+
 def yksikko(nimi):
     rivit = aktiiviset(lue(nimi))
     osat = {}
@@ -213,7 +276,7 @@ class JarjestysTesti(unittest.TestCase):
         self.assertIn("[Unit]", lue("wg-quick-hakukontti.conf"))
 
     def test_tor_ja_palvelut_vaativat_vpn_ja_palomuurin(self):
-        for nimi in ("tor-hakukontti.conf", "searxng.service", "aivo-haku.service"):
+        for nimi in ("tor-hakukontti.conf", "searxng.service", "aivo-haku.service", "aivo-haku-openclaw.service"):
             o = yksikko(nimi)
             for vaadittu in ("nftables.service", "wg-quick@wg0.service"):
                 self.assertIn(vaadittu, o["Requires"], nimi)
