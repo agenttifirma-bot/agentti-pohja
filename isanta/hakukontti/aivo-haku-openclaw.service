@@ -1,0 +1,55 @@
+# Hakuvalittajan toinen instanssi OpenClaw-kontille 126 (pohja, A1284). Asennus:
+# /etc/systemd/system/aivo-haku-openclaw.service. Ohje: docs/openclaw-haku.md. Sama koodi kuin aivo-haku.service
+# (/usr/local/lib/hakukontti/hakuvalittaja.py), mutta oma portti 8891, oma avain ja oma osoitetiedosto:
+# Aivon avain ei koskaan paady konttiin 126, kontti 126 ei paase Aivon porttiin 8890, ja taman instanssin voi sammuttaa
+# yksinaan (systemctl disable --now aivo-haku-openclaw). Aivon aivo-haku.service ei muutu.
+# Osoitteet: /etc/aivo-haku/osoitteet-openclaw.env (HAKU_KUUNTELE=IP:8891, HAKU_SALLITUT=kontin 126 IP), kirjoitetaan
+# asennuksessa komennoilla; repossa ei ole osoitteita. Avain: /etc/aivo-haku/avain-openclaw (0640 root:aivo-haku).
+# Sisaan vain kontista 126 porttiin 8891 (nftables.conf ja isannan taulut). Ulosmeno kuten aivo-haku.service:
+# vain SearXNG 127.0.0.1:8888 ja Tor SOCKS 127.0.0.1:9050 (sama kayttaja aivo-haku). Lokiin ei sisaltoa.
+# Palomuuri ja VPN ovat pakollisia kuten Aivon instanssissa. Vastausten reitti kontille 126:
+# hakukontti-openclaw-reitti.service (ilman sita vastaukset menisivat wg0:aan ja kill switch pudottaisi ne).
+# Kovennukset ja niiden perustelut: aivo-haku.service.
+[Unit]
+Description=Hakuvalittajan OpenClaw-instanssi (hakukontti, portti 8891, vain kontille 126, ulosmeno Torin kautta)
+Requires=nftables.service wg-quick@wg0.service hakukontti-openclaw-reitti.service
+After=network-online.target nftables.service wg-quick@wg0.service tor@default.service searxng.service hakukontti-openclaw-reitti.service
+Wants=network-online.target tor@default.service searxng.service
+
+[Service]
+Type=simple
+User=aivo-haku
+Group=aivo-haku
+SupplementaryGroups=debian-tor
+EnvironmentFile=/etc/aivo-haku/osoitteet-openclaw.env
+ExecStartPre=/usr/bin/python3 -I /usr/local/lib/hakukontti/hakuvalittaja.py --avain /etc/aivo-haku/avain-openclaw --kuuntele ${HAKU_KUUNTELE} --salli ${HAKU_SALLITUT} --tarkista
+ExecStart=/usr/bin/python3 -I /usr/local/lib/hakukontti/hakuvalittaja.py --avain /etc/aivo-haku/avain-openclaw --kuuntele ${HAKU_KUUNTELE} --salli ${HAKU_SALLITUT}
+Restart=on-failure
+RestartSec=10
+UMask=0077
+MemoryMax=200M
+TasksMax=64
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
