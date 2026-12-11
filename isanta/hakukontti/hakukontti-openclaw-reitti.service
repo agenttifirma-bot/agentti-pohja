@@ -1,0 +1,23 @@
+# Reitti OpenClaw-kontille 126 hakukontissa (pohja, A1284). Asennus: /etc/systemd/system/hakukontti-openclaw-reitti.service.
+# Ohje: docs/openclaw-haku.md.
+# Miksi: wg-quick ohjaa oletusreitin wg0:aan (AllowedIPs 0.0.0.0/0, paataulun oletusreitti ohitetaan). Kontti 122 on
+# samassa aliverkossa (suora reitti), mutta kontti 126 on toisella sillalla. Ilman tata reittia vastaukset kontille 126
+# menisivat wg0:aan, ja kill switch pudottaisi ne (yksityinen osoite). Reitti koskee vain kontin 126 osoitetta (/32)
+# isannan kautta eth0:sta. Palomuuri (nftables.conf) sallii eth0:aan silti vain vastaukset portista 8891.
+# Osoitteet: /etc/aivo-haku/osoitteet-openclaw.env (HAKU_SALLITUT = kontin 126 osoite, HAKU_YHDYSKAYTAVA = hakukontin
+# oletusyhdyskaytava eli isanta sisasillalla). Repossa ei ole osoitteita.
+[Unit]
+Description=Reitti OpenClaw-kontille 126 isannan kautta (vain hakuvalittajan vastauksille)
+After=network-online.target nftables.service
+Wants=network-online.target
+Requires=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/aivo-haku/osoitteet-openclaw.env
+ExecStart=/sbin/ip -4 route replace ${HAKU_SALLITUT}/32 via ${HAKU_YHDYSKAYTAVA} dev eth0
+ExecStop=/sbin/ip -4 route del ${HAKU_SALLITUT}/32 via ${HAKU_YHDYSKAYTAVA} dev eth0
+
+[Install]
+WantedBy=multi-user.target
