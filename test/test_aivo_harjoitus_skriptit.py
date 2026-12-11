@@ -574,8 +574,14 @@ sleep() { SECONDS=$((SECONDS + $1)); for k in ${TAUSTA:-}; do kasvata "${k//+/ }
         self.assertFalse([x for x in a if ipaddress.ip_network(x).is_global])
         return a
 
-    def haku_taulu(self):
+    def haku_taulu(self, openclaw=None):
+        """Taytetty isannan taulu. openclaw = (silta, osoite) lisaa valinnaiset OpenClaw-rivit (A1284), muuten ne
+        jatetaan pois kuten wg_asetus.py tekee ilman asetuksia."""
         t = self.HAKU_POHJA.read_text(encoding="utf-8")
+        if openclaw is None:
+            t = "".join(r for r in t.splitlines(True) if "%IPOC%" not in r and "%OCSILTA%" not in r)
+        else:
+            t = t.replace("%OCSILTA%", openclaw[0]).replace("%IPOC%", openclaw[1])
         for nimi, arvo in (("SISASILTA", "vmbr3"), ("SILTA", "vmbr0"), ("IP122", "198.18.0.2"), ("IP123", "198.18.0.3"),
                            ("KIELLETYT4", ", ".join(self.alueet())), ("WG_PALVELIN", "192.0.2.10"),
                            ("WG_PORTTI", "51820")):
@@ -620,6 +626,28 @@ sleep() { SECONDS=$((SECONDS + $1)); for k in ${TAUSTA:-}; do kasvata "${k//+/ }
                 self.assertNotEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku="".join(rivit[:i] + [reika] + rivit[i:])), "")
         self.assertEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku=""), "taulu-puuttuu")
         self.assertEqual(self.haku("hakuverkon_vika vmbr3 vmbr0", haku=pohja.replace("{\n", "{\n\tflags dormant\n", 1)), "taulu-puuttuu")
+
+    def test_hakuverkko_openclaw_rivit(self):
+        # A1284: OpenClaw-kontin kaksi rivia hyvaksytaan vain omilla paikoillaan ja vain portille 8891.
+        kutsu = "hakuverkon_vika vmbr3 vmbr0"
+        oc = self.haku_taulu(openclaw=("vmbr8", "198.18.8.2"))
+        self.assertEqual(len([r for r in oc.splitlines() if "port 8891 " in r]), 2)
+        self.assertEqual(self.haku(kutsu, haku=oc), "")
+        self.assertEqual(self.haku(kutsu, haku=oc.replace("dport 8891", "dport 8890")), "eroaa-pohjasta(rivi-4-forward)")
+        self.assertEqual(self.haku(kutsu, haku=oc.replace("tcp sport 8891 ct state established accept",
+                                                          "tcp sport 8891 accept")), "eroaa-pohjasta(rivi-10-forward)")
+        for silta in ("vmbr0", "vmbr3"):
+            self.assertEqual(self.haku(kutsu, haku=self.haku_taulu(openclaw=(silta, "198.18.8.2"))),
+                             "eroaa-pohjasta(openclaw-silta)", silta)
+        rivit = oc.splitlines(True)
+        for i in [i for i, r in enumerate(rivit) if "8891" in r]:
+            with self.subTest(poistettu=rivit[i].strip()):
+                self.assertNotEqual(self.haku(kutsu, haku="".join(rivit[:i] + rivit[i + 1:])), "")
+        # Vastausrivi ei saa olla sillan ulosmenon pudotuksen jalkeen.
+        vastaus = [r for r in rivit if "sport 8891" in r][0]
+        siirretty = [r for r in rivit if r is not vastaus]
+        siirretty.insert(siirretty.index([r for r in siirretty if "muu sillasta ulos" in r][0]) + 1, vastaus)
+        self.assertNotEqual(self.haku(kutsu, haku="".join(siirretty)), "")
 
     def test_hakuverkko_taulun_arvot(self):
         kutsu, pohja = "hakuverkon_vika vmbr3 vmbr0", self.haku_taulu()
