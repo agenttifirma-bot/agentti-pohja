@@ -169,6 +169,19 @@ class TestUrl(unittest.TestCase):
         for k in ("http://192.0.2.50/", "https://192.0.2.50/", "tcp://192.0.2.50:3000", "HTTP://192.0.2.50/"):
             self.assertTrue(sp.tarkista(k, L)[0], k)
 
+    def test_skeematon_kohde_polulla(self):
+        # Tarkastajan loydos (#597): 'juice.lab:3000/rest' hylattiin virheella 'skeema ei ole sallittu'.
+        r = ratkaisija({"juice.lab": ["192.0.2.50"]})
+        p = sp.tarkista("juice.lab:3000/rest", lista(), ratkaisija=r)
+        self.assertTrue(p.sallittu, p.syy)
+        self.assertEqual((p.isanta, p.portti), ("juice.lab", 3000))
+        self.assertTrue(sp.tarkista("juice.lab:3000/", lista(), ratkaisija=r)[0])
+        # Vastakoe: skeemat hylataan edelleen, myos polun kanssa.
+        for k in ("file:/etc/passwd", "file:///etc/passwd", "javascript:alert(1)", "foo:bar/rest", "juice.lab:/rest"):
+            p = sp.tarkista(k, lista(), ratkaisija=r)
+            self.assertEqual(tuple(p), (False, "skeema ei ole sallittu"), k)
+        self.assertFalse(sp.tarkista("juice.lab:30x0/rest", lista(), ratkaisija=r)[0])
+
     def test_oletusportit(self):
         self.assertEqual(sp.tarkista("https://192.0.2.50/", lista()).portti, 443)
         self.assertFalse(sp.tarkista("tcp://192.0.2.50", lista())[0])  # tcp vaatii portin
@@ -205,6 +218,20 @@ class TestNimet(unittest.TestCase):
         self.assertFalse(sp.tarkista("juice.lab:3000", lista(verkot=["192.0.2.0/24", "::/0"]), ratkaisija=r)[0])
         r2 = ratkaisija({"juice.lab": ["192.0.2.50"]})
         self.assertTrue(sp.tarkista("juice.lab:3000", lista(verkot=["192.0.2.0/24", "::/0"]), ratkaisija=r2)[0])
+
+    def test_dns_nat64_ja_ipv4_compatible_hylataan(self):
+        # Tarkastajan loydos (#597): DNS-polku paasti NAT64- ja IPv4-compatible-osoitteet, vaikka literaalipolku
+        # hylkasi ne. Molemmat polut kayttavat nyt samaa funktiota _upotettu_ipv4.
+        L = lista(verkot=["192.0.2.0/24", "::/0"])
+        for osoite in ("64:ff9b::7f00:1", "64:ff9b:1::7f00:1", "::7f00:1", "::192.0.2.50"):
+            p = sp.tarkista("juice.lab:3000", L, ratkaisija=ratkaisija({"juice.lab": [osoite]}))
+            self.assertFalse(p.sallittu, osoite)
+            self.assertIn("upotettu IPv4", p.syy)
+            self.assertFalse(sp.tarkista("[%s]:3000" % osoite, L)[0], osoite)
+        # Vastakoe: tavallinen IPv6 seka :: ja ::1 eivat ole upotuksia (ne ratkaisee erikoislohkosaanto).
+        self.assertTrue(sp.tarkista("juice.lab:3000", L, ratkaisija=ratkaisija({"juice.lab": ["2001:db8::1"]}))[0])
+        self.assertFalse(sp._upotettu_ipv4(sp.ipaddress.ip_address("::1")))
+        self.assertFalse(sp._upotettu_ipv4(sp.ipaddress.ip_address("192.0.2.50")))
 
     def test_dns_metadata(self):
         r = ratkaisija({"juice.lab": ["169.254.169.254"]})

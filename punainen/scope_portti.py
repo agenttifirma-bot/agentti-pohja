@@ -161,7 +161,8 @@ def _jasenna_kohde(kohde):
         verkkosijainti = osat.netloc
         oletusportti = SALLITUT_SKEEMAT[skeema]
     else:
-        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?![0-9]*$)", kohde) and not _nayttaa_ipv6(kohde):
+        # nimi:portti tai nimi:portti/polku ei ole skeema; kaikki muu "x:..." on.
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?![0-9]*$|[0-9]+/)", kohde) and not _nayttaa_ipv6(kohde):
             raise ValueError("skeema ei ole sallittu")
         verkkosijainti = kohde.split("/", 1)[0]
         oletusportti = None
@@ -203,6 +204,19 @@ def _nayttaa_ipv6(teksti):
     return teksti.count(":") >= 2 and "[" not in teksti and "/" not in teksti
 
 
+def _upotettu_ipv4(ip):
+    """True, jos IPv6-osoitteen sisaan on upotettu IPv4 (mapped, 6to4, Teredo, NAT64, IPv4-compatible).
+
+    Yhteinen tarkistus literaali- ja DNS-polulle, jotta polut eivat voi erota toisistaan.
+    :: ja ::1 eivat ole upotuksia; ne kasitellaan erikoislohkoina. IPv4-osoite palauttaa False.
+    """
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return False
+    if ip.ipv4_mapped is not None or ip.sixtofour is not None or ip.teredo is not None:
+        return True
+    return ip not in ipaddress.ip_network("::/127") and any(ip in v for v in UPOTETTU_IPV4)
+
+
 def _tarkista_literaali(isanta):
     """Palauttaa ip_address-olion, None jos isanta on nimi. Heittaa ValueErrorin, jos literaali on temppu."""
     if "%" in isanta:
@@ -212,9 +226,7 @@ def _tarkista_literaali(isanta):
             ip = ipaddress.IPv6Address(isanta)
         except ValueError:
             raise ValueError("virheellinen IPv6-osoite") from None
-        if ip.ipv4_mapped is not None or ip.sixtofour is not None or ip.teredo is not None:
-            raise ValueError("IPv6:n sisaan upotettu IPv4 ei ole sallittu")
-        if ip not in ipaddress.ip_network("::/127") and any(ip in v for v in UPOTETTU_IPV4):
+        if _upotettu_ipv4(ip):
             raise ValueError("IPv6:n sisaan upotettu IPv4 ei ole sallittu")
         return ip
     pieni = isanta.lower()
@@ -234,9 +246,8 @@ def _tarkista_literaali(isanta):
 
 def _osoite_listalla(ip, lista):
     """Palauttaa (ok, syy) yksittaiselle osoitteelle."""
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None or ip.sixtofour is not None or ip.teredo is not None:
-            return False, "osoite %s: IPv6:n sisaan upotettu IPv4" % ip
+    if _upotettu_ipv4(ip):
+        return False, "osoite %s: IPv6:n sisaan upotettu IPv4" % ip
     sopivat = [v for v in lista.verkot if v.version == ip.version and ip in v]
     if not sopivat:
         return False, "osoite %s ei ole listalla" % ip
