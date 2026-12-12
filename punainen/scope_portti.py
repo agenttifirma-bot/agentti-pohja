@@ -12,8 +12,8 @@ Periaatteet:
   lyhennetyt muodot (127.1), IPv6:n sisaan upotettu IPv4 (::ffff:127.0.0.1, 6to4, Teredo, NAT64) ja zone id (%eth0).
 - Loopback, link-local, maarittelematon, multicast ja broadcast sallitaan vain, jos listan verkko on kokonaan
   kyseisen erikoislohkon sisalla (esim. 127.0.0.1/32). 0.0.0.0/0 ei siis avaa loopbackia.
-- Metadata-osoitteet (169.254.169.254, fd00:ec2::254) sallitaan vain tasmalleen yksittaisena
-  osoitteena listalla (/32 tai /128).
+- Metadata-osoitteet (169.254.169.254, 100.100.100.200, 192.0.0.192, fd00:ec2::254, fd20:ce::254)
+  sallitaan vain tasmalleen yksittaisena osoitteena listalla (/32 tai /128).
 - URL:n kayttajatieto (user@host) ja muut skeemat kuin http/https/tcp hylataan.
 
 Listan muoto (JSON):
@@ -23,8 +23,11 @@ Listan muoto (JSON):
 Komentorivi:
   python3 -m punainen.scope_portti --lista <json> tarkista <kohde>
   Paluukoodi 0 = sallittu, 2 = hylatty, 1 = virhe. Tuloste on yksi ASCII-lokirivi.
+  Paluukoodi 0 tulee vain sallitusta kohteesta: argparse-poistuminen (myos -h/--help) on aina 1,
+  ja ohje tulostuu stderr:iin, jotta stdout pysyy lokirivina.
 """
 import argparse
+import contextlib
 import ipaddress
 import json
 import re
@@ -40,7 +43,11 @@ ERIKOISLOHKOT = [ipaddress.ip_network(v) for v in (
     "::/128", "::1/128", "fe80::/10", "ff00::/8",
 )]
 # Metadata-osoitteet: sallitaan vain tasmalleen yksittaisena osoitteena listalla.
-METADATA = {ipaddress.ip_address(v) for v in ("169.254.169.254", "fd00:ec2::254")}
+# AWS/GCP/Azure/OCI 169.254.169.254, Alibaba 100.100.100.200, Oracle Cloud Classic 192.0.0.192,
+# AWS IPv6 fd00:ec2::254, GCP IPv6 fd20:ce::254.
+METADATA = {ipaddress.ip_address(v) for v in (
+    "169.254.169.254", "100.100.100.200", "192.0.0.192", "fd00:ec2::254", "fd20:ce::254",
+)}
 # IPv6-verkot, joiden sisaan on upotettu IPv4-osoite (IPv4-compatible, NAT64).
 UPOTETTU_IPV4 = [ipaddress.ip_network(v) for v in ("::/96", "64:ff9b::/96", "64:ff9b:1::/48")]
 
@@ -350,9 +357,12 @@ def main(argv=None):
     t = ali.add_parser("tarkista", help="tarkista yksi kohde")
     t.add_argument("kohde")
     try:
-        args = jasennin.parse_args(argv)
-    except SystemExit as e:
-        return 1 if e.code else 0
+        # Ohje ja virheet stderr:iin, jotta stdout on vain lokirivi.
+        with contextlib.redirect_stdout(sys.stderr):
+            args = jasennin.parse_args(argv)
+    except SystemExit:
+        # Fail closed: argparse-poistuminen (virhe tai -h/--help, koodi 0) ei ole koskaan SALLITTU.
+        return 1
     try:
         try:
             lista = lataa_lista(args.lista)

@@ -107,6 +107,26 @@ class TestOsoitteet(unittest.TestCase):
         self.assertFalse(sp.tarkista("http://169.254.169.254/", lista(verkot=["169.254.0.0/16"]))[0])
         self.assertTrue(sp.tarkista("http://169.254.169.254/", lista(verkot=["169.254.169.254/32"]))[0])
 
+    def test_muiden_pilvien_metadata_hylataan_laajalla_listalla(self):
+        # Alibaba 100.100.100.200, Oracle Cloud Classic 192.0.0.192, AWS IPv6 fd00:ec2::254, GCP IPv6 fd20:ce::254
+        for kohde, laajat in (
+            ("100.100.100.200:80", ["0.0.0.0/0", "100.64.0.0/10"]),
+            ("192.0.0.192:80", ["0.0.0.0/0", "192.0.0.0/24"]),
+            ("[fd00:ec2::254]:80", ["::/0", "fd00::/8"]),
+            ("[fd20:ce::254]:80", ["::/0", "fd00::/8"]),
+        ):
+            for verkko in laajat:
+                self.assertFalse(sp.tarkista(kohde, lista(verkot=[verkko]))[0], (kohde, verkko))
+        # Vastakoe: sama laaja lista sallii tavallisen osoitteen ja yksittaisena listattu metadata kelpaa.
+        self.assertTrue(sp.tarkista("100.100.100.201:80", lista(verkot=["100.64.0.0/10"]))[0])
+        self.assertTrue(sp.tarkista("100.100.100.200:80", lista(verkot=["100.100.100.200/32"]))[0])
+        self.assertTrue(sp.tarkista("[fd20:ce::254]:80", lista(verkot=["fd20:ce::254/128"]))[0])
+
+    def test_metadata_nimen_kautta_hylataan(self):
+        l = lista(verkot=["100.64.0.0/10"], nimet=["juice.lab"])
+        p = sp.tarkista("juice.lab:3000", l, ratkaisija=lambda n: ["100.100.100.200"])
+        self.assertFalse(p[0])
+
     def test_maarittelematon_ja_multicast(self):
         self.assertFalse(sp.tarkista("0.0.0.0:80", lista(verkot=["0.0.0.0/0"]))[0])
         self.assertFalse(sp.tarkista("224.0.0.1:80", lista(verkot=["0.0.0.0/0"]))[0])
@@ -299,6 +319,27 @@ class TestKomentorivi(unittest.TestCase):
     def test_virheelliset_argumentit_rc1(self):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(sp.main(["tarkista", "x"]), 1)
+
+    def test_ohje_ei_ole_sallittu(self):
+        # argparse lopettaa ohjeen jalkeen koodilla 0; portin pitaa silti palauttaa virhe (1), ei 0 = SALLITTU.
+        with tempfile.TemporaryDirectory() as d:
+            polku = os.path.join(d, "lista.json")
+            with open(polku, "w") as f:
+                json.dump(PERUS, f)
+            for argv in (["--lista", polku, "tarkista", "-h"], ["--lista", polku, "tarkista", "--help"],
+                         ["--lista", polku, "-h"], ["--lista", polku, "--help"], ["-h"], ["--help"],
+                         ["tarkista", "-h"], ["--lista", polku, "tarkista", "-h", "192.0.2.50:3000"]):
+                ulos, virhe = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(ulos), contextlib.redirect_stderr(virhe):
+                    rc = sp.main(argv)
+                self.assertEqual(rc, 1, argv)
+                # Ohje ei sotke stdoutin yksirivista lokimuotoa: se menee stderr:iin.
+                self.assertEqual(ulos.getvalue(), "", argv)
+                self.assertIn("usage", virhe.getvalue(), argv)
+
+    def test_vain_sallittu_kohde_antaa_rc0(self):
+        tulokset = {k: self.aja(PERUS, k)[0] for k in ("192.0.2.50:3000", "127.0.0.1:3000", "-h", "--help")}
+        self.assertEqual([k for k, rc in tulokset.items() if rc == 0], ["192.0.2.50:3000"])
 
     def test_odottamaton_poikkeus_vain_tyyppi(self):
         with mock.patch.object(sp, "tarkista", side_effect=RuntimeError("salainen-teksti")):
