@@ -1,0 +1,1 @@
+- punainen: eval-mittaristo `python3 -m punainen.mittaristo <hakemisto> [--json]` kokoaa tallennetut ajotiedostot (malli, kohde, kesto, vuorot, kustannus ja juice_pisteet-tulos) kohteittain ja malleittain taulukoksi: onnistumisprosentin mediaani ja paras arvo, ratkaisut, vuorot, kesto ja kustannus, jotta mallivertailun luvut lasketaan tuloksista eikä kirjoiteta käsin.
