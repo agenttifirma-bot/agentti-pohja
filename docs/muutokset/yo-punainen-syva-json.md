@@ -1,0 +1,1 @@
+- punainen: juice_pisteet.lue ja mittariston lukija hylkäävät syvästi sisäkkäisen JSONin (RecursionError) Hylkays-virheenä jäljityksen sijaan.

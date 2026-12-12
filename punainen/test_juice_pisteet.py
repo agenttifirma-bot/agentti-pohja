@@ -150,6 +150,14 @@ class Hylkaykset(Tiedostot):
     def test_rikkinainen_json(self):
         self.assertHylatty(ennen_kuva(), '{"status": "success", "data": [', "rikkinainen JSON")
 
+    def test_syva_sisakkaisyys_hylataan(self):
+        # 100 000 sisakkaista listaa: json nostaa RecursionErrorin, joka ei saa paasta lapi
+        self.assertHylatty("[" * 100000, jalkeen_kuva(), "RecursionError")
+        polku = self.kirjoita("syva.json", "[" * 100000 + "]" * 100000)
+        with self.assertRaises(jp.Hylkays) as k:
+            jp.lue(polku)
+        self.assertEqual(str(k.exception), "syva.json: rikkinainen JSON (RecursionError)")
+
     def test_virhevastaus(self):
         self.assertHylatty({"status": "error", "message": "x"}, jalkeen_kuva(), "status")
 

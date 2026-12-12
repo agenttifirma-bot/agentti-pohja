@@ -144,7 +144,7 @@ def _lue_tiedosto(hakemisto, nimi):
         raise Hylkays("tiedosto on liian suuri")
     try:
         data = json.loads(raaka.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as e:
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:  # RecursionError: liian syva sisakkaisyys
         raise Hylkays("rikkinainen JSON (%s)" % type(e).__name__)
     return tarkista(data)
 
