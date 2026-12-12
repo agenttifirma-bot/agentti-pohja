@@ -4,7 +4,18 @@
 KOHINA = ("dev-mqueue.mount", "run-lock.mount", "tmp.mount")
 
 
+def _yksikon_nimi(rivi):
+    """Rivin ensimmainen sana, kun mahdollinen alussa oleva `\u25cf`- tai `*`-merkki ohitetaan."""
+    sanat = rivi.split()
+    if sanat and sanat[0] in ("\u25cf", "*"):
+        sanat = sanat[1:]
+    return sanat[0] if sanat else ""
+
+
 def suodata_kohina(teksti):
-    """Poistaa `systemctl list-units --failed` -tulosteesta tunnetut LXC-kohinarivit."""
-    rivit = [r for r in teksti.splitlines() if not any(k in r for k in KOHINA)]
+    """Poistaa `systemctl list-units --failed` -tulosteesta tunnetut LXC-kohinarivit.
+
+    Vertailu koskee yksikon nimea tarkasti: `var-tmp.mount` ei ole `tmp.mount`.
+    """
+    rivit = [r for r in teksti.splitlines() if _yksikon_nimi(r) not in KOHINA]
     return "\n".join(rivit).strip()
