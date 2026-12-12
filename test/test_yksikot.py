@@ -29,16 +29,22 @@ class SuodataKohinaTesti(unittest.TestCase):
         self.assertEqual(suodata_kohina(teksti), teksti)
         self.assertEqual(suodata_kohina("\n\n" + teksti + "\n\n"), teksti)
 
-    def test_rivi_poistuu_osamerkkijonolla_mika_tahansa_kohdassa(self):
-        self.assertEqual(suodata_kohina("x run-lock.mount y\nsailyy.service"), "sailyy.service")
+    def test_kuvaussarakkeen_teksti_ei_poista_rivia(self):
+        rivi = "x.service loaded failed failed run-lock.mount tmp.mount"
+        self.assertEqual(suodata_kohina(rivi + "\ntmp.mount failed"), rivi)
+
+    def test_tarkka_nimi_poistuu_pallomerkin_kanssa_ja_ilman(self):
+        self.assertEqual(suodata_kohina("\u25cf tmp.mount loaded failed failed T\nsailyy.service"), "sailyy.service")
+        self.assertEqual(suodata_kohina("tmp.mount loaded failed failed T\nsailyy.service"), "sailyy.service")
+        self.assertEqual(suodata_kohina("  \u25cf  run-lock.mount failed"), "")
 
     def test_samankaltainen_mutta_eri_yksikko_sailyy(self):
         for nimi in ("dev-hugepages.mount", "run-lock", "tmp.mnt"):
             self.assertEqual(suodata_kohina("%s failed" % nimi), "%s failed" % nimi)
 
-    def test_suodatus_on_osamerkkijonovertailu_joten_paatenimi_osuu_myos(self):
-        # nykyinen kaytos: "var-tmp.mount" sisaltaa "tmp.mount" ja suodattuu pois
-        self.assertEqual(suodata_kohina("var-tmp.mount failed"), "")
+    def test_paatenimi_ei_osu_var_tmp_mount_sailyy(self):
+        self.assertEqual(suodata_kohina("var-tmp.mount failed"), "var-tmp.mount failed")
+        self.assertEqual(suodata_kohina("\u25cf srv-tmp.mount failed"), "\u25cf srv-tmp.mount failed")
 
     def test_valiin_jaavat_tyhjat_rivit_sailyvat(self):
         self.assertEqual(suodata_kohina("a.service\n\nb.service"), "a.service\n\nb.service")

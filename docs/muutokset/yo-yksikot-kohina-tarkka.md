@@ -1,0 +1,1 @@
+- yksikot: suodata_kohina vertaa yksikön nimeä tarkasti osamerkkijonon sijaan, joten esim. var-tmp.mount ei enää katoa failed-listalta; KOHINA-lista ei muutu
