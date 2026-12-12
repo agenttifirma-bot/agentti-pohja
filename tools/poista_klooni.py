@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """poista_klooni.py: poistaa tyokloonin vain, jos siina ei ole pushaamatonta tyota.
 
-Kaytto: python3 tools/poista_klooni.py [--juuri HAKEMISTO] [--poista] POLKU
+Kaytto: python3 tools/poista_klooni.py [--juuri HAKEMISTO] [--kohde ETAPAA/HAARA] [--poista] POLKU
 Oletus on kuiva-ajo: tulostaa, poistettaisiinko ja miksi. Poisto vain valitsimella --poista.
 Paluukoodi: 0 = poisto sallittu (kuiva-ajo) tai tehty, 2 = kieltaytyminen tai virhe.
 Tarkistukset: ei muutoksia eika ohitettuja tiedostoja, ei stashia, ei linkitettyja worktreeita,
 ja jokainen paikallinen ref (haarat, tagit, HEAD), reflogin commit seka jokaisen alimoduulin
-(.git/modules) ref ja reflog on etapaassa. Etapaan tila luetaan komennolla git ls-remote
-(vain luku, ei fetchia eika pushia); jos sita ei saada, kieltaydytaan.
+(.git/modules) ref ja reflog on tallessa. Etapaan tila luetaan komennolla git ls-remote kaikista
+etapaista (myos forkista; vain luku, ei fetchia eika pushia); jos sita ei saada, kieltaydytaan.
+Squash-yhdistaminen: commit on tallessa myos, jos sen haaran muutos on jo kohdehaarassa (--kohde,
+oletus origin/main, paikallinen seurantaref): git cherry antaa kaikille "-", tai haaran muuttamat
+tiedostot ovat jossain kohdehaaran commitissa (merge-basen jalkeen) samansisaltoisia. Kohdehaaraa
+kaytetaan vain, jos sen jokainen commit on ls-remoten mukaan etapaassa. Tulosteessa erotellaan
+"tallessa: yhdistetty squashilla mainiin" ja "pushaamaton".
 Luottamus: kloonin omaa konfiguraatiota ei suoriteta. Ennen git-kutsuja .git/config (ja alimoduulien
 configit) luetaan git config --file -komennolla ja kielletaan, jos siina on avain sallitun listan
 ulkopuolelta (esim. core.fsmonitor, core.sshCommand, protocol.*, diff.external, include.path);
@@ -28,6 +33,7 @@ import sys
 import uuid
 
 OLETUSJUURI = "/opt/agentscope/tyo"
+OLETUSKOHDE = "origin/main"
 SALLITUT_PROTOKOLLAT = ("https", "ssh")
 
 
@@ -136,8 +142,12 @@ def _symlinkit(polku, juuri):
     return loydot
 
 
-def tarkista(polku, juuri=OLETUSJUURI):
-    """Palauttaa syylistan; tyhja lista = poisto sallittu."""
+def tarkista(polku, juuri=OLETUSJUURI, kohde=OLETUSKOHDE, tiedot=None):
+    """Palauttaa syylistan; tyhja lista = poisto sallittu.
+
+    kohde = seurantaref, johon squashilla yhdistettya tyota verrataan (None = ei vertailua).
+    tiedot = lista, johon kirjataan huomiot (esim. "tallessa: yhdistetty squashilla mainiin").
+    """
     polku = os.path.abspath(polku)
     juuri = os.path.abspath(juuri)
     if polku == juuri or not polku.startswith(juuri.rstrip(os.sep) + os.sep):
@@ -183,7 +193,7 @@ def tarkista(polku, juuri=OLETUSJUURI):
                    and os.path.realpath(r[len("worktree "):]) != os.path.realpath(polku)]
         if muut_wt:
             syyt.append("linkitettyja worktreeita on %d: %s" % (len(muut_wt), ", ".join(muut_wt[:3])))
-    syyt.extend(_etapaan_syyt(polku))
+    syyt.extend(_etapaan_syyt(polku, kohde=kohde, tiedot=tiedot))
     for gd in _moduulien_gitdirit(polku):
         syyt.extend(_etapaan_syyt(polku, gitdir=gd, nimi="alimoduuli " + os.path.relpath(gd, os.path.join(polku, ".git", "modules"))))
     return syyt
@@ -207,10 +217,14 @@ def _moduulien_config_syyt(polku):
     return syyt
 
 
-def _etapaan_syyt(polku, gitdir=None, nimi="kloonin"):
-    """Syyt, joiden vuoksi paikallinen ref tai reflogin commit ei ole varmasti etapaassa.
+def _etapaan_syyt(polku, gitdir=None, nimi="kloonin", kohde=None, tiedot=None):
+    """Syyt, joiden vuoksi paikallinen ref tai reflogin commit ei ole tallessa etapaassa.
 
-    Ei turvaudu seurantarefeihin. gitdir = alimoduulin git-hakemisto (muuten polku on kloonin juuri).
+    Tallessa = commit on jonkin etapaan (myos forkin) refin historiassa git ls-remoten mukaan,
+    TAI sen haaran muutos on jo kohdehaarassa (squash-yhdistaminen, ks. _tallessa_kohteessa).
+    Seurantarefeihin ei luoteta sellaisinaan: kohdehaaraa kaytetaan vain, jos sen jokainen commit
+    on ls-remoten mukaan etapaassa. gitdir = alimoduulin git-hakemisto (alimoduuleille ei kohdetta).
+    tiedot = lista, johon kirjataan "tallessa: ..."-huomiot.
     """
     rc, ulos = _git(polku, "remote", gitdir=gitdir)
     etapaat = ulos.split()
@@ -242,21 +256,117 @@ def _etapaan_syyt(polku, gitdir=None, nimi="kloonin"):
     rc, ulos = _git(polku, "rev-list", "--ignore-missing", "--stdin", syote=syote, gitdir=gitdir)
     if rc != 0:
         return ["%s: git rev-list epaonnistui" % nimi]
-    if ulos.strip():
-        rivit = ulos.split()
-        return ["%s: %d commitia, jota ei ole etapaassa (haara, tagi, HEAD tai muu ref): %s"
-                % (nimi, len(rivit), ", ".join(r[:7] for r in rivit[:3]))]
+    refeista = ulos.split()
     # Reflog: commitit, joihin mikaan ref ei enaa osoita (irrotettu HEAD, reset --hard, uudelleenpohjaus).
     # Seurantarefien reflogit otetaan mukaan, joten vanhentunut seurantaref ei kata puuttuvaa commitia.
     syote = "\n".join(["--reflog", "--not"] + sorted(etasha)) + "\n"
     rc, ulos = _git(polku, "rev-list", "--ignore-missing", "--stdin", syote=syote, gitdir=gitdir)
     if rc != 0:
         return ["%s: git rev-list --reflog epaonnistui" % nimi]
-    if ulos.strip():
-        rivit = ulos.split()
-        return ["%s: reflogissa on %d commitia, jota ei ole etapaassa (esim. irrotettu HEAD tai reset --hard): %s"
-                % (nimi, len(rivit), ", ".join(r[:7] for r in rivit[:3]))]
-    return []
+    reflogista = [r for r in ulos.split() if r not in set(refeista)]
+    if not refeista and not reflogista:
+        return []
+    tallessa = set()
+    if kohde and gitdir is None:
+        tallessa = _squash_tallessa(polku, kohde, etasha, refeista + reflogista, tiedot)
+    syyt = []
+    jaljella = [r for r in refeista if r not in tallessa]
+    if jaljella:
+        syyt.append("%s: pushaamaton: %d commitia, jota ei ole etapaassa eika kohdehaarassa (haara, tagi, HEAD tai muu ref): %s"
+                    % (nimi, len(jaljella), ", ".join(r[:7] for r in jaljella[:3])))
+    jaljella = [r for r in reflogista if r not in tallessa]
+    if jaljella:
+        syyt.append("%s: pushaamaton: reflogissa on %d commitia, jota ei ole etapaassa eika kohdehaarassa (esim. irrotettu HEAD tai reset --hard): %s"
+                    % (nimi, len(jaljella), ", ".join(r[:7] for r in jaljella[:3])))
+    return syyt
+
+
+_KOHDE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+_MAKS_PUUTTUVAT = 2000   # enempaa pushaamattomia committeja: ei squash-tarkistusta (kieltaytyminen)
+_MAKS_KOHDEHISTORIA = 500  # kohdehaaran commitit merge-basesta eteenpain, joihin karkea verrataan
+
+
+def _squash_tallessa(polku, kohde, etasha, puuttuvat, tiedot):
+    """Palauttaa niiden puuttuvien committien joukon, joiden muutos on jo kohdehaarassa.
+
+    kohde on seurantaref (esim. origin/main). Sita kaytetaan vain, jos sen jokainen commit on
+    ls-remoten mukaan etapaassa. Puuttuvista lasketaan karjet (commitit, joiden lapsi ei ole puuttuva);
+    karki ja sen puuttuvat esivanhemmat ovat tallessa, jos _tallessa_kohteessa(karki) on tosi.
+    """
+    if not _KOHDE.match(kohde) or ".." in kohde or len(puuttuvat) > _MAKS_PUUTTUVAT:
+        return set()
+    rc, ulos = _git(polku, "rev-parse", "--verify", "--quiet", "refs/remotes/%s^{commit}" % kohde)
+    ksha = ulos.strip()
+    if rc != 0 or not ksha:
+        if tiedot is not None:
+            tiedot.append("kohdehaaraa %s ei ole paikallisesti: squash-tarkistus ohitettu" % kohde)
+        return set()
+    syote = "\n".join([ksha, "--not"] + sorted(etasha)) + "\n"
+    rc, ulos = _git(polku, "rev-list", "--ignore-missing", "--stdin", syote=syote)
+    if rc != 0 or ulos.strip():
+        if tiedot is not None:
+            tiedot.append("kohdehaara %s ei ole etapaassa (vanhentunut tai paikallinen): squash-tarkistus ohitettu" % kohde)
+        return set()
+    puuttuva = set(puuttuvat)
+    rc, ulos = _git(polku, "rev-list", "--no-walk", "--parents", "--stdin", syote="\n".join(puuttuvat) + "\n")
+    if rc != 0:
+        return set()
+    vanhemmat = {}
+    for rivi in ulos.splitlines():
+        osat = rivi.split()
+        if osat:
+            vanhemmat[osat[0]] = [v for v in osat[1:] if v in puuttuva]
+    lapsellinen = {v for vs in vanhemmat.values() for v in vs}
+    karjet = sorted(c for c in puuttuva if c not in lapsellinen)
+    tallessa = set()
+    for k in karjet:
+        tapa = _tallessa_kohteessa(polku, ksha, k)
+        if not tapa:
+            continue
+        # karki ja sen puuttuvat esivanhemmat
+        pino = [k]
+        while pino:
+            c = pino.pop()
+            if c in tallessa:
+                continue
+            tallessa.add(c)
+            pino.extend(vanhemmat.get(c, []))
+        if tiedot is not None:
+            tiedot.append("tallessa: yhdistetty squashilla mainiin (%s, %s): %s" % (kohde, tapa, k[:7]))
+    return tallessa
+
+
+def _tallessa_kohteessa(polku, ksha, karki):
+    """Onko karjen muutos jo kohdehaarassa? Palauttaa tavan nimen tai None.
+
+    1) git cherry: jokaisella karjen commitilla on sama muutos (patch-id) kohdehaarassa.
+    2) Tiedostovertailu: tiedostot, joita haara muutti merge-basesta, ovat jossain kohdehaaran
+       commitissa (merge-basen jalkeen, enintaan _MAKS_KOHDEHISTORIA) tasmalleen karjen sisaltoisia.
+       Tama tunnistaa usean commitin squash-yhdistamisen, jossa patch-id:t eivat tasmaa.
+    """
+    rc, ulos = _git(polku, "cherry", ksha, karki)
+    rivit = [r for r in ulos.splitlines() if r.strip()]
+    if rc == 0 and rivit and all(r.startswith("- ") for r in rivit):
+        return "git cherry"
+    rc, ulos = _git(polku, "merge-base", ksha, karki)
+    mb = ulos.strip()
+    if rc != 0 or not mb:
+        return None
+    rc, ulos = _git(polku, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", mb, karki)
+    if rc != 0:
+        return None
+    tiedostot = [t for t in ulos.split("\0") if t]
+    if not tiedostot:
+        return None  # ei sisaltomuutosta suhteessa kohteeseen: ei paatella mitaan
+    rc, ulos = _git(polku, "rev-list", "--first-parent", "--max-count=%d" % _MAKS_KOHDEHISTORIA, ksha, "^" + mb)
+    if rc != 0:
+        return None
+    for m in ulos.split():
+        rc, _ = _git(polku, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+                     karki, m, "--", *tiedostot)
+        if rc == 0:
+            return "sama sisalto kohteen commitissa %s" % m[:7]
+    return None
 
 
 def _sormenjalki(polku):
@@ -302,7 +412,7 @@ def _avoimet_viittaukset(kar):
     return loydot
 
 
-def _poista_karanteenin_kautta(polku, juuri):
+def _poista_karanteenin_kautta(polku, juuri, kohde=OLETUSKOHDE):
     """Siirtaa hakemiston karanteeniin, tarkistaa uudelleen ja poistaa. Palauttaa (paluukoodi, viesti)."""
     kar = os.path.join(os.path.dirname(polku), ".karanteeni-%s-%s" % (os.path.basename(polku), uuid.uuid4().hex[:8]))
     try:
@@ -310,7 +420,7 @@ def _poista_karanteenin_kautta(polku, juuri):
     except Exception as e:  # vain tyypin nimi
         return 2, "VIRHE: karanteeniin siirto epaonnistui (%s), mitaan ei poistettu" % type(e).__name__
     try:
-        syyt = tarkista(kar, juuri)
+        syyt = tarkista(kar, juuri, kohde)
         if not syyt:
             ennen = _sormenjalki(kar)  # tarkistuksen omat lukemiset on jo tehty
             muut = _avoimet_viittaukset(kar)
@@ -340,12 +450,17 @@ def main(argv=None):
     ap.add_argument("polku")
     ap.add_argument("--juuri", default=OLETUSJUURI, help="sallittu juurihakemisto (oletus %s)" % OLETUSJUURI)
     ap.add_argument("--poista", action="store_true", help="poista oikeasti (oletus: kuiva-ajo)")
+    ap.add_argument("--kohde", default=OLETUSKOHDE,
+                    help="seurantaref, johon squashilla yhdistettya tyota verrataan (oletus %s)" % OLETUSKOHDE)
     a = ap.parse_args(argv)
+    tiedot = []
     try:
-        syyt = tarkista(a.polku, a.juuri)
+        syyt = tarkista(a.polku, a.juuri, a.kohde, tiedot)
     except Exception as e:  # vain tyypin nimi
         print("VIRHE: %s" % type(e).__name__)
         return 2
+    for t in tiedot:
+        print("  %s" % t)
     if syyt:
         print("KIELTAYDYN: %s" % os.path.abspath(a.polku))
         for s in syyt:
@@ -353,10 +468,10 @@ def main(argv=None):
         return 2
     polku = os.path.abspath(a.polku)
     if not a.poista:
-        print("KUIVA-AJO: %s voitaisiin poistaa (ei muutoksia, ei ohitettuja tiedostoja, ei stashia, ei worktreeita, kaikki refit etapaassa)." % polku)
+        print("KUIVA-AJO: %s voitaisiin poistaa (ei muutoksia, ei ohitettuja tiedostoja, ei stashia, ei worktreeita, kaikki commitit etapaassa tai kohdehaarassa)." % polku)
         print("Poisto: lisaa --poista.")
         return 0
-    rc, viesti = _poista_karanteenin_kautta(polku, os.path.abspath(a.juuri))
+    rc, viesti = _poista_karanteenin_kautta(polku, os.path.abspath(a.juuri), a.kohde)
     print(viesti)
     return rc
 

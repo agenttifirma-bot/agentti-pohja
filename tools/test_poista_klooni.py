@@ -336,5 +336,122 @@ class PoistaKlooniTesti(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.k))
 
 
+    # --- squash-yhdistaminen ja forkki (#607 jatko) ---
+
+    def _haara_kahdella_commitilla(self):
+        git(self.k, "checkout", "-q", "-b", "yo/x")
+        self._kirjoita("b.txt", "b\n")
+        git(self.k, "add", "b.txt")
+        git(self.k, "commit", "-q", "-m", "eka")
+        self._kirjoita("a.txt", "a muutettu\n")
+        git(self.k, "commit", "-q", "-am", "toka")
+
+    def _squashaa_mainiin(self, haara="yo/x"):
+        """Kuten GitHubin squash-yhdistaminen: uusi commit mainiin, eri SHA, sama sisalto."""
+        git(self.k, "checkout", "-q", "main")
+        git(self.k, "merge", "-q", "--squash", haara)
+        git(self.k, "commit", "-q", "-m", "squash (#1)")
+        git(self.k, "push", "-q", "origin", "main")
+
+    def test_a_squashattu_haara_sallitaan(self):
+        self._haara_kahdella_commitilla()
+        self._squashaa_mainiin()
+        # main jatkuu: myohempi muutos toiseen tiedostoon
+        self._kirjoita("c.txt")
+        git(self.k, "add", "c.txt")
+        git(self.k, "commit", "-q", "-m", "myohempi")
+        git(self.k, "push", "-q", "origin", "main")
+        git(self.k, "checkout", "-q", "yo/x")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 0, ulos)
+        self.assertIn("tallessa: yhdistetty squashilla mainiin", ulos)
+        self.assertIn("sama sisalto kohteen commitissa", ulos)  # usea commit: patch-id ei tasmaa
+        self.assertNotIn("pushaamaton", ulos)
+        self.assertTrue(os.path.isdir(self.k))
+
+    def test_a_squash_ja_myohempi_muutos_samaan_tiedostoon_git_cherry(self):
+        git(self.k, "checkout", "-q", "-b", "yo/x")
+        self._kirjoita("a.txt", "a\nb\n")
+        git(self.k, "commit", "-q", "-am", "yksi commit")
+        self._squashaa_mainiin()
+        self._kirjoita("a.txt", "a\nb\nc\n")
+        git(self.k, "commit", "-q", "-am", "myohempi samaan tiedostoon")
+        git(self.k, "push", "-q", "origin", "main")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 0, ulos)
+        self.assertIn("git cherry", ulos)
+
+    def test_a_squashin_jalkeen_uusi_commit_kieltaa(self):
+        self._haara_kahdella_commitilla()
+        self._squashaa_mainiin()
+        git(self.k, "checkout", "-q", "yo/x")
+        self._kirjoita("d.txt")
+        git(self.k, "add", "d.txt")
+        git(self.k, "commit", "-q", "-m", "squashin jalkeen")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("pushaamaton", ulos)
+
+    def test_a_vanhentunut_kohde_ei_kelpaa(self):
+        # squash on etapaassa, mutta paikallinen origin/main ei tieda siita (ei fetchia): kieltaydytaan
+        self._haara_kahdella_commitilla()
+        muu = os.path.join(self.juuri, "muu")
+        subprocess.run(["git", "clone", "-q", self.origin, muu], check=True)
+        git(muu, "fetch", "-q", self.k, "yo/x:yo/x")
+        git(muu, "merge", "-q", "--squash", "yo/x")
+        git(muu, "commit", "-q", "-m", "squash muualla")
+        git(muu, "push", "-q", "origin", "main")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("pushaamaton", ulos)
+        git(self.k, "fetch", "-q", "origin")  # testi hakee; tyokalu ei koskaan
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 0, ulos)
+        self.assertIn("tallessa: yhdistetty squashilla mainiin", ulos)
+
+    def test_a_vaarennetty_kohde_ei_kelpaa(self):
+        # paikallinen origin/main siirretty pushaamattomaan committiin: kohteeseen ei luoteta
+        self._haara_kahdella_commitilla()
+        git(self.k, "update-ref", "refs/remotes/origin/main", "yo/x")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("kohdehaara origin/main ei ole etapaassa", ulos)
+        self.assertNotIn("tallessa:", ulos)
+
+    def test_b_forkkiin_pushattu_sallitaan(self):
+        forkki = os.path.join(os.path.realpath(self._tmp.name), "forkki.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", forkki], check=True)
+        git(self.k, "remote", "add", "forkki", forkki)
+        self._haara_kahdella_commitilla()
+        git(self.k, "push", "-q", "forkki", "yo/x")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 0, ulos)
+        self.assertNotIn("pushaamaton", ulos)
+        # forkin haara poistetaan (kuten PR:n jalkeen) eika muutosta ole mainissa: kieltaydytaan
+        git(forkki, "branch", "-q", "-D", "yo/x")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("pushaamaton", ulos)
+
+    def test_c_pushaamaton_eika_mainissa_kieltaa(self):
+        forkki = os.path.join(os.path.realpath(self._tmp.name), "forkki.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", forkki], check=True)
+        git(self.k, "remote", "add", "forkki", forkki)
+        self._haara_kahdella_commitilla()
+        rc, ulos = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("pushaamaton", ulos)
+        self.assertNotIn("tallessa:", ulos)
+        self.assertTrue(os.path.isdir(self.k))
+
+    def test_c_reset_hard_squashin_jalkeen_sallitaan(self):
+        # haara poistettu paikallisesti; commitit jaavat vain reflogiin, mutta muutos on mainissa
+        self._haara_kahdella_commitilla()
+        self._squashaa_mainiin()
+        git(self.k, "branch", "-q", "-D", "yo/x")
+        rc, ulos = self.aja(self.k)
+        self.assertEqual(rc, 0, ulos)
+        self.assertIn("tallessa:", ulos)
+
 if __name__ == "__main__":
     unittest.main()
