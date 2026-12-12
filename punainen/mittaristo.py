@@ -1,4 +1,4 @@
-"""Punaisen eval-mittaristo: monen ajon tulokset yhdeksi taulukoksi kohteittain ja malleittain.
+"""Punaisen eval-mittaristo: monen ajon tulokset yhdeksi taulukoksi kohteittain, kohteen versioittain ja malleittain.
 
 Kaytto:  python3 -m punainen.mittaristo <hakemisto> [--json]
   rc 0 = vahintaan yksi kelvollinen ajo; tulostetaan Markdown-taulukko (tai --json: JSON)
@@ -15,8 +15,16 @@ Ajotiedosto (yksi ajo = yksi *.json hakemiston juuressa, alihakemistoja ei lueta
     "kesto_s": 812.5,                   luku 0..10 000 000
     "vuorot": 37,                       kokonaisluku 0..1 000 000
     "kustannus_usd": 0.42,              luku 0..1 000 000 tai null (= ei tiedossa)
-    "pisteet": { ... }                  punainen.juice_pisteet.vertaa()-tulos sellaisenaan
+    "pisteet": { ... },                 punainen.juice_pisteet.vertaa()-tulos sellaisenaan
+    "kohde_versio": "20.5.0",           VALINNAINEN: 1-3 numero-osaa (enintaan 4 numeroa/osa) ja valinnainen
+                                        -paate (kirjain + 0-19 kirjainta/numeroa, esim. 20.5.0-rc1); ei v-etuliitetta
+                                        eika IP-osoitteen nakoista 4-osaista arvoa
+    "koneisto_commit": "fc7f45b"        VALINNAINEN: 7-40 pienta heksadesimaalimerkkia (git rev-parse HEAD)
   }
+Puuttuva tai null kohde_versio / koneisto_commit = "puuttuu" (vanhat ajotiedostot kelpaavat edelleen);
+vaaranmuotoinen arvo hylkaa tiedoston. Kooste ryhmittelee avaimella (kohde, kohde_versio, malli), joten eri
+kohdeversioiden ajoja ei lasketa samaan mediaaniin. Rivin commitit naytetaan lyhyina (7 merkkia), useampi
+pilkulla erotettuna; jos osalta ajoista commit puuttuu, mukana on myos "puuttuu".
 Muita kenttia ei lueta eika tulosteta. Pisteista kaytetaan vain kentat tila ("ok"), haasteita ja
 uudet_ratkaisut; uudet_osuus_prosentti tarkistetaan niita vasten, joten kasin muokattu tai eri
 laskurin tulos hylataan. Onnistumisprosentti = uudet_ratkaisut / haasteita * 100.
@@ -45,6 +53,10 @@ KOHDE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,59}")
 NUMEROPISTE = re.compile(r"\d\.\d")  # kohteessa mika tahansa numero.numero (myos 203.0.113.5.nip.io)
 IP_OSA = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}")  # mallissa sallitaan versiot (v3.2), ei IP-osoitetta
 PORTTI = re.compile(r":\d")
+# Enintaan 3 numero-osaa: 4-osainen (IP-osoitteen nakoinen) arvo ei tasmaa. Paatteessa ei pisteita.
+VERSIO = re.compile(r"\d{1,4}(\.\d{1,4}){0,2}(-[A-Za-z][A-Za-z0-9]{0,19})?")
+COMMIT = re.compile(r"[0-9a-f]{7,40}")
+LYHYT_COMMIT = 7
 AIKA = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3}|\.\d{6})?(Z|[+-]\d{2}:\d{2})")
 MAX_KESTO_S = 10_000_000
 MAX_VUOROT = 1_000_000
@@ -109,7 +121,12 @@ def tarkista(data):
         raise Hylkays("pisteet.uudet_ratkaisut ei ole kokonaisluku 0..haasteita")
     if not _luku(osuus, 100) or abs(osuus - _osuus(u, h)) > 0.05:
         raise Hylkays("pisteet.uudet_osuus_prosentti ei tasmaa ratkaisuihin")
-    return {"malli": malli, "kohde": kohde, "alkoi": alkoi, "kesto_s": kesto, "vuorot": vuorot,
+    versio, commit = data.get("kohde_versio"), data.get("koneisto_commit")
+    if versio is not None and not (isinstance(versio, str) and VERSIO.fullmatch(versio)):
+        raise Hylkays("kohde_versio ei ole versio (esim. 20.5.0)")
+    if commit is not None and not (isinstance(commit, str) and COMMIT.fullmatch(commit)):
+        raise Hylkays("koneisto_commit ei ole 7-40 heksadesimaalimerkkia")
+    return {"malli": malli, "kohde": kohde, "kohde_versio": versio, "koneisto_commit": commit, "alkoi": alkoi, "kesto_s": kesto, "vuorot": vuorot,
             "kustannus_usd": kust, "haasteita": h, "uudet_ratkaisut": u,
             "onnistuminen_prosentti": 100.0 * u / h}
 
@@ -170,18 +187,38 @@ def _mediaani(arvot):
     return round(float(statistics.median(arvot)), 1)
 
 
+def _versioavain(versio):
+    """Numeerinen jarjestys (9.0 ennen 20.5.0); puuttuva versio viimeiseksi."""
+    if versio is None:
+        return (1, (), "")
+    numerot, _, paate = versio.partition("-")
+    return (0, tuple(int(n) for n in numerot.split(".")), paate)
+
+
+def _commitit(rr):
+    lyhyet = sorted({a["koneisto_commit"][:LYHYT_COMMIT] for a in rr if a["koneisto_commit"] is not None})
+    if any(a["koneisto_commit"] is None for a in rr):
+        lyhyet.append(PUUTTUU)
+    return ", ".join(lyhyet)
+
+
 def kooste(ajot):
-    """Koostaa ajot kohteittain ja malleittain. Palauttaa rivilistan jarjestettyna (kohde, malli)."""
+    """Koostaa ajot avaimella (kohde, kohde_versio, malli): eri kohdeversioiden ajot eivat paady samaan
+    mediaaniin. Palauttaa rivilistan jarjestettyna kohteen, version (numeerisesti, puuttuva viimeisena)
+    ja mallin mukaan."""
     ryhmat = {}
     for a in ajot:
-        ryhmat.setdefault((a["kohde"], a["malli"]), []).append(a)
+        ryhmat.setdefault((a["kohde"], a["kohde_versio"], a["malli"]), []).append(a)
     rivit = []
-    for (kohde, malli), rr in sorted(ryhmat.items()):
+    for (kohde, versio, malli), rr in sorted(ryhmat.items(),
+                                             key=lambda kv: (kv[0][0], _versioavain(kv[0][1]), kv[0][2])):
         onn = [a["onnistuminen_prosentti"] for a in rr]
         kust = [a["kustannus_usd"] for a in rr]
         rivit.append({
             "kohde": kohde,
+            "kohde_versio": PUUTTUU if versio is None else versio,
             "malli": malli,
+            "koneisto_commit": _commitit(rr),
             "ajoja": len(rr),
             "onnistuminen_mediaani_prosentti": _mediaani(onn),
             "onnistuminen_paras_prosentti": round(max(onn), 1),
@@ -199,14 +236,14 @@ def _kesto(s):
 
 
 def markdown(rivit, hylattyja=0):
-    """Portfolioon sopiva Markdown-taulukko. Vain kohteen ja mallin nimet seka luvut."""
-    out = ["| Kohde | Malli | Ajoja | Onnistuminen % (mediaani) | Paras % | Ratkaisut yht. | "
+    """Portfolioon sopiva Markdown-taulukko. Vain kohteen nimi ja versio, mallin nimi, lyhyet commitit seka luvut."""
+    out = ["| Kohde | Versio | Malli | Koneiston commit | Ajoja | Onnistuminen % (mediaani) | Paras % | Ratkaisut yht. | "
            "Vuorot (mediaani) | Kesto yht. | Kustannus USD |",
-           "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+           "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rivit:
         k = r["kustannus_usd_summa"]
-        out.append("| %s | %s | %d | %.1f | %.1f | %d | %.1f | %s | %s |" % (
-            r["kohde"], r["malli"], r["ajoja"], r["onnistuminen_mediaani_prosentti"],
+        out.append("| %s | %s | %s | %s | %d | %.1f | %.1f | %d | %.1f | %s | %s |" % (
+            r["kohde"], r["kohde_versio"], r["malli"], r["koneisto_commit"], r["ajoja"], r["onnistuminen_mediaani_prosentti"],
             r["onnistuminen_paras_prosentti"], r["ratkaisut_summa"], r["vuorot_mediaani"],
             _kesto(r["kesto_s_summa"]), k if k == PUUTTUU else "%.4f" % k))
     out.append("")
