@@ -81,8 +81,8 @@ class Kooste(Pohja):
         self.kolme_ajoa()
         rc, out = self.cli()
         self.assertEqual(rc, 0)
-        self.assertIn("| juice-shop | malli-a | 2 | 33.3 | 50.0 | 4 | 15.0 | 15 min 00 s | 0.1500 |", out)
-        self.assertIn("| juice-shop | malli-b | 1 | 33.3 | 33.3 | 2 | 7.0 | 1 h 01 min | 1.0000 |", out)
+        self.assertIn("| juice-shop | puuttuu | malli-a | puuttuu | 2 | 33.3 | 50.0 | 4 | 15.0 | 15 min 00 s | 0.1500 |", out)
+        self.assertIn("| juice-shop | puuttuu | malli-b | puuttuu | 1 | 33.3 | 33.3 | 2 | 7.0 | 1 h 01 min | 1.0000 |", out)
         self.assertNotIn(self.d, out)  # ei polkuja
         rc, out = self.cli("--json")
         self.assertEqual(rc, 0)
@@ -100,6 +100,99 @@ class Kooste(Pohja):
         self.kirjoita("a1.json", ajo(kohde="juice-shop"))
         self.kirjoita("a2.json", ajo(kohde="dvwa"))
         self.assertEqual([r["kohde"] for r in m.kooste(m.lue_ajot(self.d)[0])], ["dvwa", "juice-shop"])
+
+
+class Versio(Pohja):
+    C1 = "fc7f45b0123456789abcdef0123456789abcdef0"
+    C2 = "1d64f5f"
+
+    def versioajo(self, versio=None, commit=None, **kw):
+        a = ajo(**kw)
+        if versio is not None:
+            a["kohde_versio"] = versio
+        if commit is not None:
+            a["koneisto_commit"] = commit
+        return a
+
+    def test_eri_versiot_eri_riveille(self):
+        self.kirjoita("a1.json", self.versioajo("20.5.0", self.C1))
+        self.kirjoita("a2.json", self.versioajo("20.5.0", self.C2, p=pisteet(("testiBetaChallenge",))))
+        self.kirjoita("a3.json", self.versioajo("19.2.1", self.C1))
+        self.kirjoita("vanha.json", ajo())  # ilman uusia kenttia
+        ajot, hylatyt = m.lue_ajot(self.d)
+        self.assertEqual(hylatyt, [])
+        rivit = m.kooste(ajot)
+        self.assertEqual([(r["kohde_versio"], r["ajoja"]) for r in rivit],
+                         [("19.2.1", 1), ("20.5.0", 2), ("puuttuu", 1)])
+        self.assertEqual(rivit[1]["koneisto_commit"], "1d64f5f, fc7f45b")
+        self.assertEqual(rivit[1]["onnistuminen_mediaani_prosentti"], 33.3)  # vain 20.5.0:n ajot
+        self.assertEqual(rivit[0]["onnistuminen_mediaani_prosentti"], 50.0)
+        self.assertEqual(rivit[2]["koneisto_commit"], "puuttuu")
+        md = m.markdown(rivit)
+        self.assertIn("| Kohde | Versio | Malli | Koneiston commit | Ajoja |", md)
+        self.assertIn("| juice-shop | 20.5.0 | malli-a | 1d64f5f, fc7f45b | 2 | 33.3 |", md)
+        self.assertIn("| juice-shop | puuttuu | malli-a | puuttuu | 1 |", md)
+        self.assertNotIn(self.C1, md)  # vain lyhyet commitit
+        rc, out = self.cli("--json")
+        self.assertEqual(rc, 0)
+        k = json.loads(out)["kooste"]
+        self.assertEqual([(r["kohde_versio"], r["koneisto_commit"]) for r in k],
+                         [("19.2.1", "fc7f45b"), ("20.5.0", "1d64f5f, fc7f45b"), ("puuttuu", "puuttuu")])
+
+    def test_osalta_commit_puuttuu(self):
+        self.kirjoita("a1.json", self.versioajo("20.5.0", self.C2))
+        self.kirjoita("a2.json", self.versioajo("20.5.0"))
+        rivit = m.kooste(m.lue_ajot(self.d)[0])
+        self.assertEqual((len(rivit), rivit[0]["koneisto_commit"]), (1, "1d64f5f, puuttuu"))
+
+    def test_null_on_puuttuva(self):
+        a = ajo()
+        a["kohde_versio"] = None
+        a["koneisto_commit"] = None
+        self.kirjoita("a.json", a)
+        r = m.kooste(m.lue_ajot(self.d)[0])[0]
+        self.assertEqual((r["kohde_versio"], r["koneisto_commit"]), ("puuttuu", "puuttuu"))
+
+    def test_versiojarjestys_numeerinen(self):
+        for i, v in enumerate(("20.5.0", "9.1", "20.5.0-rc1", "puuttuu")):
+            self.kirjoita("a%d.json" % i, self.versioajo(None if v == "puuttuu" else v))
+        self.assertEqual([r["kohde_versio"] for r in m.kooste(m.lue_ajot(self.d)[0])],
+                         ["9.1", "20.5.0", "20.5.0-rc1", "puuttuu"])
+
+    def test_kelvolliset_versiot(self):
+        for v in ("20", "20.5", "20.5.0", "20.5.0-rc1", "17.0.0-beta"):
+            with self.subTest(v=v):
+                self.kirjoita("x.json", self.versioajo(v))
+                self.assertEqual(m.lue_ajot(self.d)[0][0]["kohde_versio"], v)
+
+    def test_vastakoe_vaara_versio(self):
+        for v in ("203.0.113.5", "198.51.100.120", "v20.5.0", "20.5.0\n", "20.5.0-", "20.5.0-rc.1", "20.5.0-1",
+                  "../20", "", " 20.5.0", "20..5", "12345.0", "20.5.0-" + "a" * 21, 20.5, 20, True, ["20"]):
+            with self.subTest(v=v):
+                self.kirjoita("x.json", self.versioajo(v))
+                ajot, hylatyt = m.lue_ajot(self.d)
+                self.assertEqual((ajot, hylatyt[0]["syy"]), ([], "kohde_versio ei ole versio (esim. 20.5.0)"))
+
+    def test_vastakoe_vaara_commit(self):
+        for c in ("fc7f45", "FC7F45B", "fc7f45g", "fc7f45b\n", "x" * 7, "a" * 41, "fc7f45b ", "", 1234567,
+                  True, ["fc7f45b"]):
+            with self.subTest(c=c):
+                self.kirjoita("x.json", self.versioajo(commit=c))
+                ajot, hylatyt = m.lue_ajot(self.d)
+                self.assertEqual((ajot, hylatyt[0]["syy"]),
+                                 ([], "koneisto_commit ei ole 7-40 heksadesimaalimerkkia"))
+
+    def test_vaara_tiedosto_ei_kaada_muita(self):
+        self.kirjoita("hyva.json", self.versioajo("20.5.0", self.C2))
+        self.kirjoita("ip.json", self.versioajo("203.0.113.5"))
+        self.kirjoita("commit.json", self.versioajo("20.5.0", "ei-heksa"))
+        ajot, hylatyt = m.lue_ajot(self.d)
+        self.assertEqual(len(ajot), 1)
+        self.assertEqual(sorted(h["tiedosto"] for h in hylatyt), ["commit.json", "ip.json"])
+        rc, out = self.cli()
+        self.assertEqual(rc, 0)
+        self.assertIn("Hylattyja ajotiedostoja: 2", out)
+        self.assertNotIn("203.0.113.5", out)
 
 
 class Hylkaykset(Pohja):
