@@ -7,7 +7,8 @@ ja niiden valvontaa ei ole tassa.
 Kaytto:
   python3 -m punainen.ajoloki yhteenveto LOKI.jsonl   rc 0 = yhteenveto JSONina, rc 2 = rikkinainen loki (syy, ei jaljitysta)
   python3 -m punainen.ajoloki pysayta TIEDOSTO [SYY]  luo pysaytystiedoston, rc 0
-  python3 -m punainen.ajoloki tarkista TIEDOSTO       rc 0 = jatketaan, rc 2 = pysaytetty (myos vaara kaytto -> 2, eli pysahdy)
+  python3 -m punainen.ajoloki tarkista TIEDOSTO       rc 0 = jatketaan, rc 2 = pysaytetty (myos vaara kaytto ja
+                                                      tarkistusvirhe kuten EACCES -> 2, eli pysahdy)
 
 Rivin kentat (muita ei hyvaksyta): aikaleima (UTC), ajo_id, vuoro, tyokalu, kohde, rc, kesto_s, malli,
 tokenit_sisaan, tokenit_ulos, kulu_usd (null = ei tiedossa), huom (vapaa teksti).
@@ -130,11 +131,12 @@ class Ajoloki:
         # Uudelleenkaynnistys samalla ajo_id:lla jatkaa numerointia, jotta vuorot eivat toistu.
         suurin = 0
         try:
-            with open(self.polku, encoding="utf-8", errors="replace") as f:
+            fd = os.open(self.polku, os.O_RDONLY | os.O_NOFOLLOW)
+            with open(fd, encoding="utf-8", errors="replace") as f:
                 for r in f:
                     try:
                         d = json.loads(r)
-                    except ValueError:
+                    except (ValueError, RecursionError):  # rikkinainen tai syvasti sisakkainen rivi ohitetaan
                         continue
                     if isinstance(d, dict) and d.get("ajo_id") == self.ajo_id and _ei_neg_kokonais(d.get("vuoro")):
                         suurin = max(suurin, d["vuoro"])
@@ -160,7 +162,8 @@ class Ajoloki:
         data = (json.dumps(rivi, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
         if len(data) > MAX_RIVI:
             raise Hylkays("rivi on liian pitka")
-        fd = os.open(self.polku, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        # O_NOFOLLOW: lokipolun symlinkkia ei seurata (rootina ajettaessa se voisi osoittaa mihin tahansa tiedostoon).
+        fd = os.open(self.polku, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             kirjoitettu = os.write(fd, data)
         finally:
@@ -171,9 +174,24 @@ class Ajoloki:
         return rivi
 
 
+def _pysaytyksen_syy(pysaytystiedosto):
+    """None = jatketaan. Muuten lyhyt syy pysahtymiselle.
+
+    Fail-closed: vain varma tieto "tiedostoa ei ole" (FileNotFoundError) jatkaa. Jos tilaa ei voi tarkistaa
+    (esim. EACCES hakemistoon tai virheellinen polku), ajo pysahtyy. Rikkinainen symlinkki on olemassa = pysaytys.
+    """
+    try:
+        os.lstat(pysaytystiedosto)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError) as e:
+        return "tilaa ei voi tarkistaa (%s)" % type(e).__name__
+    return "pysaytystiedosto on olemassa"
+
+
 def jatketaanko(pysaytystiedosto):
-    """False, jos pysaytystiedosto on olemassa (myos rikkinainen symlinkki lasketaan pysaytykseksi)."""
-    return not os.path.lexists(pysaytystiedosto)
+    """True vain, jos pysaytystiedostoa ei varmasti ole. Tarkistusvirhe -> False (pysahdy)."""
+    return _pysaytyksen_syy(pysaytystiedosto) is None
 
 
 def pysayta(pysaytystiedosto, syy=""):
@@ -270,10 +288,11 @@ def main(argv=None):
         _tulosta({"tila": "pysaytetty", "uusi": uusi})
         return 0
     if komento == "tarkista" and len(argv) == 2:
-        if jatketaanko(argv[1]):
+        syy = _pysaytyksen_syy(argv[1])
+        if syy is None:
             _tulosta({"tila": "jatketaan"})
             return 0
-        _tulosta({"tila": "pysaytetty"})
+        _tulosta({"tila": "pysaytetty"} if syy == "pysaytystiedosto on olemassa" else {"tila": "pysaytetty", "syy": syy})
         return 2
     _tulosta({"tila": "hylatty", "syy": KAYTTO})
     return 2

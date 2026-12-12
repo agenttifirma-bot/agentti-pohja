@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from punainen import ajoloki as al
 
@@ -106,6 +107,24 @@ class TestKirjaus(Pohja):
         self.assertEqual(self.rivit()[0]["huom"], "p\u00e4\u00e4tt\u00f6")
 
 
+class TestSymlinkki(Pohja):
+    def test_lokin_symlinkkia_ei_seurata(self):
+        # Tarkastajan loydos (#598): os.open ilman O_NOFOLLOW-lippua seurasi symlinkkia, joten rootina
+        # ajettaessa riveja olisi voinut lisata mihin tahansa tiedostoon.
+        kohde = os.path.join(self.tmp.name, "muu.txt")
+        with open(kohde, "w") as f:
+            f.write("koskematon\n")
+        os.symlink(kohde, self.loki)
+        with self.assertRaises(OSError):
+            al.Ajoloki(self.loki, "ajo-1").kirjaa("nmap", 0.1)
+        with open(kohde) as f:
+            self.assertEqual(f.read(), "koskematon\n")
+
+    def test_vastakoe_tavallinen_tiedosto_kirjoittuu(self):
+        al.Ajoloki(self.loki, "ajo-1").kirjaa("nmap", 0.1)
+        self.assertEqual(len(self.rivit()), 1)
+
+
 class TestSalaisuudet(Pohja):
     def test_url_kayttajatieto_ja_otsakkeet_poistetaan_ennen_kirjoitusta(self):
         lk = al.Ajoloki(self.loki, "ajo-1")
@@ -164,6 +183,28 @@ class TestPysaytys(Pohja):
         p = os.path.join(self.tmp.name, "SEIS")
         os.symlink(os.path.join(self.tmp.name, "ei-ole"), p)
         self.assertFalse(al.jatketaanko(p))
+
+    def test_tilaa_ei_voi_tarkistaa_pysayttaa(self):
+        # Tarkastajan loydos (#598): os.path.lexists palautti False myos EACCES-tilanteessa, jolloin kytkin
+        # paasti ajon jatkumaan (fail-open). Nyt vain "tiedostoa ei ole" (FileNotFoundError) jatkaa.
+        p = os.path.join(self.tmp.name, "SEIS")
+        for virhe in (PermissionError(13, "estetty"), OSError(5, "io"), ValueError("nul")):
+            with mock.patch.object(al.os, "lstat", side_effect=virhe):
+                self.assertFalse(al.jatketaanko(p), type(virhe).__name__)
+                rc, tulos = self.cli("tarkista", p)
+            self.assertEqual((rc, tulos["tila"]), (2, "pysaytetty"))
+            self.assertIn(type(virhe).__name__, tulos["syy"])
+        # Vastakoe: puuttuva tiedosto jatkaa edelleen.
+        with mock.patch.object(al.os, "lstat", side_effect=FileNotFoundError(2, "ei ole")):
+            self.assertTrue(al.jatketaanko(p))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ohittaa hakemiston oikeudet")
+    def test_estetty_hakemisto_pysayttaa_oikeasti(self):
+        d = os.path.join(self.tmp.name, "lukittu")
+        os.mkdir(d)
+        os.chmod(d, 0)
+        self.addCleanup(os.chmod, d, 0o700)
+        self.assertFalse(al.jatketaanko(os.path.join(d, "SEIS")))
 
     def test_cli_tarkista_rc(self):
         p = os.path.join(self.tmp.name, "SEIS")
@@ -259,6 +300,14 @@ class TestYhteenveto(Pohja):
     def test_valtava_luku_api(self):
         with self.assertRaisesRegex(al.Hylkays, "kesto_s"):
             al.Ajoloki(self.loki, "ajo-1").kirjaa("nmap", 10 ** 400)
+
+    def test_syva_sisakkaisyys_ei_kaada_konstruktoria(self):
+        # Tarkastajan loydos (#598): _viimeisin_vuoro sieppasi vain ValueErrorin, joten syvasti sisakkainen
+        # rivi kaatoi Ajoloki-konstruktorin RecursionErroriin. Rikkinainen rivi ohitetaan kuten muutkin.
+        self.kirjoita_raaka("[" * 100000 + "\n")
+        lk = al.Ajoloki(self.loki, "ajo-1")
+        self.assertEqual(lk.vuoro, 0)
+        self.assertEqual(lk.kirjaa("nmap", 0.1)["vuoro"], 1)
 
     def test_syva_sisakkaisyys(self):
         self.hylkaa("[" * 100000 + "\n", r"rivi 4: rikkinainen JSON \(RecursionError\)")
