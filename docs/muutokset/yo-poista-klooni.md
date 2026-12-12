@@ -1,1 +1,1 @@
-- poista_klooni: uusi tools/poista_klooni.py poistaa tyokloonin vain, jos siina ei ole muutoksia, stashia tai etahaaralta puuttuvia committeja (oletus kuiva-ajo, --poista poistaa); estaa pushaamattoman tyon katoamisen
+- poista_klooni: uusi tools/poista_klooni.py poistaa tyokloonin vain, jos siina ei ole muutoksia, ohitettuja tiedostoja, stashia tai linkitettyja worktreeita eika yhtaan etapaasta (git ls-remote) puuttuvaa refia (haarat, tagit, HEAD); poisto menee karanteenin kautta ja tarkistetaan uudelleen (oletus kuiva-ajo, --poista poistaa); estaa tyon katoamisen

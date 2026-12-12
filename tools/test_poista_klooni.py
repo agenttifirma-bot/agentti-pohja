@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from tools import poista_klooni as pk
 
@@ -64,7 +65,7 @@ class PoistaKlooniTesti(unittest.TestCase):
         git(self.k, "commit", "-q", "-m", "pushaamaton")
         rc, ulos = self.aja("--poista", self.k)
         self.assertEqual(rc, 2)
-        self.assertIn("pushaamaton", ulos)
+        self.assertIn("etapaassa", ulos)
         self.assertTrue(os.path.isdir(self.k))
 
     def test_pushattu_haara_sallitaan(self):
@@ -117,6 +118,94 @@ class PoistaKlooniTesti(unittest.TestCase):
 
     def test_olematon_polku_kieltaa(self):
         self.assertTrue(self.tarkista(os.path.join(self.juuri, "ei-ole")))
+
+    # --- tarkastajan loydokset (PR #607, commit 827044b) ---
+
+    def _kirjoita(self, nimi, sisalto="x\n"):
+        with open(os.path.join(self.k, nimi), "w") as f:
+            f.write(sisalto)
+
+    def test_ohitettu_tiedosto_kieltaa(self):
+        self._kirjoita(".gitignore", "*.env\n")
+        git(self.k, "add", ".gitignore")
+        git(self.k, "commit", "-q", "-m", "ignore")
+        git(self.k, "push", "-q", "origin", "main")
+        self.assertEqual(self.tarkista(), [])
+        self._kirjoita("paikallinen.env", "ARVO=1\n")
+        syyt = self.tarkista()
+        self.assertTrue(any("ohitettu" in s for s in syyt), syyt)
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertTrue(os.path.exists(os.path.join(self.k, "paikallinen.env")))
+
+    def test_pushaamaton_tagi_kieltaa(self):
+        git(self.k, "checkout", "-q", "--detach")
+        self._kirjoita("b.txt")
+        git(self.k, "add", "b.txt")
+        git(self.k, "commit", "-q", "-m", "vain tagissa")
+        git(self.k, "tag", "vain-tagi")
+        git(self.k, "checkout", "-q", "main")
+        syyt = self.tarkista()
+        self.assertTrue(any("etapaassa" in s for s in syyt), syyt)
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertTrue(os.path.isdir(self.k))
+
+    def test_pushattu_tagi_sallitaan(self):
+        git(self.k, "tag", "-a", "-m", "v", "v1")
+        git(self.k, "push", "-q", "origin", "v1")
+        self.assertEqual(self.tarkista(), [])
+
+    def test_etapaasta_poistettu_haara_kieltaa(self):
+        git(self.k, "checkout", "-q", "-b", "yo/x")
+        self._kirjoita("b.txt")
+        git(self.k, "add", "b.txt")
+        git(self.k, "commit", "-q", "-m", "haarassa")
+        git(self.k, "push", "-q", "-u", "origin", "yo/x")
+        git(self.k, "checkout", "-q", "main")
+        self.assertEqual(self.tarkista(), [])
+        # haara poistuu etapaasta; paikallinen seurantaref origin/yo/x jaa vanhentuneena
+        git(self.origin, "branch", "-q", "-D", "yo/x")
+        syyt = self.tarkista()
+        self.assertTrue(any("etapaassa" in s for s in syyt), syyt)
+
+    def test_etapaan_tila_ei_selvia_kieltaa(self):
+        git(self.k, "remote", "set-url", "origin", os.path.join(self._tmp.name, "ei-ole.git"))
+        syyt = self.tarkista()
+        self.assertTrue(any("etapaan tilaa ei saatu" in s for s in syyt), syyt)
+
+    def test_ei_etapaata_kieltaa(self):
+        git(self.k, "remote", "remove", "origin")
+        syyt = self.tarkista()
+        self.assertTrue(any("etapaata ei ole" in s for s in syyt), syyt)
+
+    def test_linkitetty_worktree_kieltaa(self):
+        wt = os.path.join(os.path.realpath(self._tmp.name), "wt")
+        git(self.k, "worktree", "add", "-q", "-b", "yo/wt", wt)
+        syyt = self.tarkista()
+        self.assertTrue(any("worktree" in s for s in syyt), syyt)
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertTrue(os.path.isdir(self.k))
+
+    def test_karanteeni_siivotaan_onnistuneen_poiston_jalkeen(self):
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 0)
+        self.assertEqual(os.listdir(self.juuri), [])
+
+    def test_aikaikkuna_samanaikainen_muutos_palauttaa_hakemiston(self):
+        oikea = os.rename
+
+        def rinnakkainen(a, b):
+            oikea(a, b)
+            with open(os.path.join(b, "kesken.txt"), "w") as f:  # toinen agentti ehti kirjoittaa
+                f.write("tyo\n")
+
+        with mock.patch.object(pk.os, "rename", rinnakkainen):
+            rc, ulos = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertTrue(os.path.exists(os.path.join(self.k, "kesken.txt")))
+        self.assertEqual(os.listdir(self.juuri), ["repo"])
 
 
 if __name__ == "__main__":
