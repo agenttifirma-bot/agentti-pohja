@@ -198,6 +198,16 @@ class TestPysaytys(Pohja):
         with mock.patch.object(al.os, "lstat", side_effect=FileNotFoundError(2, "ei ole")):
             self.assertTrue(al.jatketaanko(p))
 
+    def test_tyhja_polku_tai_puuttuva_hakemisto_pysayttaa(self):
+        # Riippumaton tarkastus 12.12.: tyhja polku (asettamaton "$SEIS") ja polku, jonka hakemistoa ei ole,
+        # jatkoivat ajoa, vaikka pysaytystiedostoa ei voisi koskaan luoda niihin.
+        for p in ("", os.path.join(self.tmp.name, "ei-ole", "SEIS")):
+            self.assertFalse(al.jatketaanko(p), repr(p))
+            rc, tulos = self.cli("tarkista", p)
+            self.assertEqual((rc, tulos["tila"]), (2, "pysaytetty"), repr(p))
+        # Vastakoe: olemassa olevan hakemiston puuttuva tiedosto jatkaa.
+        self.assertTrue(al.jatketaanko(os.path.join(self.tmp.name, "SEIS")))
+
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ohittaa hakemiston oikeudet")
     def test_estetty_hakemisto_pysayttaa_oikeasti(self):
         d = os.path.join(self.tmp.name, "lukittu")

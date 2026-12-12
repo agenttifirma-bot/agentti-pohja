@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 
 KENTAT = ("aikaleima", "ajo_id", "vuoro", "tyokalu", "kohde", "rc", "kesto_s", "malli",
@@ -177,16 +178,25 @@ class Ajoloki:
 def _pysaytyksen_syy(pysaytystiedosto):
     """None = jatketaan. Muuten lyhyt syy pysahtymiselle.
 
-    Fail-closed: vain varma tieto "tiedostoa ei ole" (FileNotFoundError) jatkaa. Jos tilaa ei voi tarkistaa
-    (esim. EACCES hakemistoon tai virheellinen polku), ajo pysahtyy. Rikkinainen symlinkki on olemassa = pysaytys.
+    Fail-closed: vain varma tieto "tiedostoa ei ole, mutta sen hakemisto on" jatkaa. Jos tilaa ei voi tarkistaa
+    (esim. EACCES hakemistoon, tyhja polku tai puuttuva hakemisto), ajo pysahtyy. Rikkinainen symlinkki on olemassa = pysaytys.
     """
+    if not isinstance(pysaytystiedosto, (str, bytes, os.PathLike)) or not os.fspath(pysaytystiedosto):
+        return "pysaytystiedoston polku puuttuu"  # esim. asettamaton ymparistomuuttuja
     try:
         os.lstat(pysaytystiedosto)
     except FileNotFoundError:
-        return None
+        pass
     except (OSError, ValueError, TypeError) as e:
         return "tilaa ei voi tarkistaa (%s)" % type(e).__name__
-    return "pysaytystiedosto on olemassa"
+    else:
+        return "pysaytystiedosto on olemassa"
+    # Tiedostoa ei ole. Jatketaan vain, jos sen hakemisto on olemassa, eli pysaytystiedoston voi luoda.
+    try:
+        hakemisto_ok = stat.S_ISDIR(os.stat(os.path.dirname(os.path.abspath(pysaytystiedosto))).st_mode)
+    except (OSError, ValueError, TypeError) as e:
+        return "hakemistoa ei voi tarkistaa (%s)" % type(e).__name__
+    return None if hakemisto_ok else "pysaytystiedoston hakemistoa ei ole"
 
 
 def jatketaanko(pysaytystiedosto):
