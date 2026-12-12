@@ -1,0 +1,1 @@
+- poista_klooni: uusi tools/poista_klooni.py poistaa tyokloonin vain, jos siina ei ole muutoksia, stashia tai etahaaralta puuttuvia committeja (oletus kuiva-ajo, --poista poistaa); estaa pushaamattoman tyon katoamisen
