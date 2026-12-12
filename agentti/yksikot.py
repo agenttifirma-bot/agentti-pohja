@@ -5,7 +5,7 @@ KOHINA = ("dev-mqueue.mount", "run-lock.mount", "tmp.mount")
 
 
 def _yksikon_nimi(rivi):
-    """Rivin ensimmainen sana, kun mahdollinen alussa oleva `●`- tai `*`-merkki ohitetaan."""
+    """Rivin ensimmainen sana, kun mahdollinen alussa oleva `\u25cf`- tai `*`-merkki ohitetaan."""
     sanat = rivi.split()
     if sanat and sanat[0] in ("\u25cf", "*"):
         sanat = sanat[1:]
