@@ -1,0 +1,1 @@
+- Hakukontin kerrossimulaatio: sim_kerrokset.sh tarkistaa ip_forward- ja forwarding-kirjoitukset ja ohittuu (TULOS ohitus proc_sys_vain_luku), kun /proc/sys on vain luku -tilassa (yöjonon ProtectKernelTunables=true). Aiemmin kirjoitus epäonnistui hiljaa ja KerrosSimulaatioTesti kaatui neljällä väärällä tuloksella. Uusi testi ProcSysVainLukuTesti varmistaa ohituksen.

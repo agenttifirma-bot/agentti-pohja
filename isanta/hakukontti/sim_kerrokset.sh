@@ -63,8 +63,16 @@ ip link add name veth126 type veth peer name eth0 netns "$OC"
 ip link set veth126 master vmbr8 up
 ip route add default via 198.51.100.2
 # Kuten isannalla: ip_forward=0, reititys vain liitannoittain (tailscale0 mukana, jotta Tailscalen reititys mitataan).
-echo 0 > /proc/sys/net/ipv4/ip_forward
-for l in vmbr3 vmbr0 tailscale0 vmbr8; do echo 1 > "/proc/sys/net/ipv4/conf/$l/forwarding"; done
+# Kirjoitus tarkistetaan lukemalla arvo takaisin. Jos /proc/sys on vain luku -tilassa (esim. systemd:n
+# ProtectKernelTunables=true), reititys jaisi pois ja testit kaatuisivat vaarin tuloksin: ohitetaan kuten dummy-moduulin puuttuessa.
+aseta_sysctl() { { echo "$2" > "$1"; } 2>/dev/null && [ "$(cat "$1" 2>/dev/null)" = "$2" ]; }
+sysctl_ok=1
+aseta_sysctl /proc/sys/net/ipv4/ip_forward 0 || sysctl_ok=0
+for l in vmbr3 vmbr0 tailscale0 vmbr8; do aseta_sysctl "/proc/sys/net/ipv4/conf/$l/forwarding" 1 || sysctl_ok=0; done
+if [ "$sysctl_ok" != 1 ]; then
+	tulos ohitus proc_sys_vain_luku
+	exit 0
+fi
 
 n "$CT" ip link set lo up
 n "$CT" ip addr add 198.18.0.3/24 dev eth0
