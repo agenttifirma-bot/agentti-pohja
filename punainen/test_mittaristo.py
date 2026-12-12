@@ -153,12 +153,12 @@ class Hylkaykset(Pohja):
 
     def test_aika_sama_kaikilla_versioilla(self):
         for alkoi in ("20261212T080000Z", "2026-W50-1", "2026-12-12", "2026-12-12T08:00:00",
-                      "2026-12-12T08:00:00.5Zx"):
+                      "2026-12-12T08:00:00.5Zx", "2026-12-12T08:00:00.5+02:00"):
             with self.subTest(alkoi=alkoi):
                 a = ajo()
                 a["alkoi"] = alkoi
                 self.syy(a)
-        for alkoi in ("2026-12-12T08:00:00Z", "2026-12-12T08:00:00.5+02:00"):
+        for alkoi in ("2026-12-12T08:00:00Z", "2026-12-12T08:00:00.500+02:00", "2026-12-12T08:00:00.123456Z"):
             a = ajo()
             a["alkoi"] = alkoi
             self.assertEqual(len(m.lue_ajot(self._yksi(a))[0]), 1)

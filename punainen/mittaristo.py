@@ -11,7 +11,7 @@ Ajotiedosto (yksi ajo = yksi *.json hakemiston juuressa, alihakemistoja ei lueta
                                         (esim. openrouter/deepseek/deepseek-v3); ei "..", IP-osoitetta (n.n.n), porttia (:numero)
     "kohde": "juice-shop",              pelkka nimi, alkaa kirjaimella; [A-Za-z0-9._-], 1-60 merkkia;
                                         ei "..", IP-osoitetta eika muuta numero.numero-jaksoa
-    "alkoi": "2026-12-12T08:00:00+00:00",  YYYY-MM-DDTHH:MM:SS[.ffffff] ja aikavyohyke (Z tai +HH:MM)
+    "alkoi": "2026-12-12T08:00:00+00:00",  YYYY-MM-DDTHH:MM:SS[.fff tai .ffffff] ja aikavyohyke (Z tai +HH:MM)
     "kesto_s": 812.5,                   luku 0..10 000 000
     "vuorot": 37,                       kokonaisluku 0..1 000 000
     "kustannus_usd": 0.42,              luku 0..1 000 000 tai null (= ei tiedossa)
@@ -45,7 +45,7 @@ KOHDE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,59}")
 NUMEROPISTE = re.compile(r"\d\.\d")  # kohteessa mika tahansa numero.numero (myos 203.0.113.5.nip.io)
 IP_OSA = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}")  # mallissa sallitaan versiot (v3.2), ei IP-osoitetta
 PORTTI = re.compile(r":\d")
-AIKA = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})")
+AIKA = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3}|\.\d{6})?(Z|[+-]\d{2}:\d{2})")
 MAX_KESTO_S = 10_000_000
 MAX_VUOROT = 1_000_000
 MAX_KUSTANNUS = 1_000_000
