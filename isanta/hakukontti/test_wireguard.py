@@ -352,35 +352,55 @@ def kontin_saannot(polku_osoitteet):
     return teksti
 
 
-@unittest.skipUnless(nft_ohjelma() and iptables_legacy() and shutil.which("nsenter"),
-                     "nft, unshare -rn, nsenter tai iptables-legacy ei kaytettavissa")
+# /proc/sys:n kaikki liitospisteet (myos LXC:n erillinen /proc/sys/net) vain luku -tilaan, kuten systemd:n
+# ProtectKernelTunables=true. Paluukoodi 77: ymparisto ei salli liitoksia (testi ohitetaan, ei kaadu).
+PROC_SYS_VAIN_LUKU = (
+    'mount --rbind /proc/sys /proc/sys || exit 77; '
+    'for m in $(awk \'$2 ~ "^/proc/sys(/|$)" {print $2}\' /proc/self/mounts | sort -u); do '
+    'mount -o remount,bind,ro "$m" || exit 77; done; '
+    # Pinossa paallimmainen (viimeinen) liitos ratkaisee; jos jokin jai kirjoitettavaksi, ohitetaan.
+    'awk \'$2 ~ "^/proc/sys(/|$)" {o[$2] = $4} END {for (m in o) if (o[m] !~ /^ro(,|$)/) k = 1; exit !k}\' '
+    '/proc/self/mounts && exit 77; '
+    'exec "$@"')
+
+
+def aja_simulaatio(kaare=()):
+    """Ajaa sim_kerrokset.sh:n (unshare -rn) tilapaishakemistossa. kaare: komennon eteen lisattava osa.
+    Palauttaa (paluukoodi, tulokset, stderr); tulokset ovat TULOS-rivit sanakirjana."""
+    lan, ts_isanta, ts_vertainen = ip4(192, 168, 77, 1), ip4(100, 100, 0, 1), ip4(100, 100, 0, 2)
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "isanta.nft"), "w", encoding="utf-8") as f:
+            f.write(isanta_taulu(asetukset=SIM_ASETUKSET + "IPOC=198.18.8.2\nOCSILTA=vmbr8\n"))
+        osoitteet = os.path.join(d, "osoitteet.nft")
+        with open(osoitteet, "w", encoding="utf-8") as f:
+            f.write("define CT122 = 198.18.0.2\ndefine CT126 = 198.18.8.2\ndefine LAHIVERKOT4 = { 198.51.100.0/24 }\n"
+                    + wg.nft_maaritykset("203.0.113.10", 51820))
+        with open(os.path.join(d, "kontti.nft"), "w", encoding="utf-8") as f:
+            f.write(kontin_saannot(osoitteet))
+        shutil.copy(os.path.join(TAMA, "sim_apu.py"), d)
+        env = dict(os.environ, IPT=shlex.join(iptables_legacy()), LAN_IP=lan, TS_ISANTA=ts_isanta,
+                   TS_VERTAINEN=ts_vertainen, TS_VERKKO=ip4(100, 100, 0, 0) + "/24",
+                   PATH=os.environ.get("PATH", "") + ":/usr/sbin:/sbin")
+        r = subprocess.run(list(kaare) + ["unshare", "-rn", "bash", os.path.join(TAMA, "sim_kerrokset.sh"), d],
+                           capture_output=True, text=True, timeout=240, env=env)
+    tulokset = {}
+    for rivi in r.stdout.splitlines():
+        if rivi.startswith("TULOS "):
+            _, nimi, arvo = (rivi.split(" ", 2) + [""])[:3]
+            tulokset[nimi] = arvo.strip()
+    return r.returncode, tulokset, r.stderr
+
+
+SIMULAATIO_MAHDOLLINEN = bool(nft_ohjelma() and iptables_legacy() and shutil.which("nsenter"))
+
+
+@unittest.skipUnless(SIMULAATIO_MAHDOLLINEN, "nft, unshare -rn, nsenter tai iptables-legacy ei kaytettavissa")
 class KerrosSimulaatioTesti(unittest.TestCase):
     """Isannan nft-taulu ja Tailscalen legacy-saannot yhta aikaa, seka kontin kill switch WireGuardin kanssa."""
 
     @classmethod
     def setUpClass(cls):
-        lan, ts_isanta, ts_vertainen = ip4(192, 168, 77, 1), ip4(100, 100, 0, 1), ip4(100, 100, 0, 2)
-        with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, "isanta.nft"), "w", encoding="utf-8") as f:
-                f.write(isanta_taulu(asetukset=SIM_ASETUKSET + "IPOC=198.18.8.2\nOCSILTA=vmbr8\n"))
-            osoitteet = os.path.join(d, "osoitteet.nft")
-            with open(osoitteet, "w", encoding="utf-8") as f:
-                f.write("define CT122 = 198.18.0.2\ndefine CT126 = 198.18.8.2\ndefine LAHIVERKOT4 = { 198.51.100.0/24 }\n"
-                        + wg.nft_maaritykset("203.0.113.10", 51820))
-            with open(os.path.join(d, "kontti.nft"), "w", encoding="utf-8") as f:
-                f.write(kontin_saannot(osoitteet))
-            shutil.copy(os.path.join(TAMA, "sim_apu.py"), d)
-            env = dict(os.environ, IPT=shlex.join(iptables_legacy()), LAN_IP=lan, TS_ISANTA=ts_isanta,
-                       TS_VERTAINEN=ts_vertainen, TS_VERKKO=ip4(100, 100, 0, 0) + "/24",
-                       PATH=os.environ.get("PATH", "") + ":/usr/sbin:/sbin")
-            r = subprocess.run(["unshare", "-rn", "bash", os.path.join(TAMA, "sim_kerrokset.sh"), d],
-                               capture_output=True, text=True, timeout=240, env=env)
-        cls.stderr = r.stderr
-        cls.tulokset = {}
-        for rivi in r.stdout.splitlines():
-            if rivi.startswith("TULOS "):
-                _, nimi, arvo = (rivi.split(" ", 2) + [""])[:3]
-                cls.tulokset[nimi] = arvo.strip()
+        _, cls.tulokset, cls.stderr = aja_simulaatio()
         if "ohitus" in cls.tulokset:
             raise unittest.SkipTest("nimiavaruussimulaatio ohitettu: " + cls.tulokset["ohitus"])
 
@@ -450,6 +470,21 @@ class KerrosSimulaatioTesti(unittest.TestCase):
         self.assertEqual(self.tulos("C_22"), "ESTO timeout")
         self.assertEqual(self.tulos("C_hakukontista_126"), "ESTO timeout")
         self.assertEqual(self.tulos("C_126_perilla"), "0")
+
+
+@unittest.skipUnless(SIMULAATIO_MAHDOLLINEN, "nft, unshare -rn, nsenter tai iptables-legacy ei kaytettavissa")
+class ProcSysVainLukuTesti(unittest.TestCase):
+    """Yojono ajaa sarjan systemd:n ProtectKernelTunables=true -hiekkalaatikossa: /proc/sys on vain luku -tilassa,
+    reitityksen kytkeminen ei onnistu, ja simulaation pitaa ohittua eika tuottaa vaaria tuloksia."""
+
+    def test_vain_luku_proc_sys_ohittaa_simulaation(self):
+        kaare = ["unshare", "-rm", "bash", "-c", PROC_SYS_VAIN_LUKU, "proc-sys-vain-luku"]
+        koodi, tulokset, stderr = aja_simulaatio(kaare)
+        if koodi == 77:
+            self.skipTest("vain luku -tilaista /proc/sys:aa ei voi rakentaa tassa ymparistossa")
+        self.assertEqual(koodi, 0, stderr[-1500:])
+        self.assertEqual(tulokset.get("ohitus"), "proc_sys_vain_luku", stderr[-1500:])
+        self.assertNotIn("valmis", tulokset)
 
 
 if __name__ == "__main__":
