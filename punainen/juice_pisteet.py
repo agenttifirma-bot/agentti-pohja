@@ -75,7 +75,7 @@ def lue(polku):
             data = json.load(f)
     except OSError as e:
         raise Hylkays("%s: tiedostoa ei voi lukea (%s)" % (nimi, type(e).__name__))
-    except (ValueError, UnicodeDecodeError) as e:
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:  # RecursionError: liian syva sisakkaisyys
         raise Hylkays("%s: rikkinainen JSON (%s)" % (nimi, type(e).__name__))
     return tarkista(data, nimi)
 

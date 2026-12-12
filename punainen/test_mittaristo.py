@@ -113,6 +113,15 @@ class Hylkaykset(Pohja):
     def test_rikkinainen_json(self):
         self.assertIn("rikkinainen JSON", self.syy("{ei json"))
 
+    def test_syva_sisakkaisyys_hylataan(self):
+        # RecursionError muuttuu tiedostokohtaiseksi hylkaykseksi; muut ajot luetaan yha
+        self.assertEqual(self.syy("[" * 100000), "rikkinainen JSON (RecursionError)")
+        self.assertEqual(self.syy("{\"a\": " * 100000), "rikkinainen JSON (RecursionError)")
+        self.kirjoita("hyva.json", ajo())
+        ajot, hylatyt = m.lue_ajot(self.d)
+        self.assertEqual(len(ajot), 1)
+        self.assertEqual(hylatyt, [{"tiedosto": "x.json", "syy": "rikkinainen JSON (RecursionError)"}])
+
     def test_vaara_kenttatyyppi(self):
         for kentta, arvo in (("vuorot", "10"), ("vuorot", True), ("vuorot", 1.5), ("kesto_s", None),
                              ("kesto_s", -1), ("kustannus_usd", "0.1"), ("malli", 5), ("alkoi", "eilen"),
