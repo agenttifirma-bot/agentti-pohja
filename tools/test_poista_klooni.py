@@ -20,6 +20,10 @@ class PoistaKlooniTesti(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        # tuotannossa vain https/ssh; testien etapaa on paikallinen hakemisto
+        p = mock.patch.object(pk, "SALLITUT_PROTOKOLLAT", ("https", "ssh", "file"))
+        p.start()
+        self.addCleanup(p.stop)
         self.juuri = os.path.join(os.path.realpath(self._tmp.name), "tyo")
         self.origin = os.path.join(os.path.realpath(self._tmp.name), "origin.git")
         os.makedirs(self.juuri)
@@ -206,6 +210,130 @@ class PoistaKlooniTesti(unittest.TestCase):
         self.assertEqual(rc, 2, ulos)
         self.assertTrue(os.path.exists(os.path.join(self.k, "kesken.txt")))
         self.assertEqual(os.listdir(self.juuri), ["repo"])
+
+    # --- tarkastajan loydokset (PR #607, commit f62d25b) ---
+
+    def _alimoduuli(self):
+        sub = os.path.join(os.path.realpath(self._tmp.name), "sub.git")
+        tyo = os.path.join(os.path.realpath(self._tmp.name), "subtyo")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", sub], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", tyo], check=True)
+        with open(os.path.join(tyo, "s.txt"), "w") as f:
+            f.write("s\n")
+        git(tyo, "add", "s.txt")
+        git(tyo, "commit", "-q", "-m", "sub alku")
+        git(tyo, "push", "-q", sub, "main")
+        git(self.k, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
+        git(self.k, "commit", "-q", "-m", "lisaa alimoduuli")
+        git(self.k, "push", "-q", "origin", "main")
+        return sub
+
+    def test_alimoduulin_pushaamaton_commit_kieltaa(self):
+        self._alimoduuli()
+        self.assertEqual(self.tarkista(), [])
+        s = os.path.join(self.k, "sub")
+        with open(os.path.join(s, "s.txt"), "a") as f:
+            f.write("paikallinen\n")
+        git(s, "commit", "-q", "-a", "-m", "vain alimoduulissa")
+        git(self.k, "add", "sub")
+        git(self.k, "commit", "-q", "-m", "osoitin")
+        git(self.k, "push", "-q", "origin", "main")  # superprojekti puhdas ja pushattu
+        syyt = self.tarkista()
+        self.assertTrue(any("alimoduuli" in x for x in syyt), syyt)
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertTrue(os.path.isdir(self.k))
+
+    def test_reflogin_commit_kieltaa(self):
+        git(self.k, "checkout", "-q", "--detach")
+        self._kirjoita("b.txt")
+        git(self.k, "add", "b.txt")
+        git(self.k, "commit", "-q", "-m", "irrotetun HEADin commit")
+        git(self.k, "checkout", "-q", "main")
+        syyt = self.tarkista()
+        self.assertTrue(any("reflog" in x for x in syyt), syyt)
+
+    def test_reset_hard_reflog_kieltaa(self):
+        self._kirjoita("b.txt")
+        git(self.k, "add", "b.txt")
+        git(self.k, "commit", "-q", "-m", "hukattu reset --hardilla")
+        git(self.k, "reset", "-q", "--hard", "origin/main")
+        syyt = self.tarkista()
+        self.assertTrue(any("reflog" in x for x in syyt), syyt)
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertTrue(os.path.isdir(self.k))
+
+    def _merkki(self):
+        return os.path.join(os.path.realpath(self._tmp.name), "ajettu.txt")
+
+    def _asetus(self, avain, arvo):
+        subprocess.run(["git", "-C", self.k, "config", avain, arvo], check=True)
+
+    def test_fsmonitor_ei_suoriudu(self):
+        skr = os.path.join(os.path.realpath(self._tmp.name), "fsm.sh")
+        with open(skr, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\n" % self._merkki())
+        os.chmod(skr, 0o755)
+        self._asetus("core.fsmonitor", skr)
+        syyt = self.tarkista()
+        self.assertTrue(syyt)
+        self.assertFalse(os.path.exists(self._merkki()))
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertFalse(os.path.exists(self._merkki()))
+        self.assertTrue(os.path.isdir(self.k))
+
+    def test_ssh_komento_ei_suoriudu(self):
+        skr = os.path.join(os.path.realpath(self._tmp.name), "ssh.sh")
+        with open(skr, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\nexit 1\n" % self._merkki())
+        os.chmod(skr, 0o755)
+        self._asetus("core.sshCommand", skr)
+        git(self.k, "remote", "set-url", "origin", "ssh://palvelin.invalid/repo.git")
+        syyt = self.tarkista()
+        self.assertTrue(syyt)
+        self.assertFalse(os.path.exists(self._merkki()))
+
+    def test_ext_protokolla_ei_suoriudu(self):
+        self._asetus("protocol.ext.allow", "always")
+        git(self.k, "remote", "set-url", "origin", "ext::sh -c 'touch %s; false'" % self._merkki())
+        syyt = self.tarkista()
+        self.assertTrue(any("osoite" in x or "asetus" in x for x in syyt), syyt)
+        self.assertFalse(os.path.exists(self._merkki()))
+
+    def test_tuntematon_asetus_kieltaa_ilman_ajoa(self):
+        self._asetus("diff.external", "touch " + self._merkki())
+        self._asetus("core.pager", "touch " + self._merkki())
+        syyt = self.tarkista()
+        self.assertTrue(any("asetus" in x for x in syyt), syyt)
+        self.assertFalse(os.path.exists(self._merkki()))
+
+    def test_valtetty_etapaan_nimi_kieltaa(self):
+        self._asetus("remote.--upload-pack=x.url", "https://example.invalid/r.git")
+        syyt = self.tarkista()
+        self.assertTrue(any("asetus" in x for x in syyt), syyt)
+
+    def test_aikaikkuna_kirjoitus_tarkistuksen_jalkeen_palauttaa(self):
+        def kirjoittaa(kar):
+            with open(os.path.join(kar, "myohainen.txt"), "w") as f:  # kirjoitus uudelleentarkistuksen jalkeen
+                f.write("tyo\n")
+            return []
+
+        with mock.patch.object(pk, "_avoimet_viittaukset", kirjoittaa):
+            rc, ulos = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertTrue(os.path.exists(os.path.join(self.k, "myohainen.txt")))
+        self.assertEqual(os.listdir(self.juuri), ["repo"])
+
+    def test_avoin_prosessi_kloonissa_kieltaa(self):
+        proc = subprocess.Popen(["sleep", "30"], cwd=self.k)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        rc, ulos = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("prosessi", ulos)
+        self.assertTrue(os.path.isdir(self.k))
 
 
 if __name__ == "__main__":
