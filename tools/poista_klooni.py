@@ -4,7 +4,8 @@
 Kaytto: python3 tools/poista_klooni.py [--juuri HAKEMISTO] [--kohde ETAPAA/HAARA] [--poista] POLKU
 Oletus on kuiva-ajo: tulostaa, poistettaisiinko ja miksi. Poisto vain valitsimella --poista.
 Paluukoodi: 0 = poisto sallittu (kuiva-ajo) tai tehty, 2 = kieltaytyminen tai virhe.
-Tarkistukset: ei muutoksia eika ohitettuja tiedostoja, ei stashia, ei linkitettyja worktreeita,
+Tarkistukset: ei muutoksia eika ohitettuja tiedostoja (myos jokaisen alimoduulin tyopuussa, eika
+.gitmodules-asetus ignore=all piilota niita), ei stashia, ei linkitettyja worktreeita, ei commondiria,
 ja jokainen paikallinen ref (haarat, tagit, HEAD), reflogin commit seka jokaisen alimoduulin
 (.git/modules) ref ja reflog on tallessa. Etapaan tila luetaan komennolla git ls-remote kaikista
 etapaista (myos forkista; vain luku, ei fetchia eika pushia); jos sita ei saada, kieltaydytaan.
@@ -161,25 +162,14 @@ def tarkista(polku, juuri=OLETUSJUURI, kohde=OLETUSKOHDE, tiedot=None):
         return ["hakemisto ei ole git-klooni (.git-hakemistoa ei ole)"]
     syyt = _config_syyt(os.path.join(polku, ".git", "config"), "kloonin .git/config")
     syyt += _moduulien_config_syyt(polku)
-    if os.path.exists(os.path.join(polku, ".git", "config.worktree")):
-        syyt.append("kloonin config.worktree: ei-sallittu asetustiedosto")
+    syyt += _gitdir_rakenne_syyt(polku)
     if syyt:
         return syyt  # kloonin konfiguraatioon ei luoteta: yhtaan git-komentoa ei ajeta
     rc, ulos = _git(polku, "rev-parse", "--show-toplevel")
     if rc != 0 or os.path.realpath(ulos.strip()) != os.path.realpath(polku):
         return ["hakemisto ei ole git-kloonin juuri"]
-    rc, ulos = _git(polku, "status", "--porcelain", "--ignored")
-    if rc != 0:
-        syyt.append("git status epaonnistui")
-    else:
-        rivit = ulos.splitlines()
-        ohitetut = [r[3:] for r in rivit if r.startswith("!! ")]
-        muut = [r for r in rivit if r.strip() and not r.startswith("!! ")]
-        if muut:
-            syyt.append("tyopuussa on %d muutosta tai seuraamatonta tiedostoa" % len(muut))
-        if ohitetut:
-            syyt.append("hakemistossa on %d ohitettua (.gitignore) tiedostoa tai hakemistoa, esim. %s"
-                        % (len(ohitetut), ", ".join(ohitetut[:3])))
+    syyt += _status_syyt(polku, "")
+    syyt += _alimoduulien_tyopuu_syyt(polku, polku, "")
     rc, ulos = _git(polku, "stash", "list")
     if rc != 0:
         syyt.append("git stash list epaonnistui")
@@ -200,13 +190,117 @@ def tarkista(polku, juuri=OLETUSJUURI, kohde=OLETUSKOHDE, tiedot=None):
 
 
 def _moduulien_gitdirit(polku):
-    """Alimoduulien git-hakemistot (.git/modules/**), mukaan lukien sisakkaiset. Ei seuraa symlinkkeja."""
+    """Alimoduulien git-hakemistot (.git/modules/**), mukaan lukien sisakkaiset. Ei seuraa symlinkkeja.
+
+    commondir-tiedostollinen hakemisto lasketaan mukaan, jotta se kielletaan (_gitdir_rakenne_syyt).
+    """
     juuri = os.path.join(polku, ".git", "modules")
     tulos = []
     for hak, alit, _ in os.walk(juuri, followlinks=False):
-        if os.path.isfile(os.path.join(hak, "HEAD")) and os.path.isdir(os.path.join(hak, "objects")):
+        if os.path.isfile(os.path.join(hak, "HEAD")) and (
+                os.path.isdir(os.path.join(hak, "objects")) or os.path.lexists(os.path.join(hak, "commondir"))):
             tulos.append(hak)
     return sorted(tulos)
+
+
+def _gitdir_rakenne_syyt(polku):
+    """Kloonin ja alimoduulien git-hakemistojen rakenteet, joita tyokalu ei tue: kieltaydytaan.
+
+    commondir ohjaa refit, reflogit, objektit ja configin toiseen repoon, joten tarkistukset
+    lukisivat vaaraa dataa. worktrees = linkitettyja tyopuita, joiden tyo ei ole tassa hakemistossa.
+    config.worktree on asetuslahde, jota sallittu lista ei kata.
+    """
+    syyt = []
+    gd0 = os.path.join(polku, ".git")
+    for l in (gd0, os.path.join(gd0, "modules")):
+        if os.path.islink(l):
+            syyt.append("%s on symlinkki (ei tuettu)" % os.path.relpath(l, polku))
+    if syyt:
+        return syyt
+    for gd in [gd0] + _moduulien_gitdirit(polku):
+        nimi = "kloonin" if gd == gd0 else "alimoduulin " + os.path.relpath(gd, os.path.join(gd0, "modules"))
+        if os.path.lexists(os.path.join(gd, "commondir")):
+            syyt.append("%s commondir: git lukisi refit ja objektit toisesta reposta (ei tuettu)" % nimi)
+        if os.path.lexists(os.path.join(gd, "config.worktree")):
+            syyt.append("%s config.worktree: ei-sallittu asetustiedosto" % nimi)
+        wt = os.path.join(gd, "worktrees")
+        if os.path.islink(wt) or (os.path.isdir(wt) and os.listdir(wt)):
+            syyt.append("%s worktrees: linkitettyja worktreeita (ei tuettu)" % nimi)
+    return syyt
+
+
+def _status_syyt(tyopuu, nimi):
+    """Muutokset, seuraamattomat ja ohitetut tiedostot. Alimoduulit nakyvat aina (myos ignore=all)."""
+    etu = "alimoduuli %s: " % nimi if nimi else ""
+    rc, ulos = _git(tyopuu, "status", "--porcelain", "--ignored", "--untracked-files=all",
+                    "--ignore-submodules=none")
+    if rc != 0:
+        return ["%sgit status epaonnistui" % etu]
+    syyt = []
+    rivit = ulos.splitlines()
+    ohitetut = [r[3:] for r in rivit if r.startswith("!! ")]
+    muut = [r for r in rivit if r.strip() and not r.startswith("!! ")]
+    if muut:
+        syyt.append("%styopuussa on %d muutosta tai seuraamatonta tiedostoa" % (etu, len(muut)))
+    if ohitetut:
+        syyt.append("%shakemistossa on %d ohitettua (.gitignore) tiedostoa tai hakemistoa, esim. %s"
+                    % (etu, len(ohitetut), ", ".join(ohitetut[:3])))
+    return syyt
+
+
+_MAKS_ALIMODUULISYVYYS = 8
+
+
+def _alimoduulien_tyopuu_syyt(polku, tyopuu, nimi, syvyys=0):
+    """Tarkistaa jokaisen alimoduulin tyopuun (gitlink, tila 160000) rekursiivisesti.
+
+    Superprojektin status ei listaa alimoduulin ohitettuja tiedostoja, joten jokaisessa alimoduulissa
+    ajetaan oma status. Alimoduulin .git:n pitaa olla tiedosto, joka osoittaa kloonin .git/modules-
+    hakemistoon (jonka config on jo tarkistettu); muuten kieltaydytaan.
+    """
+    if syvyys > _MAKS_ALIMODUULISYVYYS:
+        return ["alimoduuleja on liian syvalla (%s): ei tarkistettu" % nimi]
+    rc, ulos = _git(tyopuu, "ls-files", "-s", "-z")
+    if rc != 0:
+        return ["%sgit ls-files epaonnistui" % ("alimoduuli %s: " % nimi if nimi else "")]
+    sallitut = {os.path.realpath(g) for g in _moduulien_gitdirit(polku)}
+    syyt = []
+    for rivi in ulos.split("\0"):
+        meta, _, suht = rivi.partition("\t")
+        if not meta.startswith("160000 "):
+            continue
+        alinimi = os.path.join(nimi, suht) if nimi else suht
+        wt = os.path.join(tyopuu, suht)
+        if _symlinkit(wt, tyopuu):
+            syyt.append("alimoduuli %s: polussa on symlinkki" % alinimi)
+            continue
+        if not os.path.lexists(wt):
+            continue
+        if not os.path.isdir(wt):
+            syyt.append("alimoduuli %s: polku ei ole hakemisto" % alinimi)
+            continue
+        if not os.listdir(wt):
+            continue  # alustamaton alimoduuli: ei tyopuuta, ei poistettavaa tyota
+        gitti = os.path.join(wt, ".git")
+        if not os.path.isfile(gitti) or os.path.islink(gitti):
+            syyt.append("alimoduuli %s: .git ei ole gitdir-tiedosto (upotettu repo ei ole tuettu)" % alinimi)
+            continue
+        try:
+            with open(gitti) as f:
+                sis = f.read(4096).strip()
+        except Exception as e:  # vain tyypin nimi
+            syyt.append("alimoduuli %s: .git-tiedoston luku epaonnistui (%s)" % (alinimi, type(e).__name__))
+            continue
+        if not sis.startswith("gitdir: ") or "\n" in sis:
+            syyt.append("alimoduuli %s: .git-tiedosto ei kelpaa" % alinimi)
+            continue
+        kohde = os.path.realpath(os.path.join(wt, sis[len("gitdir: "):]))
+        if kohde not in sallitut:
+            syyt.append("alimoduuli %s: gitdir osoittaa kloonin .git/modules-hakemiston ulkopuolelle" % alinimi)
+            continue
+        syyt += _status_syyt(wt, alinimi)
+        syyt += _alimoduulien_tyopuu_syyt(polku, wt, alinimi, syvyys + 1)
+    return syyt
 
 
 def _moduulien_config_syyt(polku):

@@ -8,6 +8,9 @@ from unittest import mock
 
 from tools import poista_klooni as pk
 
+# Poisto vaatii /procin (muiden prosessien avoimet viittaukset); ilman sita tyokalu kieltaytyy.
+_PROC = os.path.isdir("/proc/self/fd")
+
 
 def git(k, *args):
     p = subprocess.run(["git", "-C", k, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
@@ -55,6 +58,7 @@ class PoistaKlooniTesti(unittest.TestCase):
         self.assertIn("KUIVA-AJO", ulos)
         self.assertTrue(os.path.isdir(self.k))
 
+    @unittest.skipUnless(_PROC, "ilman /proc-hakemistoa (esim. macOS) tyokalu kieltaytyy poistosta")
     def test_poista_poistaa_puhtaan(self):
         rc, ulos = self.aja("--poista", self.k)
         self.assertEqual(rc, 0)
@@ -118,6 +122,7 @@ class PoistaKlooniTesti(unittest.TestCase):
     def test_kloonin_alihakemisto_kieltaa(self):
         d = os.path.join(self.k, "ali")
         os.makedirs(d)
+        self.assertTrue(self.tarkista(d))
         self.assertTrue(self.tarkista(d))
 
     def test_olematon_polku_kieltaa(self):
@@ -192,6 +197,7 @@ class PoistaKlooniTesti(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertTrue(os.path.isdir(self.k))
 
+    @unittest.skipUnless(_PROC, "ilman /proc-hakemistoa (esim. macOS) tyokalu kieltaytyy poistosta")
     def test_karanteeni_siivotaan_onnistuneen_poiston_jalkeen(self):
         rc, _ = self.aja("--poista", self.k)
         self.assertEqual(rc, 0)
@@ -452,6 +458,91 @@ class PoistaKlooniTesti(unittest.TestCase):
         rc, ulos = self.aja(self.k)
         self.assertEqual(rc, 0, ulos)
         self.assertIn("tallessa:", ulos)
+
+    # --- neljas tarkastus (PR #607, commit 30c6cb2) ja macOS-CI ---
+
+    def test_d_alimoduulin_ohitettu_tiedosto_kieltaa(self):
+        self._alimoduuli()
+        self.assertEqual(self.tarkista(), [])
+        s = os.path.join(self.k, "sub")
+        with open(os.path.join(s, ".gitignore"), "w") as f:
+            f.write("*.env\n")
+        git(s, "add", ".gitignore")
+        git(s, "commit", "-q", "-m", "ohitus")
+        git(s, "push", "-q", "origin", "HEAD:main")
+        git(self.k, "add", "sub")
+        git(self.k, "commit", "-q", "-m", "osoitin")
+        git(self.k, "push", "-q", "origin", "main")
+        self.assertEqual(self.tarkista(), [])
+        self._kirjoita(os.path.join("sub", "salainen.env"), "vain taalla\n")
+        syyt = self.tarkista()
+        self.assertTrue(any("ohitettu" in x and "sub" in x for x in syyt), syyt)
+        rc, _ = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2)
+        self.assertTrue(os.path.exists(os.path.join(self.k, "sub", "salainen.env")))
+
+    def test_d_gitmodules_ignore_all_ei_piilota(self):
+        self._alimoduuli()
+        git(self.k, "config", "--file", ".gitmodules", "submodule.sub.ignore", "all")
+        git(self.k, "commit", "-q", "-am", "ignore=all")
+        git(self.k, "push", "-q", "origin", "main")
+        self.assertEqual(self.tarkista(), [])
+        self._kirjoita(os.path.join("sub", "uusi.txt"), "tallentamaton\n")
+        syyt = self.tarkista()
+        self.assertTrue(syyt, "seuraamaton tiedosto alimoduulissa jai huomaamatta")
+        with open(os.path.join(self.k, "sub", "s.txt"), "a") as f:
+            f.write("muutos\n")
+        os.remove(os.path.join(self.k, "sub", "uusi.txt"))
+        syyt = self.tarkista()
+        self.assertTrue(syyt, "alimoduulin muutos jai huomaamatta")
+
+    def test_d_commondir_kieltaa(self):
+        muu = os.path.join(os.path.realpath(self._tmp.name), "muu")
+        subprocess.run(["git", "clone", "-q", "--mirror", self.origin, muu], check=True)
+        with open(os.path.join(self.k, ".git", "commondir"), "w") as f:
+            f.write(muu + "\n")
+        syyt = self.tarkista()
+        self.assertTrue(any("commondir" in x for x in syyt), syyt)
+
+    def test_d_alimoduulin_commondir_ja_worktree_kieltaa(self):
+        self._alimoduuli()
+        gd = os.path.join(self.k, ".git", "modules", "sub")
+        with open(os.path.join(gd, "commondir"), "w") as f:
+            f.write("/tmp/ei-ole\n")
+        syyt = self.tarkista()
+        self.assertTrue(any("commondir" in x for x in syyt), syyt)
+        os.remove(os.path.join(gd, "commondir"))
+        os.makedirs(os.path.join(gd, "worktrees", "wt"))
+        syyt = self.tarkista()
+        self.assertTrue(any("worktree" in x for x in syyt), syyt)
+
+    def test_d_alimoduulin_gitdir_muualle_kieltaa(self):
+        self._alimoduuli()
+        with open(os.path.join(self.k, "sub", ".git"), "w") as f:
+            f.write("gitdir: %s\n" % os.path.join(os.path.realpath(self._tmp.name), "sub.git"))
+        syyt = self.tarkista()
+        self.assertTrue(any("alimoduuli" in x for x in syyt), syyt)
+
+    def test_d_git_symlinkki_kieltaa(self):
+        muu = os.path.join(os.path.realpath(self._tmp.name), "muu-git")
+        os.rename(os.path.join(self.k, ".git"), muu)
+        os.symlink(muu, os.path.join(self.k, ".git"))
+        syyt = self.tarkista()
+        self.assertTrue(any("symlinkki" in x for x in syyt), syyt)
+
+    def test_d_ilman_proc_kieltaytyy(self):
+        oikea = pk.os.listdir
+
+        def listdir(p):
+            if p == "/proc":
+                raise FileNotFoundError(p)
+            return oikea(p)
+
+        with mock.patch.object(pk.os, "listdir", listdir):
+            rc, ulos = self.aja("--poista", self.k)
+        self.assertEqual(rc, 2, ulos)
+        self.assertIn("/proc", ulos)
+        self.assertTrue(os.path.isdir(self.k))
 
 if __name__ == "__main__":
     unittest.main()
