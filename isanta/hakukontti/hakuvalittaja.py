@@ -416,6 +416,10 @@ class TorReitti:
     def _piiri(self, s, f):
         return "250-status/circuit-established=1" in self._komento(s, f, "GETINFO status/circuit-established")
 
+    def _lepaa(self, s, f):
+        """Tosi, jos Tor ei rakenna piireja ilman pyyntoa (GETINFO dormant=1, rep_hist_circbuilding_dormant)."""
+        return "250-dormant=1" in self._komento(s, f, "GETINFO dormant")
+
     @staticmethod
     def _vastaus(tiedosto):
         rivit = []
@@ -486,6 +490,19 @@ class TorReitti:
                                     break
                         finally:
                             if virta is not None:
+                                virta.close()
+                    elif vaadi_piiri and self._lepaa(s, f):
+                        # Piiri on merkitty valmiiksi, mutta Tor ei ole rakentanut piireja eika hakenut kuvauksia
+                        # tuntiin (GETINFO dormant=1). Heratysvirta kaynnistaa ne; odotetaan sen SOCKS-vastausta
+                        # enintaan HERATYS_S, jotta SearXNG:n 10 s aikaraja ei kulu piirin rakentamiseen.
+                        virta = self._heratysvirta()
+                        if virta is not None:
+                            try:
+                                virta.settimeout(self.heratys_s)
+                                _lue_tasan(virta, 4)
+                            except (OSError, Virhe):
+                                pass
+                            finally:
                                 virta.close()
                     if uusi_piiri:
                         self._komento(s, f, "SIGNAL NEWNYM")
