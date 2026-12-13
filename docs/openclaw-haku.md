@@ -20,10 +20,12 @@ Pohja: suunnitelma `claude-jono/suunnitelmat/openclaw-yksityinen-verkkohaku.md` 
 
 ## Miten haku kulkee
 
-1. OpenClaw'n SearXNG-lisäosa: `GET http://127.0.0.1:8899/search?q=…&format=json` ilman avainta.
-2. Hakusovitin (CT126, käyttäjä `hakusovitin`) muuntaa pyynnön muotoon `POST http://<hakukontti>:8891/haku {lauseke, reitti: "tor", tunnus: "oc-<satunnainen>"}` ja lisää otsakkeen `Authorization: Bearer <avain>`. Avain on tiedostossa `/etc/hakusovitin/avain` (`0640 root:hakusovitin`), joten OpenClaw'n käyttäjä ei voi lukea sitä.
+1. OpenClaw'n SearXNG-lisäosa: `GET http://127.0.0.1:8899/search?q=…&format=json` ilman avainta. Lisäosa lisää parametrin `language`, jos malli antaa sen tai asetus `plugins.entries.searxng.config.webSearch.language` on asetettu.
+2. Hakusovitin (CT126, käyttäjä `hakusovitin`) muuntaa pyynnön muotoon `POST http://<hakukontti>:8891/haku {lauseke, reitti: "tor", tunnus: "oc-<satunnainen>", kieli}` ja lisää otsakkeen `Authorization: Bearer <avain>`. Avain on tiedostossa `/etc/hakusovitin/avain` (`0640 root:hakusovitin`), joten OpenClaw'n käyttäjä ei voi lukea sitä.
 3. Hakuvälittäjän OpenClaw-instanssi (CT123, `aivo-haku-openclaw.service`) hyväksyy vain CT126:n osoitteen ja oman avaimensa ja hakee SearXNG:n kautta Torin yli.
 4. Sovitin muuntaa vastauksen: `tulokset[] → results[{title, url, content, engine}]` ja `estaneet[] → unresponsive_engines[[moottori, "esto"]]`.
+
+Kieli välitetään SearXNG:lle parametrina `language` normalisoituna (`fi`, `fi-FI`, `en-GB` tai `all`). Kelvoton arvo, esimerkiksi `Finnish` tai `auto`, ohitetaan, ja silloin SearXNG käyttää asetuksen `default_lang` arvoa (`en`). Kategoriat ja muut parametrit ohitetaan edelleen. Kielen kanssa on hyvä antaa maa: pelkkä `en` tai oletus tarkoittaa Bingille kieltä ilman markkina-aluetta, jolloin Bing päättelee alueen Torin ulostulon osoitteesta (diagnoosi docs-repossa `claude-jono/suunnitelmat/openclaw-haku-kieli.md`).
 
 Sovittimen rajat ovat koodin vakioita: lauseke enintään 300 merkkiä, vastaus enintään 256 kt, kokonaisaikaraja 50 s (välittäjän 30 s + Torin herätys 15 s + varmuusvara), enintään 4 samanaikaista hakua ja enintään 10 tulosta. Uudelleenohjauksia ei seurata. Virheet palautetaan muodossa `{"error": koodi}`: hakuvälittäjän tunnistusvirhe 502 `tunnistus`, estetty lauseke 400 `lauseke_estetty`, kiire 503 `kiireinen`, aikaraja 504 `aikaraja`, liian suuri vastaus 502 `vastaus_liian_suuri` ja muut välittäjän virheet 502. Lokiin kirjataan vain toiminto, tila, virhekoodi, kesto ja tulosten määrä. Hakusanaa, osoitteita, tunnusta ja avainta ei kirjata.
 
@@ -276,6 +278,6 @@ Avaintiedostot (`/etc/aivo-haku/avain-openclaw` ja `/etc/hakusovitin/avain`) poi
 ## Testit
 
 ```bash
-python3 -m unittest isanta.openclaw.test_hakusovitin isanta.hakukontti.test_hakukontti isanta.hakukontti.test_wireguard
+python3 -m unittest isanta.openclaw.test_hakusovitin isanta.openclaw.test_hakukieli isanta.hakukontti.test_hakukontti isanta.hakukontti.test_wireguard
 ```
 Odotettu: `OK`. Sovittimen testit ajavat valehakuvälittäjää silmukkaosoitteessa: muunnos GET → POST Bearer-avaimella, vastauksen SearXNG-muoto, 401, aikaraja (myös hitaasti tippuva vastaus), iso vastaus, välittäjän virhekoodit, samanaikaisuusraja ja lokit ilman hakusanaa. Palomuurin testit tarkistavat sääntörivit, ajavat `nft -c`:n ja nimiavaruussimulaation (CT126 → 8891 sallittu vain reitin kanssa, 8890 ja 22 estetty, hakukontti ei avaa yhteyksiä CT126:een), jos `nft`, `unshare` ja `iptables-legacy` ovat saatavilla.

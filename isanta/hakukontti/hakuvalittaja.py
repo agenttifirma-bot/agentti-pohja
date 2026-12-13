@@ -88,6 +88,9 @@ KIELLETYT_PAATTEET = (".onion", ".local", ".localhost", ".localdomain", ".intern
                       ".corp", ".home.arpa", ".ts.net", ".test", ".invalid", ".example", ".arpa", ".exit", ".noconnect")
 SALLITUT_MERKISTOT = frozenset(("utf-8", "ascii", "iso8859-1", "iso8859-15", "cp1252", "utf-16", "utf-16-le", "utf-16-be"))
 TUNNUS_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# Hakukieli SearXNG:n parametriksi language (sama muoto kuin SearXNG:n VALID_LANGUAGE_CODE, normalisoituna).
+# "auto" ei kelpaa: valittaja ei valita asiakkaan Accept-Language-otsaketta.
+KIELI_RE = re.compile(r"(?:all|[a-z]{2,3}(?:-[A-Z]{2})?)")
 NIMIOSA_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
 NUMEROOSA_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$")
 
@@ -315,6 +318,15 @@ def tarkista_reitti(reitti):
     if reitti == "vpn":
         raise Virhe("reitti_ei_kaytossa", 400)
     raise Virhe("reitti_tuntematon", 400)
+
+
+def tarkista_kieli(kieli):
+    """Valinnainen hakukieli. None -> SearXNG kayttaa asetuksen default_lang-arvoa."""
+    if kieli is None:
+        return None
+    if not isinstance(kieli, str) or not KIELI_RE.fullmatch(kieli):
+        raise Virhe("kieli_ei_kelpaa", 400)
+    return kieli
 
 
 def tarkista_lauseke(lauseke):
@@ -655,8 +667,12 @@ class Valittaja:
         tunnus = tarkista_tunnus(pyynto.get("tunnus"))
         tarkista_reitti(pyynto.get("reitti"))
         lauseke = tarkista_lauseke(pyynto.get("lauseke"))
+        kieli = tarkista_kieli(pyynto.get("kieli"))
         self.reitti.tarkista(vaadi_piiri=True, uusi_piiri=True)
-        kysely = urllib.parse.urlencode({"q": lauseke, "format": "json"})
+        parametrit = {"q": lauseke, "format": "json"}
+        if kieli:
+            parametrit["language"] = kieli
+        kysely = urllib.parse.urlencode(parametrit)
         # http.client suoraan: ei uudelleenohjausten seurantaa eika muita protokollia (urllib seuraisi 3xx-vastauksia).
         yhteys = http.client.HTTPConnection(self._searxng_isanta, self._searxng_portti, timeout=self.haku_aikaraja)
         try:

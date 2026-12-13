@@ -248,7 +248,7 @@ _HAKUKOODIT = frozenset((
     "pakkaus_ei_tuettu", "pituus_puuttuu", "portti_ei_sallittu", "pyynto_liian_suuri", "reitti_ei_kaytossa",
     "reitti_poikki", "reitti_tuntematon", "searxng_vastaus_liian_suuri", "searxng_virhe", "sisainen",
     "sisaltotyyppi_ei_sallittu", "sivu_ei_saatavilla", "tls_virhe", "tunnistus", "tunnus_ei_kelpaa",
-    "tuntematon_polku", "url_ei_kelpaa", "url_ei_sallittu", "vain_https", "vain_json",
+    "tuntematon_polku", "url_ei_kelpaa", "url_ei_sallittu", "vain_https", "vain_json", "kieli_ei_kelpaa",
 ))
 # "yhteysvirhe (%s)", "avain_puuttuu (%s)" ja "hakuloki (%s)" % type(e).__name__: vain poikkeusluokan nimen muoto
 _POIKKEUSTYYPPI = (r"(?:[A-Z][A-Za-z]{0,30}(?:Error|Exception)|timeout|RemoteDisconnected|IncompleteRead"

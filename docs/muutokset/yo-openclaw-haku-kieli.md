@@ -1,0 +1,1 @@
+- openclaw-haku: hakusovitin ja hakuvalittaja valittavat OpenClaw'n language-parametrin SearXNG:lle (normalisoitu, tarkistettu). Ennen kieli pudotettiin, joten SearXNG kaytti aina oletusta en, ja Bing sai kielen ilman markkina-aluetta. Uusi virhekoodi kieli_ei_kelpaa.
