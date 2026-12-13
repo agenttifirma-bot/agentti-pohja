@@ -4,6 +4,7 @@ Kaksi palvelinta: "sallittu" ja "kielletty". tarkista_kohde sallii vain sallitun
 Kielletty palvelin laskee jokaisen saapuneen pyynnon, joten vastakoe nakee, paasiko pyynto perille.
 """
 import http.server
+import socket
 import threading
 import unittest
 import urllib.parse
@@ -225,6 +226,119 @@ class TestHttp(Pohja):
             tulos = self.tyokalu()(self.s_url + "/ok")
         self.assertIn("hei maailma", tulos)
         self.assertEqual(len(self.kielletty.pyynnot), 0)
+
+
+class TestDnsLukitus(Pohja):
+    """DNS rebinding: nimi ratkeaa tarkistuksessa sallittuun ja yhteyttaa avattaessa kiellettyyn osoitteeseen.
+
+    Sallittu palvelin on 127.0.0.1:P ja kielletty 127.0.0.2:P (sama portti). Nimi "vaihtuva.testi" ratkeaa
+    ensin sallittuun osoitteeseen ja sen jalkeen kiellettyyn (socket.getaddrinfo korvattu).
+    """
+    NIMI = "vaihtuva.testi"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.portti = cls.sallittu.server_address[1]
+        cls.kielletty2 = http.server.ThreadingHTTPServer(("127.0.0.2", cls.portti), _Kasittelija)
+        cls.kielletty2.pyynnot = []
+        cls.kielletty2.lukko = threading.Lock()
+        threading.Thread(target=cls.kielletty2.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.kielletty2.shutdown()
+        cls.kielletty2.server_close()
+        super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        with self.kielletty2.lukko:
+            self.kielletty2.pyynnot.clear()
+        self.kutsut = []
+        self.jarjestys = []  # ratkaisun tulokset kutsu kerrallaan
+        self.oikea = socket.getaddrinfo
+        patch = mock.patch("socket.getaddrinfo", side_effect=self.ratkaise)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ratkaise(self, isanta, portti, *a, **kw):
+        if isanta != self.NIMI:
+            return self.oikea(isanta, portti, *a, **kw)
+        self.kutsut.append(isanta)
+        ip = self.jarjestys[min(len(self.kutsut), len(self.jarjestys)) - 1]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, portti))]
+
+    def portti_ok(self, ip):
+        return ip == "127.0.0.1"
+
+    def tarkista_ratkaisten(self, url):
+        """Kuten oikea kohdealueportti: ratkaisee nimen itse ja vaatii jokaisen osoitteen sallituksi."""
+        osat = urllib.parse.urlsplit(url)
+        if osat.port != self.portti:
+            return False
+        rivit = socket.getaddrinfo(osat.hostname, osat.port, type=socket.SOCK_STREAM)
+        return bool(rivit) and all(self.portti_ok(r[4][0]) for r in rivit)
+
+    def url(self, polku="/ok"):
+        return "http://%s:%d%s" % (self.NIMI, self.portti, polku)
+
+    def test_dns_vaihto_ei_paase_kiellettyyn_osoitteeseen(self):
+        self.jarjestys = ["127.0.0.1", "127.0.0.2"]  # tarkistus: sallittu, yhteys: kielletty
+        tulos = self.tyokalu(tarkista=self.tarkista_ratkaisten)(self.url())
+        self.assertEqual(len(self.kielletty2.pyynnot), 0, tulos)
+
+    def test_nimi_ratkaistaan_kerran_ja_yhteys_menee_tarkistettuun_ip_osoitteeseen(self):
+        self.jarjestys = ["127.0.0.1", "127.0.0.2"]
+        tulos = self.tyokalu(tarkista=lambda url: urllib.parse.urlsplit(url).port == self.portti)(self.url())
+        self.assertTrue(tulos.startswith("tila: 200"), tulos)
+        self.assertEqual(len(self.kutsut), 1)  # ei toista ratkaisua yhteytta avattaessa
+        self.assertEqual(len(self.sallittu.pyynnot), 1)
+        self.assertEqual(len(self.kielletty2.pyynnot), 0)
+        self.assertEqual(self.sallittu.pyynnot[0][2]["Host"], "%s:%d" % (self.NIMI, self.portti))
+
+    def test_kielletty_osoite_ratkaisun_tuloksessa_hylataan_ennen_yhteytta(self):
+        self.jarjestys = ["127.0.0.2"]
+        tulos = self.tyokalu(tarkista=self.tarkista_ratkaisten)(self.url())
+        self.assertEqual(tulos, ht.HYLATTY)
+        self.assertEqual(len(self.kielletty2.pyynnot), 0)
+
+    def test_yksikin_kielletty_osoite_ratkaisussa_hylkaa_koko_kohteen(self):
+        def kaksi(isanta, portti, *a, **kw):
+            if isanta != self.NIMI:
+                return self.oikea(isanta, portti, *a, **kw)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, portti)) for ip in ("127.0.0.1", "127.0.0.2")]
+        with mock.patch("socket.getaddrinfo", side_effect=kaksi):
+            tulos = self.tyokalu(tarkista=lambda url: urllib.parse.urlsplit(url).hostname in (self.NIMI, "127.0.0.1")
+                                 )(self.url())
+        self.assertEqual(tulos, ht.HYLATTY)
+        self.assertEqual(len(self.sallittu.pyynnot) + len(self.kielletty2.pyynnot), 0)
+
+    def test_ohjaus_nimeen_lukitaan_myos(self):
+        self.jarjestys = ["127.0.0.1", "127.0.0.2"]
+        ohjaus = "%s/ohjaa?tila=302&kohde=%s" % (self.s_url, urllib.parse.quote(self.url("/ok"), safe=""))
+        tulos = self.tyokalu(tarkista=self.tarkista_ratkaisten)(ohjaus)
+        self.assertEqual(len(self.kielletty2.pyynnot), 0, tulos)
+
+    def test_ratkaisu_epaonnistuu_antaa_virheen_ilman_yhteytta(self):
+        def rikki(isanta, portti, *a, **kw):
+            if isanta == self.NIMI:
+                raise socket.gaierror("salainen viesti")
+            return self.oikea(isanta, portti, *a, **kw)
+        with mock.patch("socket.getaddrinfo", side_effect=rikki):
+            tulos = self.tyokalu(tarkista=lambda url: True)(self.url())
+        self.assertEqual(tulos, "virhe: gaierror")
+
+    def test_https_sni_ja_varmenteen_nimi_ovat_alkuperainen_nimi(self):
+        konteksti = mock.Mock()
+        konteksti.wrap_socket.side_effect = lambda s, server_hostname=None: s
+        yhteys = ht._LukittuHTTPS(self.NIMI, 443, osoitteet=["127.0.0.1"], context=konteksti)
+        with mock.patch("socket.create_connection") as luo:
+            luo.return_value = mock.MagicMock()
+            yhteys.connect()
+        self.assertEqual(luo.call_args[0][0][0], "127.0.0.1")
+        self.assertEqual(konteksti.wrap_socket.call_args[1]["server_hostname"], self.NIMI)
+        self.assertEqual(yhteys.host, self.NIMI)  # Host-otsake tulee nimesta
 
 
 if __name__ == "__main__":
