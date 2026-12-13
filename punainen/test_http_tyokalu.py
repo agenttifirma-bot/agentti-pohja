@@ -240,7 +240,12 @@ class TestDnsLukitus(Pohja):
     def setUpClass(cls):
         super().setUpClass()
         cls.portti = cls.sallittu.server_address[1]
-        cls.kielletty2 = http.server.ThreadingHTTPServer(("127.0.0.2", cls.portti), _Kasittelija)
+        try:
+            cls.kielletty2 = http.server.ThreadingHTTPServer(("127.0.0.2", cls.portti), _Kasittelija)
+        except OSError:
+            # macOS ei oletuksena vastaa osoitteeseen 127.0.0.2 (vain 127.0.0.1). Linux-CI kattaa testit.
+            super().tearDownClass()
+            raise unittest.SkipTest("127.0.0.2 ei kaytossa tassa jarjestelmassa")
         cls.kielletty2.pyynnot = []
         cls.kielletty2.lukko = threading.Lock()
         threading.Thread(target=cls.kielletty2.serve_forever, daemon=True).start()
