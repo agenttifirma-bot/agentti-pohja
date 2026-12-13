@@ -28,6 +28,12 @@ ClientDNSRejectInternalAddresses 1
 ## Piiri vaihdetaan viimeistaan minuutin kuluttua, jotta perakkaiset haut eivat jaa samaa piiria pitkaan.
 MaxCircuitDirtiness 60
 
+## Ei lepotilaa (13.12.2026): oletuksena Tor lopettaa vuorokauden kayttamattomyyden jalkeen konsensuksen haun
+## (DormantClientTimeout 24 h). Hakuja voi olla harvoin, ja vanhentunut konsensus pidentaisi heratysta niin, etta
+## ensimmainen haku paattyisi reitti_poikki. Tor pysyy nyt verkossa ja hakee konsensuksen tunneittain wg0:n kautta.
+## Piireja se ei silti rakenna ilman sovelluspyyntoja; ne kaynnistaa hakuvalittajan heratysvirta.
+DormantTimeoutEnabled 0
+
 ## Lokit: SafeLogging piilottaa osoitteet, taso notice journaldiin.
 SafeLogging 1
 Log notice syslog
