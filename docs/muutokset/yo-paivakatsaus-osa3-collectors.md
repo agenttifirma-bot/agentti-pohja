@@ -1,0 +1,1 @@
+- paivakatsaus (osa 3/11, #591 pilkottuna): tiedonkeruu (collectors.py) ja sen testit tuotantokopiosta repoon sellaisenaan, jotta osan voi tarkastaa erikseen.
