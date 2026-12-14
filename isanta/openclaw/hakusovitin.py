@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Hakusovitin (OpenClaw-kontti CT126): SearXNG-muotoinen haku hakukontin hakuvalittajan kautta. Vain stdlib.
 
-OpenClaw'n SearXNG-lisaosa lahettaa vain GET /search?q=...&format=json ilman tunnistusotsaketta. Sovitin
-kuuntelee vain kontin silmukkaosoitetta (127.0.0.1) ja muuntaa pyynnon hakuvalittajan muotoon:
-  GET /search?q=LAUSEKE&format=json
-    -> POST http://HAKUKONTTI:8891/haku {lauseke, reitti: "tor", tunnus: "oc-<satunnainen>"}
+OpenClaw'n SearXNG-lisaosa lahettaa GET /search?q=...&format=json (valinnaisesti categories ja language) ilman
+tunnistusotsaketta. Sovitin kuuntelee vain kontin silmukkaosoitetta (127.0.0.1) ja muuntaa pyynnon hakuvalittajan
+muotoon:
+  GET /search?q=LAUSEKE&format=json[&language=KIELI]
+    -> POST http://HAKUKONTTI:8891/haku {lauseke, reitti: "tor", tunnus: "oc-<satunnainen>"[, kieli: KIELI]}
        otsakkeella Authorization: Bearer <avain tiedostosta>
     -> {query, number_of_results, results: [{title, url, content, engine}], unresponsive_engines: [[m, "esto"]]}
 
@@ -29,6 +30,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -52,10 +54,14 @@ MOOTTORI_MAX = 40
 OLETUS_KUUNTELE = "127.0.0.1:8899"
 OLETUS_AVAIN = "/etc/hakusovitin/avain"
 
+# Hakukieli normalisoidussa muodossa (fi, fi-FI, all). Kelvoton kieli ohitetaan, jolloin SearXNG kayttaa oletustaan.
+KIELI_RE = re.compile(r"(?:all|[a-z]{2,3}(?:-[A-Z]{2})?)")
+
 # Hakuvalittajan virhekoodit, jotka valitetaan kutsujalle sellaisinaan (ei sisaltoa). Muut -> "valittaja_virhe".
 TUNNETUT_KOODIT = {
     "lauseke_puuttuu", "lauseke_liian_pitka", "lauseke_ohjausmerkki", "lauseke_estetty", "kiireinen",
     "reitti_poikki", "aikaraja", "searxng_virhe", "searxng_vastaus_liian_suuri", "tunnistus", "tunnus_ei_kelpaa",
+    "kieli_ei_kelpaa",
 }
 
 
@@ -133,8 +139,18 @@ def _teksti(arvo, maksimi=KENTTA_MAX):
     return " ".join(puhdas.split())[:maksimi]
 
 
-def jasenna_kysely(polku):
-    """Palauttaa lausekkeen polusta /search?q=...&format=json. Muut parametrit (categories, language, ...) ohitetaan."""
+def normalisoi_kieli(arvo):
+    """OpenClaw'n language-arvo -> "fi", "fi-FI" tai "all". Kelvoton tai puuttuva -> None (ei valiteta)."""
+    if not isinstance(arvo, str) or not arvo.isascii():
+        return None
+    kieli, _, maa = arvo.strip().partition("-")
+    ehdokas = kieli.lower() + ("-" + maa.upper() if maa else "")
+    return ehdokas if KIELI_RE.fullmatch(ehdokas) else None
+
+
+def jasenna_kysely(polku, kieli_ulos=None):
+    """Palauttaa lausekkeen polusta /search?q=...&format=json. Jos kieli_ulos on lista, siihen lisataan normalisoitu
+    language-arvo (tai None). Muut parametrit (categories, pageno, ...) ohitetaan."""
     if len(polku) > PYYNTORIVI_MAX:
         raise Virhe("pyynto_liian_pitka", 414)
     u = urllib.parse.urlsplit(polku)
@@ -154,6 +170,9 @@ def jasenna_kysely(polku):
         raise Virhe("lauseke_liian_pitka", 400)
     if any(unicodedata.category(m) in ("Cc", "Cf") for m in lauseke):
         raise Virhe("lauseke_ohjausmerkki", 400)
+    if kieli_ulos is not None:
+        kielet = q.get("language", [])
+        kieli_ulos.append(normalisoi_kieli(kielet[0]) if len(kielet) == 1 else None)
     return lauseke
 
 
@@ -196,10 +215,12 @@ class Sovitin:
             self._kirjoitin.write(json.dumps(sallitut) + "\n")
             self._kirjoitin.flush()
 
-    def hae(self, lauseke):
+    def hae(self, lauseke, kieli=None):
         """Palauttaa SearXNG-muotoisen vastauksen tai nostaa Virhe-poikkeuksen."""
-        runko = json.dumps({"lauseke": lauseke, "reitti": "tor", "tunnus": "oc-" + secrets.token_hex(8)},
-                           ensure_ascii=False).encode("utf-8")
+        pyynto = {"lauseke": lauseke, "reitti": "tor", "tunnus": "oc-" + secrets.token_hex(8)}
+        if kieli:
+            pyynto["kieli"] = kieli
+        runko = json.dumps(pyynto, ensure_ascii=False).encode("utf-8")
         laukesi = threading.Event()
         yhteys = http.client.HTTPConnection(self.ip, self.portti, timeout=self.aikaraja)
         ajastin = None
@@ -299,11 +320,12 @@ def tee_kasittelija(sovitin):
             alku = time.monotonic()
             tila, virhe, tuloksia = 200, None, 0
             try:
-                lauseke = jasenna_kysely(self.path)
+                kieli = []
+                lauseke = jasenna_kysely(self.path, kieli)
                 if not sovitin.vapaat.acquire(blocking=False):
                     raise Virhe("kiireinen", 503)
                 try:
-                    runko = sovitin.hae(lauseke)
+                    runko = sovitin.hae(lauseke, kieli[0])
                 finally:
                     sovitin.vapaat.release()
                 tuloksia = len(runko["results"])
