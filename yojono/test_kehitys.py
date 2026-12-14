@@ -56,13 +56,13 @@ class Pohja(unittest.TestCase):
             runko = "import sys\nprint('hylatty', file=sys.stderr)\nsys.exit(1)\n"
         kirjoita(self.ajuri / "agentti" / "pr_kutsu.py", runko)
 
-    def aja(self, *args, kuiva=None, **extra):
+    def aja(self, *args, kuiva=None, skripti=None, **extra):
         env = dict(os.environ, KEHITYS_PERUS=str(self.perus), KEHITYS_TYO=str(self.perus / "tyo"), YOJONO_AJURI=str(self.ajuri), KEHITYS_ENV=str(self.env_tiedosto),
                    KEHITYS_URL_ETUOSA=str(self.lahde), KEHITYS_CLAUDE=str(self.agentti), KEHITYS_PYTHON=sys.executable, **extra)
         env.pop("KEHITYS_KUIVA", None)
         if kuiva:
             env["KEHITYS_KUIVA"] = kuiva
-        return subprocess.run(["sh", str(SKRIPTI), *args], capture_output=True, text=True, env=env, timeout=120)
+        return subprocess.run(["sh", str(skripti or SKRIPTI), *args], capture_output=True, text=True, env=env, timeout=120)
 
     def raportti(self, aihe="readme"):
         (md,) = list((self.perus / "raportit").glob(f"*-kehitys-{aihe}-{REPO}.md"))
@@ -779,6 +779,54 @@ class PunainenTiedot(Pohja):
         self.aja(REPO, "1.00", "testit")
         self.assertEqual(self.patch(), [])
         self.assertIn("patch ohitettu: yli 200 kt", self.raportti("testit"))
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "kehitys.sh on palvelinskripti: vaatii GNU timeoutin (Linux)")
+class TodennusInvariantti(Pohja):
+    """Tyhja TODENNUS ei saa johtaa pr_kutsuun (14.12.2026: nelja tehtavaa kaatui koodiporttiin vasta mallikutsun jalkeen).
+
+    Nykyinen koodi asettaa TODENNUS-rivin aina vihreassa haarassa, joten vika simuloidaan kopiolla, josta asetus puuttuu
+    (esim. tuleva haara tai vanha skriptikopio unohtaa sen). Invariantin pitaa pysayttaa ajo ennen kuvausta ja pr_kutsua."""
+
+    ASETUS = 'TODENNUS="Todennettu kaytossa: $TESTIKOMENTO kloonissa, $LKM testia, rc=0"'
+    TESTI = 'printf "import unittest\\nclass B(unittest.TestCase):\\n    def test_b(self):\\n        self.assertEqual(1, 1)\\n" > test/test_b.py'
+
+    def ilman_todennusta(self):
+        hak = Path(self.tmp.name) / "skripti"
+        hak.mkdir()
+        teksti = SKRIPTI.read_text()
+        self.assertEqual(teksti.count(self.ASETUS), 1, "TODENNUS-asetus muuttui: paivita testin simulointi")
+        (hak / "kehitys.sh").write_text(teksti.replace(self.ASETUS, ":"))
+        shutil.copy(SKRIPTI.parent / "osaraportti.py", hak / "osaraportti.py")
+        return hak / "kehitys.sh"
+
+    def test_tyhja_todennus_ei_kutsu_pr_kutsua(self):
+        self.agentti_skripti(self.TESTI)
+        self.pr_kutsu()
+        r = self.aja(REPO, "1.00", "testit", skripti=self.ilman_todennusta())
+        self.assertEqual(self.kutsut(), "")
+        rap = self.raportti("testit")
+        self.assertIn("- Syy: todennusrivi puuttuu: PR:aa ei avattu", rap)
+        self.assertIn("- PR: ei avattu", rap)
+        self.assertIn("patch tallennettu", rap)
+        self.assertIn("todennusrivi puuttuu", r.stderr)
+        self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_kuiva_ajo_ilman_todennusta_ei_aja_pr_kutsu_tarkistusta(self):
+        self.pr_kutsu()
+        r = self.aja(REPO, "1.00", "readme", kuiva="2", skripti=self.ilman_todennusta())
+        self.assertEqual(self.kutsut(), "")
+        self.assertIn("- Syy: todennusrivi puuttuu: PR:aa ei avattu", self.raportti())
+        self.assertNotIn("kuiva-ajo: pr_kutsu", self.raportti())
+        self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_alkuperainen_vihrea_ajo_kutsuu_pr_kutsua_edelleen(self):
+        self.agentti_skripti(self.TESTI)
+        self.pr_kutsu()
+        r = self.aja(REPO, "1.00", "testit")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self.kutsut(), "")
+        self.assertNotIn("todennusrivi puuttuu", self.raportti("testit"))
 
 
 if __name__ == "__main__":
