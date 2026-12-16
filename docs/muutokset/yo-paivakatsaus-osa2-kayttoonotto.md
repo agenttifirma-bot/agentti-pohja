@@ -1,0 +1,1 @@
+- paivakatsaus (osa 2/11, #591 pilkottuna): käyttöönotto (DEPLOY, KATSELMOINTI, README, koonti.sh, systemd-yksiköt) tuotantokopiosta repoon sellaisenaan, jotta osan voi tarkastaa erikseen.
