@@ -81,16 +81,13 @@ def katkaise_tavuihin(teksti, enintaan):
 
 def _avaa_turvallisesti(polku):
     """Avaa tiedoston vain luettavaksi ilman symlinkin seuraamista (O_NOFOLLOW) ja tarkistaa AVATUN kahvan:
-    tavallinen tiedosto (fstat) ja ratkaistu polku sallitun hakemiston sisalla (/proc/self/fd, muuten realpath).
+    tavallinen tiedosto (fstat) ja ratkaistu polku sallitun hakemiston sisalla (/proc/self/fd; jos se ei ole luettavissa, avaus hylataan).
     Tama sulkee TOCTOU-raon: tarkistus tehdaan juuri sille tiedostolle, jota luetaan. Palauttaa fd:n tai nostaa OSError."""
     fd = os.open(polku, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("ei tavallinen tiedosto")
-        try:
-            oikea = os.readlink(f"/proc/self/fd/{fd}")
-        except OSError:
-            oikea = os.path.realpath(polku)                    # ei /proc:ia: paras mahdollinen
+        oikea = os.readlink(f"/proc/self/fd/{fd}")             # OSError (ei /proc:ia) -> avaus hylataan; ei polkupohjaista varakeinoa
         if not config.polku_sallittu(oikea):
             raise OSError("sallitun polun ulkopuolella")
         return fd

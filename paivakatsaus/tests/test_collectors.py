@@ -5,7 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -228,14 +228,18 @@ class SuodatusTesti(Pohja):
         self.assertEqual(t["kohdemaara"], 2)
 
     def test_ilman_paivaa_nimessa_kaytetaan_muokkausaikaa(self):
-        p = self.ideat / "muistio.md"
-        p.write_text("MUOKKAUSAIKA-VANHA", encoding="utf-8")
-        os.utime(p, (1_600_000_000, 1_600_000_000))                      # 2020
-        q = self.ideat / "tuore.md"
-        q.write_text("MUOKKAUSAIKA-TUORE", encoding="utf-8")
-        t = collectors.keraa_ideat(self.ideat, date.fromtimestamp(os.stat(q).st_mtime))
-        self.assertIn("MUOKKAUSAIKA-TUORE", t["teksti"])
-        self.assertNotIn("MUOKKAUSAIKA-VANHA", t["teksti"])
+        """Odotettu paiva = config.paiva (Europe/Helsinki), ei jarjestelman vyohyke; kiintea mtime, ei oikeaa kelloa."""
+        tanaan = date(2026, 12, 16)                                       # ikkuna: 2026-12-10 ... 2026-12-16
+        sisalla = self.ideat / "sisalla.md"                               # UTC 12-09 22:30 = Helsinki 12-10 00:30 -> mukaan
+        sisalla.write_text("MUOKKAUSAIKA-SISALLA", encoding="utf-8")
+        ulkona = self.ideat / "ulkona.md"                                 # UTC 12-09 21:30 = Helsinki 12-09 23:30 -> pois
+        ulkona.write_text("MUOKKAUSAIKA-ULKONA", encoding="utf-8")
+        for p, h in ((sisalla, datetime(2026, 12, 9, 22, 30, tzinfo=timezone.utc)),
+                     (ulkona, datetime(2026, 12, 9, 21, 30, tzinfo=timezone.utc))):
+            os.utime(p, (h.timestamp(), h.timestamp()))
+        t = collectors.keraa_ideat(self.ideat, tanaan)
+        self.assertIn("MUOKKAUSAIKA-SISALLA", t["teksti"])
+        self.assertNotIn("MUOKKAUSAIKA-ULKONA", t["teksti"])
 
     def test_trendit_vain_viimeisen_7_pv_osiot(self):
         self.kk("2026-10", "# Trendit 2026-10\n\n## 2026-10-05\n\n" + OS.format(n="VANHA") +
@@ -437,20 +441,22 @@ class KorjausTesti(Pohja):
         self.assertEqual(t["ohitettuja"], 1)
         self.assertIsNone(self.kaikki()["ideat"]["virhe"])
 
+    def test_a_proc_fd_ei_luettavissa_hylkaa_avauksen(self):
+        p = self.ideat / "2026-10-13-1200.md"
+        p.write_text("x", encoding="utf-8")
+        with mock.patch.object(collectors.os, "readlink", side_effect=OSError("ei /proc")):
+            with self.assertRaises(OSError):
+                collectors._lue_tiedosto(p, 1000)
+
     def test_b_symlink_ulos_ilman_paivaa_ei_statata_ennen_allowlistia(self):
         ulko = self.r / "ulko.md"
         ulko.write_text("VUOTO", encoding="utf-8")
         (self.ideat / "muistio.md").symlink_to(ulko)
         kutsut = []
-        alkup = os.stat
-
-        def seuraa(p, *a, **kw):
-            kutsut.append(str(p))
-            return alkup(p, *a, **kw)
-        with mock.patch.object(collectors.os, "stat", seuraa):
+        with mock.patch.object(collectors, "_mtime_paiva", side_effect=lambda p: kutsut.append(str(p))):
             t = self.ideat_tulos()
         self.assertEqual(t["tila"], "ohitettu")
-        self.assertFalse([k for k in kutsut if k.endswith("ulko.md") or k.endswith("muistio.md")])
+        self.assertEqual(kutsut, [])                                      # mtimea ei kysytty symlinkille ennen allowlistia
 
     def test_b_trendit_rikkinainen_symlink_ohitetaan_ei_hiljaa(self):
         (self.out / "2026").mkdir()
