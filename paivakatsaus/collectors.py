@@ -10,6 +10,7 @@ Virhe yhdessa lahteessa ei kaada muita; virheista palautetaan vain tyypin nimi.
 """
 import os
 import re
+import stat
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -78,10 +79,41 @@ def katkaise_tavuihin(teksti, enintaan):
     return data[:enintaan].decode("utf-8", errors="ignore"), True
 
 
+def _avaa_turvallisesti(polku):
+    """Avaa tiedoston vain luettavaksi ilman symlinkin seuraamista (O_NOFOLLOW) ja tarkistaa AVATUN kahvan:
+    tavallinen tiedosto (fstat) ja ratkaistu polku sallitun hakemiston sisalla (/proc/self/fd, muuten realpath).
+    Tama sulkee TOCTOU-raon: tarkistus tehdaan juuri sille tiedostolle, jota luetaan. Palauttaa fd:n tai nostaa OSError."""
+    fd = os.open(polku, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("ei tavallinen tiedosto")
+        try:
+            oikea = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            oikea = os.path.realpath(polku)                    # ei /proc:ia: paras mahdollinen
+        if not config.polku_sallittu(oikea):
+            raise OSError("sallitun polun ulkopuolella")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _lue_tiedosto(polku, enintaan):
-    """Lukee enintaan `enintaan` tavua. Palauttaa (teksti, katkaistu); nostaa UnicodeDecodeError jos ei UTF-8."""
-    with open(polku, "rb") as f:
-        data = f.read(enintaan + 1)
+    """Lukee enintaan `enintaan` tavua. Palauttaa (teksti, katkaistu); nostaa UnicodeDecodeError jos ei UTF-8
+    ja OSError, jos tiedostoa ei voi avata turvallisesti (symlink, ei tavallinen tiedosto, sallitun ulkopuolella)."""
+    fd = _avaa_turvallisesti(polku)
+    try:
+        osat, luettu = [], 0
+        while luettu < enintaan + 1:
+            pala = os.read(fd, enintaan + 1 - luettu)
+            if not pala:
+                break
+            osat.append(pala)
+            luettu += len(pala)
+        data = b"".join(osat)
+    finally:
+        os.close(fd)
     katkaistu = len(data) > enintaan
     data = data[:enintaan]
     try:
@@ -98,27 +130,46 @@ def _tulos(nimi, tila, teksti="", kohdemaara=0, katkaistu=False, ohitettuja=0, v
 
 
 def _paketoi(palat, katkaistu_jo):
+    """Palauttaa (<data>-lohko, katkaistu, mukana, runko): `mukana` = kuinka moni pala alkaa katkaisun jalkeen jaaneessa
+    tekstissa; `runko` = katkaistu teksti ilman <data>-kehyksia (kohdemaara lasketaan siita)."""
     runko = "\n\n".join(palat).strip()
     runko, kat = katkaise_tavuihin(runko, MAX_TAVUA)
-    return f"<data>\n{runko}\n</data>", katkaistu_jo or kat
+    pituus, alku, mukana = len(runko.encode("utf-8")), 0, 0
+    for pala in palat:
+        if alku < pituus:
+            mukana += 1
+        alku += len(pala.encode("utf-8")) + 2
+    return f"<data>\n{runko}\n</data>", katkaistu_jo or kat, mukana, runko
 
 
-def _tiedoston_paiva(polku):
+def _nimen_paiva(polku):
+    """Tiedoston paiva nimen alusta (YYYY-MM-DD) tai None. Ei kosketa tiedostojarjestelmaan."""
     m = NIMEN_PAIVA.match(polku.name)
     if m:
         try:
             return date.fromisoformat(m.group(1))
         except ValueError:
             pass
-    return config.paiva(datetime.fromtimestamp(os.stat(polku).st_mtime, timezone.utc))
+    return None
 
 
 def _sallittu_tiedosto(polku):
-    """Tiedoston ratkaistu polku, jos se on sallittu ja tavallinen tiedosto; muuten None."""
-    if not config.polku_sallittu(polku):
+    """Tiedoston ratkaistu polku, jos se on sallittu ja tavallinen tiedosto; muuten None (myos rikkinainen symlink)."""
+    try:
+        if not config.polku_sallittu(polku):
+            return None
+        p = Path(polku).resolve()
+        return p if p.is_file() else None                      # FIFO, laite jne. ei ole is_file()
+    except (OSError, RuntimeError, ValueError):
         return None
-    p = Path(polku).resolve()
-    return p if p.is_file() else None                          # FIFO, laite jne. ei ole is_file()
+
+
+def _mtime_paiva(tiedosto):
+    """Muokkauspaiva. Kutsutaan vasta allowlist-tarkistuksen jalkeen; OSError -> None (vain tama tiedosto ohitetaan)."""
+    try:
+        return config.paiva(datetime.fromtimestamp(os.stat(tiedosto).st_mtime, timezone.utc))
+    except OSError:
+        return None
 
 
 def keraa_ideat(hakemisto=IDEAT_DIR, tanaan=None):
@@ -130,17 +181,26 @@ def keraa_ideat(hakemisto=IDEAT_DIR, tanaan=None):
     hak = Path(hakemisto).resolve()
     if not hak.is_dir():
         return _tulos(nimi, "ohitettu")
-    ehdokkaat = []
+    ehdokkaat, ohitettuja = [], 0
     for p in hak.iterdir():
-        if TURVALLINEN_NIMI.match(p.name):
-            ehdokkaat.append(p)
-    ehdokkaat.sort(key=lambda p: p.name, reverse=True)           # uusin ensin
-    palat, ohitettuja, kuluneet, katkaistu = [], 0, 0, False
-    for p in ehdokkaat:
-        paiva = _tiedoston_paiva(p)
+        if not TURVALLINEN_NIMI.match(p.name):
+            continue
+        paiva = _nimen_paiva(p)
+        tiedosto = None
+        if paiva is None:                                       # ei paivaa nimessa: mtime, mutta vasta allowlistin jalkeen
+            tiedosto = _sallittu_tiedosto(p)
+            paiva = _mtime_paiva(tiedosto) if tiedosto is not None else None
+            if paiva is None:                                   # symlink ulos, rikkinainen linkki, ei tavallinen tiedosto
+                ohitettuja += 1
+                continue
         if not alku <= paiva <= tanaan:
             continue
-        tiedosto = _sallittu_tiedosto(p)
+        ehdokkaat.append((paiva, p.name, p, tiedosto))
+    ehdokkaat.sort(key=lambda e: (e[0], e[1]), reverse=True)    # uusin ensin: paiva, sitten nimi
+    palat, kuluneet, katkaistu = [], 0, False
+    for paiva, _, p, tiedosto in ehdokkaat:
+        if tiedosto is None:
+            tiedosto = _sallittu_tiedosto(p)
         if tiedosto is None:                                    # symlink ulos, ei tavallinen tiedosto
             ohitettuja += 1
             continue
@@ -150,8 +210,8 @@ def keraa_ideat(hakemisto=IDEAT_DIR, tanaan=None):
             break
         try:
             teksti, kat = _lue_tiedosto(tiedosto, jaljella)
-        except UnicodeDecodeError:
-            ohitettuja += 1                                     # ei-UTF-8: tiedosto ohitetaan
+        except (UnicodeDecodeError, OSError):
+            ohitettuja += 1                                     # ei-UTF-8 tai ei turvallisesti avattavissa: vain tama ohitetaan
             continue
         kuluneet += len(teksti.encode("utf-8"))
         katkaistu = katkaistu or kat
@@ -161,8 +221,8 @@ def keraa_ideat(hakemisto=IDEAT_DIR, tanaan=None):
             palat.append(f"[tiedosto: {p.name}]\n[tilannekuva: {paiva.isoformat()}, ika {ika} pv]\n{puhdas}")
     if not palat:
         return _tulos(nimi, "ohitettu" if ohitettuja else "tyhja", ohitettuja=ohitettuja)
-    teksti, katkaistu = _paketoi(palat, katkaistu)
-    return _tulos(nimi, "ok", teksti, len(palat), katkaistu, ohitettuja)
+    teksti, katkaistu, mukana, _ = _paketoi(palat, katkaistu)
+    return _tulos(nimi, "ok", teksti, mukana, katkaistu, ohitettuja)
 
 
 def keraa_trendit(hakemisto=TRENDIT_OUT, tanaan=None):
@@ -176,8 +236,8 @@ def keraa_trendit(hakemisto=TRENDIT_OUT, tanaan=None):
     osiot, ohitettuja, luettu, kuluneet, katkaistu = [], 0, False, 0, False
     for vuosi, kk in kuukaudet:
         polku = Path(hakemisto) / f"{vuosi:04d}" / f"{vuosi:04d}-{kk:02d}.md"
-        if not polku.exists():
-            continue                                            # valinnainen: puuttuva ohitetaan
+        if not os.path.lexists(polku):
+            continue                                            # valinnainen: puuttuva ohitetaan (rikkinainen symlink ei ole puuttuva)
         tiedosto = _sallittu_tiedosto(polku)
         if tiedosto is None:
             ohitettuja += 1
@@ -188,7 +248,7 @@ def keraa_trendit(hakemisto=TRENDIT_OUT, tanaan=None):
             break
         try:
             teksti, kat = _lue_tiedosto(tiedosto, jaljella)
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
             ohitettuja += 1
             continue
         luettu = True
@@ -206,8 +266,8 @@ def keraa_trendit(hakemisto=TRENDIT_OUT, tanaan=None):
         return _tulos(nimi, "tyhja" if luettu else "ohitettu", ohitettuja=ohitettuja, katkaistu=katkaistu)
     osiot.sort(key=lambda x: x[0], reverse=True)
     puhtaat = [puhdista(t) for _, t in osiot]
-    kohteita = sum(len(KOHDE.findall(t)) for t in puhtaat)
-    teksti, katkaistu = _paketoi([t for t in puhtaat if t], katkaistu)
+    teksti, katkaistu, _, runko = _paketoi([t for t in puhtaat if t], katkaistu)
+    kohteita = len(KOHDE.findall(runko))                        # lasketaan katkaisun JALKEEN, vain mukaan jaaneet
     return _tulos(nimi, "ok", teksti, kohteita, katkaistu, ohitettuja)
 
 

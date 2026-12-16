@@ -1,1 +1,2 @@
 - paivakatsaus (osa 3/11, #591 pilkottuna): tiedonkeruu (collectors.py) ja sen testit tuotantokopiosta repoon sellaisenaan, jotta osan voi tarkastaa erikseen.
+- paivakatsaus/collectors.py (korjaus tarkastajan loydoksiin): tiedosto avataan O_NOFOLLOW-lipulla ja avatun kahvan tyyppi ja polku tarkistetaan ennen lukua (TOCTOU), allowlist-tarkistus tehdaan ennen os.statia ja yksittaisen tiedoston virhe ohittaa vain sen tiedoston, ideat lajitellaan paivan mukaan uusin ensin ja kohdemaara lasketaan katkaisun jalkeen.

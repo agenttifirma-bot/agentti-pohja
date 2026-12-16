@@ -369,8 +369,8 @@ class VaarattomuusTesti(Pohja):
         for kielletty in ("socket", "urllib.request", "http.client", "requests", "write_text", "write_bytes", ".write(",
                           "unlink", "rename", "rmtree", "os.replace", "mkdir", "makedirs", "open(", "subprocess"):
             if kielletty == "open(":
-                self.assertEqual(lahde.count("open("), 1)                  # vain _lue_tiedosto: open(polku, "rb")
-                self.assertIn('open(polku, "rb")', lahde)
+                self.assertEqual(lahde.count("open("), 1)                  # vain _avaa_turvallisesti: os.open(..., O_RDONLY | O_NOFOLLOW ...)
+                self.assertIn("os.open(polku, os.O_RDONLY | os.O_NOFOLLOW", lahde)
             else:
                 self.assertNotIn(kielletty, lahde)
 
@@ -391,6 +391,107 @@ class VaarattomuusTesti(Pohja):
             self.assertTrue(config.polku_sallittu(collectors.TRENDIT_OUT))
         finally:
             self.paikka.start()
+
+
+class KorjausTesti(Pohja):
+    """PR #618:n tarkastajan nelja loydosta. Jokainen testi kaatuu ennen korjausta."""
+
+    def test_a_avaus_ei_seuraa_symlinkia_vaikka_tarkistus_ohitettaisiin(self):
+        # TOCTOU: tarkistuksen jalkeen tiedosto vaihtuu symlinkiksi ulos. Simuloidaan: _lue_tiedosto saa suoraan symlinkin.
+        ulko = self.r / "ulko.md"
+        ulko.write_text("VUOTO-SALAISUUS", encoding="utf-8")
+        linkki = self.ideat / "2026-10-13-1200.md"
+        linkki.symlink_to(ulko)
+        with self.assertRaises(OSError):
+            collectors._lue_tiedosto(linkki, 1000)
+
+    def test_a_vaihto_tarkistuksen_jalkeen_ohitetaan_eika_vuoda(self):
+        ulko = self.r / "ulko.md"
+        ulko.write_text("VUOTO-SALAISUUS", encoding="utf-8")
+        self.idea("2026-10-13-1200.md", "normaali")
+        kohde = self.ideat / "2026-10-13-1200.md"
+        alkup = collectors._sallittu_tiedosto
+
+        def vaihda(polku):
+            tulos = alkup(polku)                                  # tarkistus menee lapi ...
+            kohde.unlink()
+            kohde.symlink_to(ulko)                                # ... ja vasta sitten tiedosto vaihdetaan
+            return tulos
+        with mock.patch.object(collectors, "_sallittu_tiedosto", vaihda):
+            t = self.ideat_tulos()
+        self.assertNotIn("VUOTO-SALAISUUS", t["teksti"])
+        self.assertEqual((t["tila"], t["ohitettuja"]), ("ohitettu", 1))
+
+    def test_a_ei_tavallinen_tiedosto_avatulla_kahvalla_hylataan(self):
+        fifo = self.ideat / "2026-10-13-1200.md"
+        os.mkfifo(fifo)
+        with self.assertRaises(OSError):
+            collectors._lue_tiedosto(fifo, 1000)
+
+    def test_b_rikkinainen_symlink_ilman_paivaa_ei_kaada_lahdetta(self):
+        (self.ideat / "muistio.md").symlink_to(self.r / "puuttuu.md")      # nimessa ei paivaa -> mtime -> os.stat
+        self.idea("2026-10-13-1200.md", "toinen tiedosto")
+        t = self.ideat_tulos()
+        self.assertEqual(t["tila"], "ok")
+        self.assertIn("toinen tiedosto", t["teksti"])
+        self.assertEqual(t["ohitettuja"], 1)
+        self.assertIsNone(self.kaikki()["ideat"]["virhe"])
+
+    def test_b_symlink_ulos_ilman_paivaa_ei_statata_ennen_allowlistia(self):
+        ulko = self.r / "ulko.md"
+        ulko.write_text("VUOTO", encoding="utf-8")
+        (self.ideat / "muistio.md").symlink_to(ulko)
+        kutsut = []
+        alkup = os.stat
+
+        def seuraa(p, *a, **kw):
+            kutsut.append(str(p))
+            return alkup(p, *a, **kw)
+        with mock.patch.object(collectors.os, "stat", seuraa):
+            t = self.ideat_tulos()
+        self.assertEqual(t["tila"], "ohitettu")
+        self.assertFalse([k for k in kutsut if k.endswith("ulko.md") or k.endswith("muistio.md")])
+
+    def test_b_trendit_rikkinainen_symlink_ohitetaan_ei_hiljaa(self):
+        (self.out / "2026").mkdir()
+        (self.out / "2026" / "2026-10.md").symlink_to(self.r / "puuttuu.md")
+        t = self.trendit_tulos()
+        self.assertEqual((t["tila"], t["ohitettuja"]), ("ohitettu", 1))
+
+    def test_c_uusin_ensin_myos_kun_nimessa_ei_paivaa(self):
+        self.idea("2026-10-10-vanha.md", "VANHA-SISALTO")
+        self.idea("0-tuore.md", "TUORE-SISALTO")                       # nimen mukaan viimeinen, mtime = nyt
+        tuore = self.ideat / "0-tuore.md"
+        ts = 1792000000                                               # 2026-10-14 UTC
+        os.utime(tuore, (ts, ts))
+        t = self.ideat_tulos()
+        self.assertLess(t["teksti"].index("TUORE-SISALTO"), t["teksti"].index("VANHA-SISALTO"))
+
+    def test_c_uusin_ensin_katkaisussa_sailyy_uusin(self):
+        self.idea("2026-10-09-vanha.md", "VANHIN " + "y" * 20000)       # nimen mukaan ensin, mutta vanhin
+        self.idea("0-tuore.md", "UUSIN " + "x" * 20000)
+        os.utime(self.ideat / "0-tuore.md", (1792000000, 1792000000))    # 2026-10-14 UTC
+        t = self.ideat_tulos()
+        self.assertIn("UUSIN", t["teksti"])
+        self.assertNotIn("VANHIN", t["teksti"])
+
+    # Katkaisu _paketoi:ssa syntyy, koska puhdistus voi PIDENTAA tekstia: lyhyt URL -> "[linkki poistettu]".
+    def test_d_trendit_kohdemaara_katkaisun_jalkeen(self):
+        rivi = "- [80] K www.a.b\n"                                    # 17 tavua -> puhdistettuna 28 tavua
+        self.kk("2026-10", "## 2026-10-13\n\n" + rivi * 1100)           # raaka 18 700 tavua (alle lukurajan)
+        t = self.trendit_tulos()
+        self.assertTrue(t["katkaistu"])
+        nakyvat = len(re.findall(r"(?m)^- \[\d{1,3}\] ", t["teksti"]))
+        self.assertLess(nakyvat, 1100)
+        self.assertEqual(t["kohdemaara"], nakyvat)
+
+    def test_d_ideat_kohdemaara_katkaisun_jalkeen(self):
+        self.idea("2026-10-13-a.md", "www.a.b " * 2000)                # raaka 16 000 -> puhdistettuna yli 20 000
+        self.idea("2026-10-12-a.md", "toinen tiedosto")                # jaa kokonaan katkaisun taakse
+        t = self.ideat_tulos()
+        self.assertTrue(t["katkaistu"])
+        self.assertNotIn("[tiedosto: 2026-10-12-a.md]", t["teksti"])
+        self.assertEqual(t["kohdemaara"], t["teksti"].count("[tiedosto: "))
 
 
 if __name__ == "__main__":
