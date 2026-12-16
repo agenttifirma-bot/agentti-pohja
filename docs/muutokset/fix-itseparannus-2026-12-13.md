@@ -1,0 +1,1 @@
+- openclaw koe126: kontin 126 koeympäristö (isanta/openclaw/koe126: rakenna.sh, toistotesti.sh), jossa Gateway-unit on samoilla poluilla ja ympäristömuuttujilla kuin kontissa ja toistotesti 12.12. paste-token-hylkäyksestä; syy: virheloki 12.12. (paikallisesta kokeesta puuttui asennettu Gateway-palvelu, joten tilakansiotarkistus ei lauennut).
