@@ -313,6 +313,15 @@ except Exception:
   } > "$TYHJAT.uusi" && mv -f "$TYHJAT.uusi" "$TYHJAT" || true
 fi
 
+# Invariantti (14.12.2026): kuvaus kirjoitetaan ja pr_kutsu ajetaan vain, jos todennusrivi on muodostettu. Muuten koodiportti
+# (pr_kutsu tarkista_todennus) hylkaa kuvauksen vasta tassa vaiheessa (17.11.-9.12. nelja tehtavaa, kahdesti kukin; syy oli vanha
+# /opt/yojono/kehitys.sh-kopio ilman TODENNUS-rivia, #584). Muutos talteen kuten punaisissa haaroissa.
+if [ -z "$SYY" ] && [ -z "$TODENNUS" ]; then
+  SYY="todennusrivi puuttuu: PR:aa ei avattu"
+  PATCH_TILA=$(talleta_patch)
+  echo "kehitys.sh: $SYY" >&2
+fi
+
 if [ -z "$SYY" ]; then
   git add -A
   git -c user.name=yojono -c user.email=yojono@localhost -c core.hooksPath=/dev/null commit -q -m "yojono: $AIHE ($PVM)"
@@ -364,6 +373,6 @@ if [ -n "$PR" ]; then echo "pr: $PR"; fi
 case "$SYY" in
   "pr_kutsu epaonnistui"*|"kuiva-ajo: pr_kutsu tarkista epaonnistui"*) exit 1 ;;
   # Havainto 25.10. (tarkkailija): punaiset testit eivat saa nayttaa onnistumisena ("valmis, ok"); ajuri kirjaa ne epaonnistuneeksi.
-  "testit punaisella"*|"ei testeja kloonista"*) exit 1 ;;
+  "testit punaisella"*|"ei testeja kloonista"*|"todennusrivi puuttuu"*) exit 1 ;;
 esac
 exit 0
