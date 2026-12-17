@@ -140,6 +140,10 @@ OpenAI API -> osoite `http://<ip>:8810/v1` ja avain `PORTTI_AVAIN`. Agentit ilme
 
 Katso [DEPLOY.md](DEPLOY.md): käyttäjä, hakemistot, salaisuudet, ajastin ja käyttöönottojärjestys (kuiva-ajo → `--llm` → `--send` → ajastin).
 
+## Punainen: tietoturva-agentin koneisto
+
+Kansiossa `punainen/` on mallista riippumaton koneisto tietoturva-agentin ajamiseen rajattua harjoituskohdetta (OWASP Juice Shop) vastaan: silmukka, kohdealueportti, ajoloki ja pysäytyskytkin, pisteet ja mittaristo. Arkkitehtuuri, ajokomennot ilman verkkoa, turvarajat ja nykytila: [punainen/LUEMINUT.md](punainen/LUEMINUT.md).
+
 ## Rajaukset
 
 Kovakoodatut rajat (`agentti/rajat.py`, ei muutettavissa ympäristöstä tai komentoriviltä):
