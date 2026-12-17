@@ -1,0 +1,1 @@
+- punainen: uusi punainen/LUEMINUT.md (arkkitehtuuri, moduulit, ajo ilman verkkoa, turvarajat, rehellinen tila) ja linkki README.md:hen, jotta Punaisen koneisto on ymmärrettävissä yhdeltä sivulta.
