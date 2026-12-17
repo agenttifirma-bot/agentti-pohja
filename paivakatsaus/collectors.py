@@ -80,11 +80,15 @@ def katkaise_tavuihin(teksti, enintaan):
     return data[:enintaan].decode("utf-8", errors="ignore"), True
 
 
+def _raise_oserror(viesti):
+    raise OSError(viesti)
+
+
 def _kahvan_polku(fd):
     """Avatun kahvan todellinen polku. Linux: /proc/self/fd; macOS: fcntl F_GETPATH; muut alustat: OSError (fail closed)."""
     if sys.platform == "darwin":
         import fcntl                                           # vain macOS:lla (ei kaikilla alustoilla)
-        puskuri = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        puskuri = fcntl.fcntl(fd, getattr(fcntl, "F_GETPATH", None) or _raise_oserror("F_GETPATH puuttuu"), bytes(1024))
         polku = os.fsdecode(puskuri.split(b"\0", 1)[0])
         if not polku:
             raise OSError("F_GETPATH palautti tyhjan polun")

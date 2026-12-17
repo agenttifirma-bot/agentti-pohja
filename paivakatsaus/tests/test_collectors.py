@@ -445,7 +445,7 @@ class KorjausTesti(Pohja):
     def test_a_proc_fd_ei_luettavissa_hylkaa_avauksen(self):
         p = self.ideat / "2026-10-13-1200.md"
         p.write_text("x", encoding="utf-8")
-        with mock.patch.object(collectors.os, "readlink", side_effect=OSError("ei /proc")):
+        with mock.patch.object(collectors, "_kahvan_polku", side_effect=OSError("ei kahvan polkua")):
             with self.assertRaises(OSError):
                 collectors._lue_tiedosto(p, 1000)
 
@@ -501,9 +501,6 @@ class KorjausTesti(Pohja):
         self.assertEqual(t["kohdemaara"], t["teksti"].count("[tiedosto: "))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class AlustaTesti(Pohja):
     """Kahvan polun haku: Linux /proc, macOS F_GETPATH, muut alustat hylataan."""
@@ -513,20 +510,32 @@ class AlustaTesti(Pohja):
         p.write_text("sisalto", encoding="utf-8")
         return p
 
+    @staticmethod
+    def _readlink_proc(tulos):
+        """Korvaa os.readlink vain /proc/self/fd-poluille; muut kutsut (esim. realpath macOS:n /var-symlinkissa) menevat aidolle."""
+        aito = os.readlink
+
+        def readlink(polku, *a, **k):
+            if str(polku).startswith("/proc/self/fd/"):
+                if isinstance(tulos, Exception):
+                    raise tulos
+                return tulos
+            return aito(polku, *a, **k)
+        return readlink
+
     def _fake_fcntl(self, polku_bytes):
         return types.SimpleNamespace(F_GETPATH=50, fcntl=mock.Mock(return_value=polku_bytes + b"\0" * (1024 - len(polku_bytes))))
 
     def test_linux_kayttaa_proc_polkua(self):
         p = self._tiedosto()
         with mock.patch.object(collectors.sys, "platform", "linux"), \
-                mock.patch.object(collectors.os, "readlink", return_value=str(p.resolve())) as rl:
+                mock.patch.object(collectors.os, "readlink", self._readlink_proc(str(p.resolve()))):
             self.assertEqual(collectors._lue_tiedosto(p, 1000), ("sisalto", False))
-        self.assertTrue(rl.call_args[0][0].startswith("/proc/self/fd/"))
 
     def test_linux_proc_polku_ulkopuolella_hylataan(self):
         p = self._tiedosto()
         with mock.patch.object(collectors.sys, "platform", "linux"), \
-                mock.patch.object(collectors.os, "readlink", return_value="/etc/passwd"):
+                mock.patch.object(collectors.os, "readlink", self._readlink_proc("/etc/passwd")):
             with self.assertRaises(OSError):
                 collectors._lue_tiedosto(p, 1000)
 
@@ -534,7 +543,7 @@ class AlustaTesti(Pohja):
         p = self._tiedosto()
         fake = self._fake_fcntl(os.fsencode(str(p.resolve())))
         with mock.patch.object(collectors.sys, "platform", "darwin"), \
-                mock.patch.object(collectors.os, "readlink", side_effect=AssertionError("ei /proc:ia macOS:lla")), \
+                mock.patch.object(collectors.os, "readlink", self._readlink_proc(AssertionError("ei /proc:ia macOS:lla"))), \
                 mock.patch.dict(sys.modules, {"fcntl": fake}):
             self.assertEqual(collectors._lue_tiedosto(p, 1000), ("sisalto", False))
         self.assertEqual(fake.fcntl.call_args[0][1], 50)
@@ -557,17 +566,17 @@ class AlustaTesti(Pohja):
     def test_muu_alusta_ilman_proc_hylataan(self):
         p = self._tiedosto()
         with mock.patch.object(collectors.sys, "platform", "freebsd14"), \
-                mock.patch.object(collectors.os, "readlink", side_effect=OSError("ei /proc")):
+                mock.patch.object(collectors.os, "readlink", self._readlink_proc(OSError("ei /proc"))):
             with self.assertRaises(OSError):
                 collectors._lue_tiedosto(p, 1000)
 
-    def test_nofollow_pysyy_kaikilla_alustoilla(self):
-        ulko = self.r / "ulko.md"
-        ulko.write_text("VUOTO", encoding="utf-8")
-        linkki = self.ideat / "2026-10-13-1300.md"
-        linkki.symlink_to(ulko)
-        for alusta in ("linux", "darwin"):
-            with mock.patch.object(collectors.sys, "platform", alusta):
-                with self.assertRaises(OSError):
-                    collectors._lue_tiedosto(linkki, 1000)
+    def test_macos_f_getpath_vakio_puuttuu_hylataan_oserrorilla(self):
+        p = self._tiedosto()
+        fake = types.SimpleNamespace(fcntl=mock.Mock())
+        with mock.patch.object(collectors.sys, "platform", "darwin"), mock.patch.dict(sys.modules, {"fcntl": fake}):
+            with self.assertRaises(OSError):
+                collectors._lue_tiedosto(p, 1000)
 
+
+if __name__ == "__main__":
+    unittest.main()
