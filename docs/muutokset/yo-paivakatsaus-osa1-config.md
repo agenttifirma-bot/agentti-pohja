@@ -1,0 +1,1 @@
+- paivakatsaus (osa 1/11, #591 pilkottuna): kulukatot ja asetukset (config.py), testiympäristö ja .gitignore tuotantokopiosta repoon sellaisenaan, jotta osan voi tarkastaa erikseen.

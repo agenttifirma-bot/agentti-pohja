@@ -173,6 +173,7 @@ class ValeSocks:
         self.kohde = kohde
         self.estetyt = set(estetyt)
         self.yhteydet = []
+        self.kun_yhteys = None      # testit: mallintaa Toria, joka rakentaa piirin vasta SOCKS-pyynnosta
         self.s = socket.socket()
         self.s.bind(("127.0.0.1", 0))
         self.s.listen(16)
@@ -218,6 +219,8 @@ class ValeSocks:
             portti = struct.unpack(">H", self._lue(c, 2))[0]
             self.yhteydet.append({"kayttaja": kayttaja, "salasana": salasana, "isanta": isanta, "portti": portti,
                                   "atyp": atyp})
+            if self.kun_yhteys is not None:
+                self.kun_yhteys(self.yhteydet[-1])
             if isanta in self.estetyt:
                 c.sendall(b"\x05\x04\x00\x01" + b"\x00" * 6)
                 return
@@ -273,6 +276,7 @@ class ValeTor:
         self.newnym = 0
         self.aktiivinen = 0
         self.piiri_herattyessa = False   # tosi: SIGNAL ACTIVE rakentaa piirin
+        self.lepo = False                # GETINFO dormant: piireja ei rakenneta ilman SOCKS-pyyntoa
         self.komennot = []
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.s.bind(self.polku)
@@ -301,6 +305,8 @@ class ValeTor:
                     c.sendall(b"514 Authentication required\r\n")
                 elif rivi == "GETINFO status/circuit-established":
                     c.sendall(b"250-status/circuit-established=%d\r\n250 OK\r\n" % (1 if self.piiri else 0))
+                elif rivi == "GETINFO dormant":
+                    c.sendall(b"250-dormant=%d\r\n250 OK\r\n" % (1 if self.lepo else 0))
                 elif rivi == "SIGNAL ACTIVE":
                     self.aktiivinen += 1
                     if self.piiri_herattyessa:
@@ -354,7 +360,8 @@ class Pohja(unittest.TestCase):
         self.socks = ValeSocks(self.web.server_address, estetyt={"estetty.esimerkki.fi"})
         self.tor = ValeTor(self.tmp.name)
         self.loki = io.StringIO()
-        self.valittaja = hv.Valittaja(AVAIN, hv.TorReitti(self.tor.polku, self.tor.evaste, heratys_s=0.3, vali_s=0.05),
+        self.valittaja = hv.Valittaja(AVAIN, hv.TorReitti(self.tor.polku, self.tor.evaste, heratys_s=0.3, vali_s=0.05,
+                                                              socks=self.socks.osoite),
                                       searxng="http://127.0.0.1:%d" % self.web.server_address[1],
                                       socks=self.socks.osoite, kaari=lambda s, isanta: s, loki=self.loki,
                                       **self.valittaja_lisa)
@@ -455,7 +462,8 @@ class Haku(Pohja):
         self.assertIn("format=json", haut[0]["polku"])
         self.assertIn("kvanttikissa", haut[0]["polku"])
         self.assertEqual(self.tor.newnym, 1)
-        self.assertEqual(self.tor.komennot[:3], ["AUTHENTICATE", "GETINFO", "SIGNAL"])
+        # GETINFO status/circuit-established ja GETINFO dormant, sitten SIGNAL NEWNYM.
+        self.assertEqual(self.tor.komennot[:4], ["AUTHENTICATE", "GETINFO", "GETINFO", "SIGNAL"])
 
     def test_jokainen_haku_pyytaa_uuden_piirin(self):
         for _ in range(3):
@@ -483,6 +491,64 @@ class Haku(Pohja):
         self.assertEqual(self.tor.aktiivinen, 1)
         self.assertGreaterEqual(time.monotonic() - alku, 0.25)
         self.assertEqual(Web.pyynnot, [])
+
+    def _heratysvirrat(self):
+        return [y for y in self.socks.yhteydet if y["kayttaja"].startswith("heratys-")]
+
+    def test_piiri_syntyy_vasta_socks_pyynnosta(self):
+        """13.12.2026: oikea Tor ei rakenna piiria pelkasta SIGNAL ACTIVEsta, jos sovelluspyyntoja ei ole ollut
+        tuntiin (predict_ports). Valemalli: piiri syntyy vasta, kun SOCKS-porttiin tulee pyynto."""
+        self.tor.piiri, self.tor.piiri_herattyessa = False, False
+
+        def tor_rakentaa_piirin(_):
+            self.tor.piiri = True
+        self.socks.kun_yhteys = tor_rakentaa_piirin
+        self.assertEqual(self.kutsu("/haku", {"lauseke": LAUSEKE, "tunnus": TUNNUS})[0], 200)
+        virrat = self._heratysvirrat()
+        self.assertEqual(len(virrat), 1)
+        self.assertEqual((virrat[0]["isanta"], virrat[0]["portti"], virrat[0]["atyp"]), (hv.HERATYS_KOHDE, 443, 3))
+        self.assertNotIn(TUNNUS, virrat[0]["kayttaja"])
+        self.assertEqual(self.tor.aktiivinen, 1)
+
+    def test_heratysvirralla_oma_tunnus_joka_kerta(self):
+        self.tor.piiri = False
+        for _ in range(2):
+            self.assertEqual(self.kutsu("/haku", {"lauseke": LAUSEKE, "tunnus": TUNNUS})[0], 503)
+        virrat = self._heratysvirrat()
+        self.assertEqual(len(virrat), 2)
+        self.assertNotEqual(virrat[0]["kayttaja"], virrat[1]["kayttaja"])
+        self.assertEqual(Web.pyynnot, [])
+
+    def test_ei_heratysvirtaa_kun_piiri_on(self):
+        self.assertEqual(self.kutsu("/haku", {"lauseke": LAUSEKE, "tunnus": TUNNUS})[0], 200)
+        self.assertEqual(self._heratysvirrat(), [])
+        self.assertEqual(self.tor.aktiivinen, 0)
+
+    def test_lepotilassa_heratysvirta_ennen_hakua(self):
+        """Piiri on merkitty valmiiksi, mutta Tor ei ole rakentanut piireja tuntiin (dormant=1): heratysvirta
+        avataan ja sen vastausta odotetaan ennen SearXNG-hakua. Virtaan ei kirjoiteta mitaan CONNECTin jalkeen."""
+        self.tor.lepo = True
+        jarjestys = []
+        self.socks.kun_yhteys = lambda y: jarjestys.append("socks")
+        self.assertEqual(self.kutsu("/haku", {"lauseke": LAUSEKE, "tunnus": TUNNUS})[0], 200)
+        self.assertEqual(len(self._heratysvirrat()), 1)
+        self.assertEqual(self.tor.aktiivinen, 0)
+        self.assertEqual(jarjestys, ["socks"])
+        # Valepalvelin sai vain SearXNG-haun; heratysvirrasta ei tullut sille pyyntoa.
+        self.assertEqual(len(Web.pyynnot), 1)
+
+    def test_heratysvirta_ilman_socksia_reitti_poikki(self):
+        """SOCKS-portti kiinni: heratysvirta ei kaada valittajaa, vastaus on reitti_poikki."""
+        self.tor.piiri = False
+        self.socks.sulje()
+        tila, runko = self.kutsu("/haku", {"lauseke": LAUSEKE, "tunnus": TUNNUS})
+        self.assertEqual((tila, runko["virhe"]), (503, "reitti_poikki"))
+        self.assertEqual(Web.pyynnot, [])
+
+    def test_heratysvirran_socks_vain_silmukassa(self):
+        with self.assertRaises(ValueError):
+            hv.TorReitti("x", "y", socks=("192.0.2.1", 9050))
+        self.assertIsNone(hv.TorReitti("x", "y").socks)
 
     def test_heratysaika_rajattu(self):
         r = hv.TorReitti("x", "y", heratys_s=999, vali_s=0)
@@ -667,13 +733,15 @@ class Sivu(Pohja):
 
     def test_reitti_tarkistetaan_joka_ohjauksella(self):
         self.sivu("https://%s/ohjaus/1" % SIVUISANTA)
-        self.assertEqual(self.tor.komennot.count("GETINFO"), 3)
+        self.assertEqual(self.tor.komennot.count("GETINFO"), 6)   # 3 tarkistusta, kussakin piiri ja dormant
 
     def test_reitti_poikki_sivu(self):
         self.tor.piiri = False
         tila, runko = self.sivu("https://%s/ok" % SIVUISANTA)
         self.assertEqual((tila, runko["virhe"]), (503, "reitti_poikki"))
-        self.assertEqual(self.socks.yhteydet, [])
+        # Vain heratysvirta (kohde HERATYS_KOHDE), ei pyyntoa sivun osoitteeseen.
+        self.assertEqual([(y["isanta"], y["kayttaja"][:8]) for y in self.socks.yhteydet],
+                         [(hv.HERATYS_KOHDE, "heratys-")])
         # SOCKS-portti kiinni (Tor pysahtynyt): ei suoraa yhteytta, vaan reitti_poikki.
         self.tor.piiri = True
         self.socks.sulje()

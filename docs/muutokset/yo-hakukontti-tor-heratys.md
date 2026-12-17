@@ -1,0 +1,1 @@
+- hakukontti: hakuvälittäjä herättää Torin oikealla SOCKS-pyynnöllä (herätysvirta), koska pelkkä SIGNAL ACTIVE ei saa tunnin käyttämättömyyden jälkeen Toria rakentamaan piiriä (koehaku 13.12. antoi reitti_poikki). torrc: DormantTimeoutEnabled 0, jotta konsensus pysyy tuoreena.

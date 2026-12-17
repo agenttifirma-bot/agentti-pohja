@@ -63,6 +63,13 @@ class PohjaTesti(unittest.TestCase):
                 self.assertTrue(r.split()[1].startswith("127.0.0.1:"), r)
         self.assertFalse(any(r.startswith("ControlPort ") and r != "ControlPort 0" for r in rivit))
 
+    def test_torrc_ei_lepotilaa(self):
+        """13.12.2026: lepotilassa konsensus vanhenee, ja heratys ei ehdi hakuvalittajan aikarajassa."""
+        rivit = aktiiviset(lue("torrc"))
+        self.assertIn("DormantTimeoutEnabled 0", rivit)
+        for r in rivit:
+            self.assertFalse(r.startswith("DormantOnFirstStartup 1"), r)
+
     def test_nftables_kill_switch(self):
         rivit = aktiiviset(lue("nftables.conf"))
         teksti = "\n".join(rivit)

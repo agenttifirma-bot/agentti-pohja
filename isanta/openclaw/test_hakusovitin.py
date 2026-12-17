@@ -152,7 +152,8 @@ class MuunnosTesti(Ymparisto):
         self.assertEqual(p["runko"]["lauseke"], "python asyncio")
         self.assertEqual(p["runko"]["reitti"], "tor")
         self.assertRegex(p["runko"]["tunnus"], r"^oc-[0-9a-f]{16}$")
-        self.assertEqual(set(p["runko"]), {"lauseke", "reitti", "tunnus"})   # categories ja language ohitetaan
+        self.assertEqual(p["runko"]["kieli"], "fi")   # language valitetaan normalisoituna (test_hakukieli.py)
+        self.assertEqual(set(p["runko"]), {"lauseke", "reitti", "tunnus", "kieli"})   # categories ja pageno ohitetaan
 
     def test_vastaus_searxng_muotoon(self):
         tila, runko = self.haku()

@@ -11,7 +11,11 @@ Turvaperiaatteet (suunnitelma aivo-verkkohaku.md kohdat 3.3, 4 ja 8; Tonyn paato
 - Reitti tarkistetaan ennen jokaista pyyntoa Torin hallintasoketista (status/circuit-established=1).
   Jos piiria ei ole (Tor purkaa piirit tunnin kayttamattomyyden jalkeen), valittaja herattaa Torin komennolla
   SIGNAL ACTIVE ja odottaa piiria enintaan HERATYS_S sekuntia (29.11.2026: muuten Tor ei koskaan saa liikennetta,
-  josta se heraisi). Jos piiria ei silloinkaan ole, vastaus on reitti_poikki. Suoraa yhteytta ei avata koskaan.
+  josta se heraisi). SIGNAL ACTIVE palauttaa vain verkkoon osallistumisen; Tor rakentaa piirin ja hakee
+  kuvaukset vasta, kun SOCKS-porttiin tulee oikea pyynto (predict_ports, 13.12.2026). Siksi valittaja avaa
+  odotuksen ajaksi heratysvirran: SOCKS5-pyynto Torille kohteeseen HERATYS_KOHDE:443 omalla SOCKS-tunnuksella
+  (oma piiri). Virrasta ei lueta eika siihen kirjoiteta mitaan, ja se suljetaan odotuksen jalkeen.
+  Jos piiria ei silloinkaan ole, vastaus on reitti_poikki. Suoraa yhteytta ei avata koskaan.
 - /haku pyytaa ennen hakua uuden piirin (SIGNAL NEWNYM), koska SearXNG ei laheta SOCKS-tunnusta.
 - /sivu kulkee Torin SOCKS-portin kautta (socks5h: nimi ratkaistaan Torissa, ei tassa kontissa).
   SOCKS-kayttajanimi on tunnus + jarjestysnumero, joten jokainen sivuhaku saa oman piirin (IsolateSOCKSAuth).
@@ -64,6 +68,7 @@ SAMANAIKAISIA_MAX = 4
 HALLINTA_AIKARAJA_S = 5.0
 HERATYS_S = 15.0          # Torin herattamisen jalkeen piiria odotetaan enintaan nain kauan (Aivon asiakkaan raja 45 s = 15 + haun 30 s)
 HERATYS_VALI_S = 1.0
+HERATYS_KOHDE = "check.torproject.org"   # heratysvirran kohde Torin kautta (ei hakua)
 AVAIN_MIN_PITUUS = 32
 TIEDOSTO_MAX_TAVUA = 4096
 PIIRILASKURIT_MAX = 1024
@@ -83,6 +88,9 @@ KIELLETYT_PAATTEET = (".onion", ".local", ".localhost", ".localdomain", ".intern
                       ".corp", ".home.arpa", ".ts.net", ".test", ".invalid", ".example", ".arpa", ".exit", ".noconnect")
 SALLITUT_MERKISTOT = frozenset(("utf-8", "ascii", "iso8859-1", "iso8859-15", "cp1252", "utf-16", "utf-16-le", "utf-16-be"))
 TUNNUS_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# Hakukieli SearXNG:n parametriksi language (sama muoto kuin SearXNG:n VALID_LANGUAGE_CODE, normalisoituna).
+# "auto" ei kelpaa: valittaja ei valita asiakkaan Accept-Language-otsaketta.
+KIELI_RE = re.compile(r"(?:all|[a-z]{2,3}(?:-[A-Z]{2})?)")
 NIMIOSA_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
 NUMEROOSA_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$")
 
@@ -312,6 +320,15 @@ def tarkista_reitti(reitti):
     raise Virhe("reitti_tuntematon", 400)
 
 
+def tarkista_kieli(kieli):
+    """Valinnainen hakukieli. None -> SearXNG kayttaa asetuksen default_lang-arvoa."""
+    if kieli is None:
+        return None
+    if not isinstance(kieli, str) or not KIELI_RE.fullmatch(kieli):
+        raise Virhe("kieli_ei_kelpaa", 400)
+    return kieli
+
+
 def tarkista_lauseke(lauseke):
     if not isinstance(lauseke, str):
         raise Virhe("lauseke_puuttuu", 400)
@@ -398,7 +415,10 @@ def _silmukka_osoite(isanta):
 
 class TorReitti:
     def __init__(self, soketti="/run/tor/control", evaste="/run/tor/control.authcookie", aikaraja=HALLINTA_AIKARAJA_S,
-                 heratys_s=HERATYS_S, vali_s=HERATYS_VALI_S):
+                 heratys_s=HERATYS_S, vali_s=HERATYS_VALI_S, socks=None):
+        if socks is not None and not _silmukka_osoite(socks[0]):
+            raise ValueError("socks vain silmukkaosoitteessa")
+        self.socks = None if socks is None else (socks[0], int(socks[1]))
         self.soketti = soketti
         self.evaste = evaste
         self.aikaraja = min(aikaraja, HALLINTA_AIKARAJA_S)
@@ -407,6 +427,10 @@ class TorReitti:
 
     def _piiri(self, s, f):
         return "250-status/circuit-established=1" in self._komento(s, f, "GETINFO status/circuit-established")
+
+    def _lepaa(self, s, f):
+        """Tosi, jos Tor ei rakenna piireja ilman pyyntoa (GETINFO dormant=1, rep_hist_circbuilding_dormant)."""
+        return "250-dormant=1" in self._komento(s, f, "GETINFO dormant")
 
     @staticmethod
     def _vastaus(tiedosto):
@@ -429,6 +453,31 @@ class TorReitti:
             raise Virhe("reitti_poikki", 503)
         return rivit
 
+    def _heratysvirta(self):
+        """Avaa SOCKS5-pyynnon Torille (kohde HERATYS_KOHDE:443) eika odota vastausta. Pelkka SIGNAL ACTIVE ei
+        saa Toria rakentamaan piiria, jos sovelluspyyntoja ei ole ollut tuntiin (rep_hist_circbuilding_dormant):
+        Tor ei silloin hae kuvauksia eika rakenna ennakkopiireja. Oikea SOCKS-pyynto merkitsee portin kaytetyksi,
+        jolloin Tor hakee hakemistotiedot ja rakentaa piirin. Palauttaa soketin (suljetaan kutsujassa) tai None."""
+        if self.socks is None:
+            return None
+        s = None
+        try:
+            s = socket.create_connection(self.socks, timeout=self.aikaraja)
+            s.sendall(b"\x05\x01\x02")
+            if _lue_tasan(s, 2) != b"\x05\x02":
+                raise OSError("socks")
+            k = ("heratys-" + secrets.token_hex(8)).encode("ascii")   # oma tunnus -> oma piiri (IsolateSOCKSAuth)
+            s.sendall(b"\x01" + bytes([len(k)]) + k + b"\x01x")
+            if _lue_tasan(s, 2)[1] != 0:
+                raise OSError("socks")
+            nimi = HERATYS_KOHDE.encode("ascii")
+            s.sendall(b"\x05\x01\x00\x03" + bytes([len(nimi)]) + nimi + struct.pack(">H", 443))
+            return s
+        except (OSError, Virhe):
+            if s is not None:
+                s.close()
+            return None
+
     def tarkista(self, vaadi_piiri=True, uusi_piiri=False):
         """Tunnistautuu evasteella. vaadi_piiri: status/circuit-established=1. uusi_piiri: SIGNAL NEWNYM."""
         try:
@@ -441,14 +490,32 @@ class TorReitti:
                 with s.makefile("rb") as f:
                     self._komento(s, f, "AUTHENTICATE " + evaste.hex())
                     if vaadi_piiri and not self._piiri(s, f):
-                        self._komento(s, f, "SIGNAL ACTIVE")       # heratys: Tor rakentaa piirit uudelleen
+                        self._komento(s, f, "SIGNAL ACTIVE")       # heratys: Tor osallistuu taas verkkoon
                         loppu = time.monotonic() + self.heratys_s
-                        while True:
-                            if time.monotonic() >= loppu:
-                                raise Virhe("reitti_poikki", 503)
-                            time.sleep(self.vali_s)
-                            if self._piiri(s, f):
-                                break
+                        virta = self._heratysvirta()               # oikea pyynto: Tor ennustaa piirin tarpeen
+                        try:
+                            while True:
+                                if time.monotonic() >= loppu:
+                                    raise Virhe("reitti_poikki", 503)
+                                time.sleep(self.vali_s)
+                                if self._piiri(s, f):
+                                    break
+                        finally:
+                            if virta is not None:
+                                virta.close()
+                    elif vaadi_piiri and self._lepaa(s, f):
+                        # Piiri on merkitty valmiiksi, mutta Tor ei ole rakentanut piireja eika hakenut kuvauksia
+                        # tuntiin (GETINFO dormant=1). Heratysvirta kaynnistaa ne; odotetaan sen SOCKS-vastausta
+                        # enintaan HERATYS_S, jotta SearXNG:n 10 s aikaraja ei kulu piirin rakentamiseen.
+                        virta = self._heratysvirta()
+                        if virta is not None:
+                            try:
+                                virta.settimeout(self.heratys_s)
+                                _lue_tasan(virta, 4)
+                            except (OSError, Virhe):
+                                pass
+                            finally:
+                                virta.close()
                     if uusi_piiri:
                         self._komento(s, f, "SIGNAL NEWNYM")
                     try:
@@ -600,8 +667,12 @@ class Valittaja:
         tunnus = tarkista_tunnus(pyynto.get("tunnus"))
         tarkista_reitti(pyynto.get("reitti"))
         lauseke = tarkista_lauseke(pyynto.get("lauseke"))
+        kieli = tarkista_kieli(pyynto.get("kieli"))
         self.reitti.tarkista(vaadi_piiri=True, uusi_piiri=True)
-        kysely = urllib.parse.urlencode({"q": lauseke, "format": "json"})
+        parametrit = {"q": lauseke, "format": "json"}
+        if kieli:
+            parametrit["language"] = kieli
+        kysely = urllib.parse.urlencode(parametrit)
         # http.client suoraan: ei uudelleenohjausten seurantaa eika muita protokollia (urllib seuraisi 3xx-vastauksia).
         yhteys = http.client.HTTPConnection(self._searxng_isanta, self._searxng_portti, timeout=self.haku_aikaraja)
         try:
@@ -1000,7 +1071,8 @@ def koe(args, tuloste=None, valittaja=None):
             tuloste.write("KOE %s: avain %s\n" % (toiminto, type(e).__name__))
             return 1
         try:
-            valittaja = Valittaja(avain, TorReitti(args.tor_hallinta, args.tor_evaste), searxng=args.searxng,
+            valittaja = Valittaja(avain, TorReitti(args.tor_hallinta, args.tor_evaste, socks=_osoite(args.socks)),
+                                  searxng=args.searxng,
                                   socks=_osoite(args.socks))
         except Exception as e:
             tuloste.write("KOE %s: asetus %s\n" % (toiminto, type(e).__name__))
@@ -1047,7 +1119,8 @@ def main(argv=None):
         avain = lue_avain(args.avain)
         osoite = kuunteluosoite(args.kuuntele)
         sallitut = sallitut_osoitteet(args.salli)
-        valittaja = Valittaja(avain, TorReitti(args.tor_hallinta, args.tor_evaste), searxng=args.searxng,
+        valittaja = Valittaja(avain, TorReitti(args.tor_hallinta, args.tor_evaste, socks=_osoite(args.socks)),
+                              searxng=args.searxng,
                               socks=_osoite(args.socks))
         palvelin = Palvelin(osoite, tee_kasittelija(valittaja), sallitut, kirjaa=valittaja.kirjaa)
     except Exception as e:
