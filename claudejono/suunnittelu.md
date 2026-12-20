@@ -48,6 +48,7 @@ TONYLLE-KENTAN TOISTO (mittaus 2.11.2026: tonylle.md:n 50 CT115-osiota = 44 kt e
 
 Viimeinen viestisi on PELKKA JSON-olio, ei muuta tekstia:
 {"tehtavat": [{"nimi": "lyhyt-nimi-pienilla", "sisalto": "# Otsikko\n\nTavoite...\n\nValmis kun: ..."}], "tonylle": "lyhyet kohdat tai tyhja"}
+Nimi: pienet a-z, 0-9 ja valiviiva, alkaa kirjaimella tai numerolla, enintaan 41 merkkia. Ajuri pudottaa pidemman ehdotuksen.
 
 TAYDENNYS (Tonyn linjaus 2.11.2026 klo 16.10, jono ei tyhjene): ajuri kutsuu sinua jo silloin, kun avoimia tehtavia on alle 5. Kirjoita enintaan 2 uutta tehtavaa (A1068; ajuri ottaa niista enintaan sen maaran kuin kierros- ja paivaraja sallivat). Jokaisessa tehtavassa pitaa olla kaikki TEHTAVAN MUODON rivit (Hyoty:, Pisteet:, Todennus:, Valmis kun:) ja lisaksi Suunta-rivi. Silmukan porttitarkistin lukee erityisesti nama kaksi:
 Pisteet: hyoty <1-5>, varmuus <1-5>, vaiva <tunnit> h
