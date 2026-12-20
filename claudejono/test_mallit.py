@@ -165,6 +165,48 @@ class Kulutus(unittest.TestCase):
         kulutus.kirjaa_laatu(uusi, "openrouter:deepseek-flash", 20, 3, self.nyt)   # 15 % vs 10 %: ero alle 15 prosenttiyksikkoa
         self.assertIsNone(kulutus.siirtoehdotus(uusi))
 
+    def _laatu(self, *rivit):
+        tila = Path(tempfile.mkdtemp())
+        for malli_, otos, virheet in rivit:
+            self.assertTrue(kulutus.kirjaa_laatu(tila, malli_, otos, virheet, self.nyt))
+        return tila
+
+    def test_siirtoehdotuksen_raja_on_tasan_15_prosenttiyksikkoa(self):
+        # Kynnys on rahasaanto: muutos nakyy taalla tarkoituksella.
+        self.assertEqual((kulutus.MERKITTAVA_ERO_PROS, kulutus.MIN_OTOS), (15, 10))
+        tasan = self._laatu(("sonnet", 20, 2), ("openrouter:deepseek-flash", 20, 5))          # 10 % vs 25 % = 15 pp
+        self.assertEqual(kulutus.virheprosentit(tasan)["openrouter:deepseek-flash"], (20, 5, 25.0))
+        self.assertIn("openrouter:deepseek-flash virheprosentti 25.0 %", kulutus.siirtoehdotus(tasan) or "")
+        alle = self._laatu(("sonnet", 20, 2), ("openrouter:deepseek-flash", 1000, 249))      # 10 % vs 24,9 % = 14,9 pp
+        self.assertEqual(kulutus.virheprosentit(alle)["openrouter:deepseek-flash"][2], 24.9)
+        self.assertIsNone(kulutus.siirtoehdotus(alle))
+
+    def test_openrouter_otos_min_otos_raja(self):
+        yhdeksan = self._laatu(("sonnet", 20, 2), ("openrouter:deepseek-flash", 9, 9))       # 100 %, mutta otos 9
+        self.assertIsNone(kulutus.siirtoehdotus(yhdeksan))
+        kymmenen = self._laatu(("sonnet", 20, 2), ("openrouter:deepseek-flash", 10, 10))
+        self.assertIn("(otos 10)", kulutus.siirtoehdotus(kymmenen) or "")
+
+    def test_sonnetin_pieni_otos_ei_anna_ehdotusta(self):
+        self.assertIsNone(kulutus.siirtoehdotus(self._laatu(("sonnet", 9, 0), ("openrouter:deepseek-flash", 50, 50))))
+        self.assertIsNone(kulutus.siirtoehdotus(self._laatu(("openrouter:deepseek-flash", 50, 50))))   # ei sonnetia lainkaan
+        self.assertIsNotNone(kulutus.siirtoehdotus(self._laatu(("sonnet", 10, 0), ("openrouter:deepseek-flash", 50, 50))))
+
+    def test_virheprosentit_ilman_laatua_laskee_ajoista(self):
+        def ajot(malli_, ok, epaok):
+            for i in range(ok + epaok):
+                self.assertIsNotNone(kulutus.kirjaa(self.tila, malli_, "t", 1, "tehtava", i >= epaok, 1.0, None, self.nyt))
+        ajot("sonnet", 9, 1)
+        ajot("openrouter:deepseek-flash", 6, 4)
+        self.assertFalse((self.tila / kulutus.LAATU).exists())
+        p = kulutus.virheprosentit(self.tila)
+        self.assertEqual(p, {"sonnet": (10, 1, 10.0), "openrouter:deepseek-flash": (10, 4, 40.0)})
+        self.assertIn("openrouter:deepseek-flash virheprosentti 40.0 % (otos 10) vs sonnet 10.0 %", kulutus.siirtoehdotus(self.tila) or "")
+        # Kun laatu.jsonl on olemassa, se ohittaa ajojen epaonnistumiset kokonaan.
+        kulutus.kirjaa_laatu(self.tila, "sonnet", 20, 0, self.nyt)
+        self.assertEqual(kulutus.virheprosentit(self.tila), {"sonnet": (20, 0, 0.0)})
+        self.assertIsNone(kulutus.siirtoehdotus(self.tila))
+
 
 class TononVaraus(unittest.TestCase):
     def setUp(self):

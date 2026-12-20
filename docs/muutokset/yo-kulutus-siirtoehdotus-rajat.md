@@ -1,0 +1,1 @@
+- kulutus-testit: siirtoehdotuksen rajat (tasan 15 pp ja 14,9 pp, MIN_OTOS 9/10 openrouterille ja sonnetille) ja virheprosenttien varapolku kulutus.jsonl:sta testataan; tuotantokoodi ennallaan.
