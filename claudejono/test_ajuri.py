@@ -314,6 +314,14 @@ class Tarkastus(unittest.TestCase):
         self.assertIn("ala mainitse", osio)
         self.assertIn("PR #N:n tiedosto", osio)
 
+    def test_suunnittelu_kertoo_nimen_pituusrajan(self):
+        """Regressio 20.12.2026: ajuri pudotti kolme ehdotusta liian pitkan nimen takia, koska kehote ei kertonut
+        AUTO_NIMI_RE:n rajaa. Raja luetaan regexista, jotta kehote ja koodi pysyvat samassa luvussa."""
+        pisin = max(n for n in range(1, 200) if ajuri.AUTO_NIMI_RE.match("a" * n))
+        self.assertIsNone(ajuri.AUTO_NIMI_RE.match("a" * (pisin + 1)))
+        teksti = (Path(ajuri.__file__).parent / "suunnittelu.md").read_text(encoding="utf-8")
+        self.assertIn(f"enintaan {pisin} merkkia", teksti)
+
     def test_todennus_riittaa_valmis_kun_lauseessa(self):
         """Regressio: jonon oikeat tehtavat (4.11.) vaativat todennuksen Valmis kun -lauseessa ("rivi Todennettu kaytossa: miten"),
         ei omalla Todennus-rivillaan. Ilman tata tarkastus hylkaisi koko jonon."""
