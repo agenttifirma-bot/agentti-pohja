@@ -169,7 +169,11 @@ class AjoTesti(VertailuPohja):
         self.assertEqual((r["kutsuja"], r["askelia"], r["ehdot_lapi"], r["ehtoja"]), (4, 2, 3, 3))
         self.assertGreater(r["kulu_eur"], 0)
         self.assertEqual(r["roolijako"], av.roolijako({x: MALLI for x in am.ROOLIT}))
-        self.assertNotIn("333", json.dumps(r))                        # riviin ei tule tiedoston sisaltoa
+        # tunnus on satunnaista heksaa (os.urandom), joten "333" voi osua siihen sattumalta: tunnus tarkistetaan
+        # muodoltaan (12 heksamerkkia, ei tilaa sisallolle) ja sisaltovuoto kaikista muista kentista
+        self.assertRegex(r["tunnus"], r"\A[0-9a-f]{12}\Z")
+        muut = {k: v for k, v in r.items() if k != "tunnus"}
+        self.assertNotIn("333", json.dumps(muut))                     # riviin ei tule tiedoston sisaltoa
         self.assertNotIn("Kirjoitin", json.dumps(r))                  # eika raporttia
         self.assertEqual((yv["valmistumis_pros"], yv["valmisehto_lapi"], yv["pysahtyi"]), (100.0, 1, None))
         self.assertEqual(av.lue_ajot(self.ulos), [yv])
