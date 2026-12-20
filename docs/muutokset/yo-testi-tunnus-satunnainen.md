@@ -1,0 +1,1 @@
+- aivo-testit: test_onnistunut_tehtava ei enää kaadu satunnaisesti, kun os.urandomin tunnus sattuu sisältämään "333"; tunnus tarkistetaan muodoltaan ja sisältövuoto muista kentistä.
