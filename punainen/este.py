@@ -23,6 +23,7 @@ Rajat:
   teksti katkaistaan (MAX_KYSYMYS, MAX_KONTEKSTI). Tyokalujen raakatulosteita ei kirjata: tyokalu ei saa niita.
 - Enintaan MAX_AVOIMET avointa estetta per ajo_id (lasketaan levylta, joten raja koskee myos jatkettua ajoa).
   Lukukelvoton estetiedosto lasketaan avoimeksi (fail closed).
+- Tunnuksia, salasanoja tai avaimia ei pyydeta (ei "tunnus"-syyta), ja lue_vastaus suodattaa vastauksen.
 - Ei verkkoa eika ilmoituskanavaa: ilmoitus Tonylle (esim. Telegram) on erillinen paatos.
 """
 import datetime
@@ -35,7 +36,8 @@ from punainen import ajoloki as al
 from punainen import silmukka as sl
 
 NIMI = "pyyda_apua"
-SYYT = ("paatos", "tunnus", "kasityo", "epaselva_kohde")
+# "tunnus" ei ole syy: agentti ei koskaan pyyda salaisuuksia (A1384).
+SYYT = ("paatos", "kasityo", "epaselva_kohde")
 MAX_AVOIMET = 3
 MAX_KYSYMYS = 500
 MAX_KONTEKSTI = 2000
@@ -46,9 +48,10 @@ _TIEDOSTO = re.compile(r"^este-(?P<ajo>[A-Za-z0-9._-]{1,64})-(?P<n>[1-9][0-9]{0,
 _MAX_N = 999999
 _VARA = 200  # siivottava lisaosa katkaisurajan yli, jotta rajalla oleva salaisuus tunnistetaan
 
-KUVAUS = ("Pyyda ihmiselta (Tony) apua, kun tarvitset paatoksen, tunnuksen, kasin tehtavan vaiheen tai kohde on "
+KUVAUS = ("Pyyda ihmiselta (Tony) apua, kun tarvitset paatoksen, kasin tehtavan vaiheen tai kohde on "
           "epaselva. Ajo pysahtyy heti ja jatkuu vasta vastauksen jalkeen. Ala arvaa, vaan kayta tata. "
-          "syy: " + ", ".join(SYYT) + ". Ala liita tyokalujen raakatulosteita kontekstiin.")
+          "syy: " + ", ".join(SYYT) + ". Ala liita tyokalujen raakatulosteita kontekstiin. "
+          "\u00c4l\u00e4 koskaan pyyd\u00e4 tunnuksia, salasanoja, avaimia tai tokeneita.")
 PARAMETRIT = {
     "type": "object",
     "properties": {
@@ -124,7 +127,10 @@ def _kirjoita_atomisesti(hakemisto, ajo_id, sisalto_n):
             data = sisalto_n(n)
             os.ftruncate(fd, 0)
             os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+            tavut = (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            kirjoitettu = os.write(fd, tavut)
+            if kirjoitettu != len(tavut):
+                raise OSError("lyhyt kirjoitus: %d/%d tavua" % (kirjoitettu, len(tavut)))
             os.fsync(fd)
             polku = os.path.join(hakemisto, "este-%s-%d.json" % (ajo_id, n))
             try:
@@ -183,11 +189,16 @@ def pysayta_esteeseen(kirjaa, nimi=NIMI):
 
 
 def lue_vastaus(polku):
-    """Tonyn vastaus tekstina, jos tila on "vastattu" ja vastaus on ei-tyhja teksti. Muuten None."""
+    """Tonyn vastaus tekstina, jos tila on "vastattu" ja vastaus on ei-tyhja teksti. Muuten None.
+
+    Vastaus menee mallin kontekstiin, joten se ajetaan punainen.ajoloki.suodata-funktion lapi: salaisuustyyppiset
+    arvot (Bearer, Authorization, URL-kayttajatieto, sk-/ghp_-avaimet) korvataan merkinnalla [poistettu] ja
+    teksti katkaistaan (ajoloki.MAX_TEKSTI).
+    """
     data = _lue(polku)
     if not data or data.get("tila") != TILA_VASTATTU:
         return None
     vastaus = data.get("vastaus")
     if not isinstance(vastaus, str) or not vastaus.strip():
         return None
-    return vastaus
+    return al.suodata(vastaus)

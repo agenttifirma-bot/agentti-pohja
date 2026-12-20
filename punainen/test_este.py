@@ -37,12 +37,12 @@ class Tyokalu(Pohja):
         self.assertEqual(t["parametrit"]["properties"]["syy"]["enum"], list(este.SYYT))
 
     def test_tiedosto_syntyy_ja_on_jsonia(self):
-        tulos = self.f(syy="tunnus", kysymys="Mika on testikayttajan tunnus?", konteksti="Kirjautuminen puuttuu.")
+        tulos = self.f(syy="kasityo", kysymys="Kaynnistatko testipalvelimen?", konteksti="Kirjautuminen puuttuu.")
         self.assertIn("este-ajo-1-1.json", tulos)
         self.assertEqual(self.tiedostot(), ["este-ajo-1-1.json"])
         d = self.lue("este-ajo-1-1.json")
-        self.assertEqual(d, {"aikaleima": "2026-12-17T10:00:00Z", "ajo_id": "ajo-1", "n": 1, "syy": "tunnus",
-                             "kysymys": "Mika on testikayttajan tunnus?", "konteksti": "Kirjautuminen puuttuu.",
+        self.assertEqual(d, {"aikaleima": "2026-12-17T10:00:00Z", "ajo_id": "ajo-1", "n": 1, "syy": "kasityo",
+                             "kysymys": "Kaynnistatko testipalvelimen?", "konteksti": "Kirjautuminen puuttuu.",
                              "tila": "avoin"})
 
     def test_numerointi_kasvaa(self):
@@ -85,8 +85,8 @@ class Tyokalu(Pohja):
         self.assertEqual(d["konteksti"], "a b c d e")
 
     def test_salaisuustyyppiset_arvot_poistetaan(self):
-        self.f(syy="tunnus", kysymys="Toimiiko tama?",
-               konteksti="Authorization: Bearer abcdefgh12345678 ja http://u:salasana1@juice.lan/")
+        self.f(syy="paatos", kysymys="Toimiiko tama?",
+               konteksti="Authorization: Bearer abcdefgh12345678 ja http://u:salasana1@example.invalid/")
         d = self.lue("este-ajo-1-1.json")
         self.assertNotIn("abcdefgh12345678", d["konteksti"])
         self.assertNotIn("salasana1", d["konteksti"])
@@ -139,6 +139,31 @@ class Tyokalu(Pohja):
         self.f(syy="paatos", kysymys="x")  # vastakoe
         self.assertEqual(self.lue("este-ajo-1-1.json")["tila"], "avoin")
 
+    def test_lyhyt_kirjoitus_on_virhe(self):
+        alkup = os.write
+
+        def lyhyt(fd, data):
+            return alkup(fd, data[:-1])  # kirjoittaa yhden tavun liian vahan, ei nosta poikkeusta
+
+        with mock.patch.object(este.os, "write", side_effect=lyhyt):
+            with self.assertRaises(OSError):
+                self.f(syy="paatos", kysymys="x")
+        self.assertEqual(self.tiedostot(), [])  # ei katkaistua estetiedostoa eika tmp-jaannosta
+        self.f(syy="paatos", kysymys="x")  # vastakoe: taysi kirjoitus menee lapi
+        self.assertEqual(self.lue("este-ajo-1-1.json")["kysymys"], "x")
+
+    def test_tunnus_ei_ole_syy_ja_kuvaus_kieltaa_salaisuudet(self):
+        self.assertNotIn("tunnus", este.SYYT)
+        self.assertNotIn("tunnus", este.PARAMETRIT["properties"]["syy"]["enum"])
+        with self.assertRaises(ValueError):
+            self.f(syy="tunnus", kysymys="x")
+        self.assertEqual(self.tiedostot(), [])
+        self.assertNotIn("tunnuksen", este.KUVAUS)
+        self.assertIn("\u00c4l\u00e4 koskaan pyyd\u00e4 tunnuksia, salasanoja, avaimia tai tokeneita.", este.KUVAUS)
+        self.assertIs(self.tyokalut[este.NIMI]["kuvaus"], este.KUVAUS)
+        self.f(syy="paatos", kysymys="x")  # vastakoe: sallittu syy kelpaa
+        self.assertEqual(self.tiedostot(), ["este-ajo-1-1.json"])
+
     def test_ei_ylikirjoita_olemassa_olevaa(self):
         self.f(syy="paatos", kysymys="eka")
         with mock.patch.object(este, "_ajon_esteet", return_value=[]):
@@ -170,6 +195,27 @@ class LueVastaus(Pohja):
     def test_vastattu_palauttaa_tekstin(self):
         p = self.kirjoita({"tila": "vastattu", "vastaus": "Kayta tunnusta testi1."})
         self.assertEqual(este.lue_vastaus(p), "Kayta tunnusta testi1.")
+
+    def test_vastaus_suodatetaan(self):
+        # Keksityt arvot, koottu ajossa. Eivat ole oikeita tunnuksia.
+        sk = "sk-or-v1-" + "0123456789abcdef" * 4
+        gh = "ghp_" + "Keksitty0" * 4
+        p = self.kirjoita({"tila": "vastattu",
+                           "vastaus": "Kayta Authorization: Bearer keksitty1234567890 ja avain " + sk + " ja " + gh})
+        v = este.lue_vastaus(p)
+        for salainen in ("keksitty1234567890", sk, "0123456789abcdef", gh):
+            self.assertNotIn(salainen, v)
+        self.assertIn("[poistettu]", v)
+        p = self.kirjoita({"tila": "vastattu", "vastaus": "avain " + sk + " ja " + gh})
+        self.assertEqual(este.lue_vastaus(p), "avain [poistettu] ja [poistettu]")
+        p = self.kirjoita({"tila": "vastattu", "vastaus": "Bearer keksitty1234567890"})
+        self.assertEqual(este.lue_vastaus(p), "Bearer [poistettu]")
+        p = self.kirjoita({"tila": "vastattu", "vastaus": sk})
+        self.assertEqual(este.lue_vastaus(p), "[poistettu]")
+        # vastakoe: tavallinen vastaus sailyy ennallaan (myos mallinimi deepseek-flash ja tehtava task-1234567890abcdefgh)
+        tavallinen = "Jatka: aja nmap example.invalid, malli deepseek-flash, task-1234567890abcdefgh."
+        p = self.kirjoita({"tila": "vastattu", "vastaus": tavallinen})
+        self.assertEqual(este.lue_vastaus(p), tavallinen)
 
     def test_muut_tapaukset_none(self):
         tapaukset = [{"tila": "avoin", "vastaus": "x"}, {"tila": "vastattu"}, {"tila": "vastattu", "vastaus": ""},

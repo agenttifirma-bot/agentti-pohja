@@ -158,6 +158,15 @@ class TestSalaisuudet(Pohja):
         for teksti, salainen in tapaukset.items():
             self.assertNotIn(salainen, al.suodata(teksti), teksti)
 
+    def test_api_avainmuodot_suodatetaan(self):
+        # Keksityt arvot, koottu ajossa.
+        for avain in ("sk-or-v1-" + "a1" * 16, "sk-ant-" + "b2" * 12, "sk-" + "c3" * 10, "ghp_" + "D4" * 12,
+                      "github_pat_" + "E5" * 12):
+            self.assertEqual(al.suodata("avain " + avain + " loppu"), "avain [poistettu] loppu", avain)
+        # vastakoe: lyhyet tai sanan sisaiset sk-merkkijonot sailyvat
+        for teksti in ("deepseek-flash", "task-" + "x" * 20, "sk-lyhyt", "ghp_lyhyt"):
+            self.assertEqual(al.suodata(teksti), teksti)
+
     def test_malli_kentta_suodatetaan(self):
         al.Ajoloki(self.loki, "ajo-1").kirjaa("nmap", 1, malli="https://u:salainen@h/")
         self.assertEqual(self.rivit()[0]["malli"], "https://[poistettu]@h/")
