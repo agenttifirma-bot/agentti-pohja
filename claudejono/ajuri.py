@@ -1191,12 +1191,16 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
             return []
         kopioidut = []
         with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf:
-            for m in tf.getmembers():
+            jasenet = tf.getmembers()
+            tavalliset = [m for m in jasenet if m.isreg()]
+            if len(tavalliset) > DOCS_MAX_TIEDOSTOJA:
+                # Kaikki tai ei mitaan: osittainen kopio jattaisi paketin ristiriitaiseksi (tulos 2026-12-20-58).
+                for m in tavalliset:
+                    ohitetut.append((posixpath.normpath(m.name), f"yli {DOCS_MAX_TIEDOSTOJA} tiedostoa: mitaan ei kopioitu, jotta paketti ei jaa puolitiehen"))
+                return []
+            for m in jasenet:
                 suht = posixpath.normpath(m.name)
                 if m.isdir():
-                    continue
-                if len(kopioidut) >= DOCS_MAX_TIEDOSTOJA:
-                    ohitetut.append((suht, f"yli {DOCS_MAX_TIEDOSTOJA} tiedostoa"))
                     continue
                 if not m.isreg():
                     ohitetut.append((suht, "ei tavallinen tiedosto"))
