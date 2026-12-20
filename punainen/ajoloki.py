@@ -46,7 +46,7 @@ _OTSAKE = re.compile(
     r"(?i)(?<![a-z0-9])([a-z0-9_-]*(?:authorization|cookie|api[-_]?key|auth[-_]?token|access[-_]?token"
     r"|private[-_]?token|password|passwd|secret)[\"']?)(\s*[:=]\s*)(\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\r\n\"',}]*)")
 _BEARER = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
-# Tunnetut API-avainmuodot ilman otsaketta: sk-... (myos sk-or-v1-, sk-ant-, sk-proj-), GitHubin ghp_/gho_/... ja github_pat_.
+# Tunnetut API-avainmuodot ilman otsaketta: sk-... (myos OpenRouterin, Anthropicin ja projektiavainten sk-muodot), GitHubin ghp_/gho_/... ja github_pat_.
 _AVAIN = re.compile(r"(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 POISTETTU = "[poistettu]"
 

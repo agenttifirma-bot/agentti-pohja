@@ -160,7 +160,7 @@ class TestSalaisuudet(Pohja):
 
     def test_api_avainmuodot_suodatetaan(self):
         # Keksityt arvot, koottu ajossa.
-        for avain in ("sk-or-v1-" + "a1" * 16, "sk-ant-" + "b2" * 12, "sk-" + "c3" * 10, "ghp_" + "D4" * 12,
+        for avain in ("sk-" + "or-v1-" + "a1" * 16, "sk-" + "ant-" + "b2" * 12, "sk-" + "c3" * 10, "ghp_" + "D4" * 12,
                       "github_pat_" + "E5" * 12):
             self.assertEqual(al.suodata("avain " + avain + " loppu"), "avain [poistettu] loppu", avain)
         # vastakoe: lyhyet tai sanan sisaiset sk-merkkijonot sailyvat

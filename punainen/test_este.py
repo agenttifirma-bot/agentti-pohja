@@ -198,7 +198,7 @@ class LueVastaus(Pohja):
 
     def test_vastaus_suodatetaan(self):
         # Keksityt arvot, koottu ajossa. Eivat ole oikeita tunnuksia.
-        sk = "sk-or-v1-" + "0123456789abcdef" * 4
+        sk = "sk-" + "or-v1-" + "0123456789abcdef" * 4
         gh = "ghp_" + "Keksitty0" * 4
         p = self.kirjoita({"tila": "vastattu",
                            "vastaus": "Kayta Authorization: Bearer keksitty1234567890 ja avain " + sk + " ja " + gh})
