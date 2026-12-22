@@ -1,0 +1,1 @@
+- tarkastaja: PR-avaajan oikeusvirhe (GitHub 422 "must be a collaborator") pysäyttää koko avaajan vuorokaudeksi ja näkyy koosteessa yhtenä rivinä odottavien haarojen määrän kanssa. Aiemmin jokainen korjaus/*-haara tuotti oman virherivin joka päivä (59 riviä 22.12.).
