@@ -46,6 +46,8 @@ _OTSAKE = re.compile(
     r"(?i)(?<![a-z0-9])([a-z0-9_-]*(?:authorization|cookie|api[-_]?key|auth[-_]?token|access[-_]?token"
     r"|private[-_]?token|password|passwd|secret)[\"']?)(\s*[:=]\s*)(\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\r\n\"',}]*)")
 _BEARER = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
+# Tunnetut API-avainmuodot ilman otsaketta: sk-... (myos OpenRouterin, Anthropicin ja projektiavainten sk-muodot), GitHubin ghp_/gho_/... ja github_pat_.
+_AVAIN = re.compile(r"(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 POISTETTU = "[poistettu]"
 
 
@@ -54,11 +56,12 @@ class Hylkays(ValueError):
 
 
 def suodata(teksti):
-    """Poistaa URL:n kayttajatiedon ja Authorization-tyyppiset otsakkeet. Katkaisee pitkan tekstin."""
+    """Poistaa URL:n kayttajatiedon, Authorization-tyyppiset otsakkeet ja tunnetut API-avainmuodot. Katkaisee pitkan tekstin."""
     s = _URL_KAYTTAJA.sub(lambda m: m.group(1) + POISTETTU + "@", teksti)
     s = _KAYTTAJA_SALASANA.sub(POISTETTU + "@", s)
     s = _OTSAKE.sub(lambda m: m.group(1) + m.group(2) + POISTETTU, s)
     s = _BEARER.sub(lambda m: m.group(1) + " " + POISTETTU, s)
+    s = _AVAIN.sub(POISTETTU, s)
     return s[:MAX_TEKSTI]
 
 
