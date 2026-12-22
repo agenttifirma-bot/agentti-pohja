@@ -1974,19 +1974,32 @@ class DocsOhitusNakyviin(Pohja):
             self.assertEqual(syyt["claude-jono/b.md"], "ei UTF-8")
             self.assertNotIn("claude-jono/a.md", syyt)
 
-    def test_tiedostoraja_ilmoitetaan(self):
+    def _kirjoita(self, d, n):
+        kaista, repo = Path(d) / "k", Path(d) / "repo"
+        repo.mkdir()
+        ulos = ajuri.valmistele_docs_ulos(kaista, {})
+        (ulos / "claude-jono").mkdir()
+        for i in range(n):
+            (ulos / "claude-jono" / f"m{i:02d}.md").write_text("x")
+        return kaista, repo
+
+    def test_tiedostoraja_ylitys_ei_kopioi_mitaan(self):
         with tempfile.TemporaryDirectory() as d:
-            kaista, repo = Path(d) / "k", Path(d) / "repo"
-            repo.mkdir()
-            ulos = ajuri.valmistele_docs_ulos(kaista, {})
-            (ulos / "claude-jono").mkdir()
-            for i in range(ajuri.DOCS_MAX_TIEDOSTOJA + 2):
-                (ulos / "claude-jono" / f"m{i:02d}.md").write_text("x")
+            kaista, repo = self._kirjoita(d, ajuri.DOCS_MAX_TIEDOSTOJA + 1)
+            ohitetut = []
+            polut = ajuri.poimi_docs_ulos(kaista, repo, {}, ohitetut=ohitetut)   # oikea tar-virta
+            self.assertEqual(polut, [])
+            self.assertEqual([p for p in repo.rglob("*") if p.is_file()], [])
+            self.assertEqual(len(ohitetut), 21)
+            self.assertTrue(all("mitaan ei kopioitu" in syy for _, syy in ohitetut))
+
+    def test_tiedostoraja_tasaraja_kopioidaan_kaikki(self):
+        with tempfile.TemporaryDirectory() as d:
+            kaista, repo = self._kirjoita(d, ajuri.DOCS_MAX_TIEDOSTOJA)
             ohitetut = []
             polut = ajuri.poimi_docs_ulos(kaista, repo, {}, ohitetut=ohitetut)
             self.assertEqual(len(polut), ajuri.DOCS_MAX_TIEDOSTOJA)
-            self.assertEqual(len(ohitetut), 2)
-            self.assertTrue(all("tiedostoa" in syy for _, syy in ohitetut))
+            self.assertEqual(ohitetut, [])
 
     def test_huom_tyhja_ilman_ohitettuja(self):
         self.assertEqual(ajuri.docs_ohitus_huom([]), "")
