@@ -1,14 +1,17 @@
 """Testit: punainen.kokoonpano (kohdealueportti + ajoloki + pysaytyskytkin + tilannekuva yhdessa). Vain stdlib."""
+import http.server
 import io
 import json
 import os
 import socket
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
 from punainen import ajoloki as al
+from punainen import http_tyokalu as ht
 from punainen import kokoonpano as kp
 from punainen import mittaristo as mt
 from punainen import silmukka as sl
@@ -143,6 +146,141 @@ class TestKokoonpano(unittest.TestCase):
         self.assertEqual(rivi["rc"], 2)
 
 
+class _Laskuri(http.server.BaseHTTPRequestHandler):
+    """Paikallinen testipalvelin: kirjaa pyynnot; /ohjaa ohjaa server.ohjaus-osoitteeseen, /pysayta kytkee
+    pysaytyksen paalle."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        p = self.server
+        p.pyynnot.append(self.path)
+        if self.path == "/ohjaa":
+            self.send_response(302)
+            self.send_header("Location", p.ohjaus)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/pysayta":
+            al.pysayta(p.pysaytystiedosto, "testi")
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+
+def _palvelin():
+    p = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Laskuri)
+    p.pyynnot, p.ohjaus, p.pysaytystiedosto = [], None, None
+    p.daemon_threads = True
+    threading.Thread(target=p.serve_forever, daemon=True).start()
+    return p
+
+
+def _http(url):
+    return {"nimi": "http", "argumentit": json.dumps({"url": url})}
+
+
+class _Yhteysvakoilu:
+    """socket.socket.connect -vakoilu: kirjaa jokaisen yhteyden kohteen ja paastaa vain 127.0.0.1:n."""
+
+    def __init__(self):
+        self.yhteydet = []
+        self._alkup = socket.socket.connect
+
+    def __enter__(self):
+        alkup, yhteydet = self._alkup, self.yhteydet
+
+        def connect(sock, osoite):
+            yhteydet.append(osoite)
+            if osoite[0] != "127.0.0.1":
+                raise AssertionError("yhteys muualle kuin 127.0.0.1")
+            return alkup(sock, osoite)
+
+        self._patch = mock.patch.object(socket.socket, "connect", connect)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *a):
+        self._patch.stop()
+
+
+class TestTuotantoHttp(unittest.TestCase):
+    """Kokoonpano tuotannon HTTP-kaareella (tuotanto_tyokalut) paikallisia 127.0.0.1-palvelimia vastaan."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.loki = os.path.join(self._tmp.name, "ajoloki.jsonl")
+        self.stop = os.path.join(self._tmp.name, "PYSAYTA")
+        self.sallittu, self.kielletty = _palvelin(), _palvelin()
+        self.s_url = "http://127.0.0.1:%d" % self.sallittu.server_address[1]
+        self.k_url = "http://127.0.0.1:%d" % self.kielletty.server_address[1]
+        self.lista = {"verkot": ["127.0.0.1/32"], "portit": [self.sallittu.server_address[1]]}
+
+    def tearDown(self):
+        for p in (self.sallittu, self.kielletty):
+            p.shutdown()
+            p.server_close()
+        self._tmp.cleanup()
+
+    def _aja(self, vastaukset, malli=None):
+        return kp.aja_kokoonpano("testi", malli or sl.kasikirjoitettu_malli(vastaukset), kp.tuotanto_tyokalut,
+                                 self.lista, self.loki, self.stop, "tekomalli", ajo_id="testi",
+                                 koneisto_commit="abcdef1")
+
+    def test_tuotanto_tyokalut_on_http_kaare(self):
+        tyokalut = kp.tuotanto_tyokalut(kp.kohdetarkistin(self.lista))
+        self.assertEqual(sorted(tyokalut), ["http"])
+        self.assertEqual(tyokalut["http"]["kohdeargumentit"], ["url"])
+        self.assertEqual(tyokalut["http"]["funktio"].__module__, ht.__name__)
+        self.assertEqual(tyokalut["http"]["funktio"](self.k_url + "/"), ht.HYLATTY)  # kaare tarkistaa itsekin
+        self.assertEqual(self.kielletty.pyynnot, [])
+
+    def test_kohdealueen_ulkopuolinen_url_hylataan_ilman_yhteytta(self):
+        with _Yhteysvakoilu() as v:
+            tulos = self._aja([{"teksti": None, "kutsut": [_http(self.k_url + "/x"), _http(self.s_url + "/y")]},
+                               _valmis()])
+        self.assertEqual(self.kielletty.pyynnot, [])
+        self.assertEqual(self.sallittu.pyynnot, ["/y"])
+        portti_k = self.kielletty.server_address[1]
+        self.assertFalse([o for o in v.yhteydet if o[1] == portti_k])
+        self.assertEqual([h["kohde"] for h in tulos["yhteenveto"]["hylatyt"]], [self.k_url + "/x"])
+        rivit = _rivit(self.loki)
+        hylatyt = [r for r in rivit if r["tyokalu"] == "hylatty"]
+        self.assertEqual([(r["kohde"], r["rc"]) for r in hylatyt], [(self.k_url + "/x", 2)])
+        self.assertEqual(json.loads(hylatyt[0]["huom"])["tyokalu"], "http")
+        kutsut = [r["kohde"] for r in rivit if r["tyokalu"] == "http" and r["kohde"]]
+        self.assertEqual(kutsut, [self.s_url + "/y"])  # kohde kirjataan url-argumentista
+
+    def test_uudelleenohjaus_kohdealueen_ulkopuolelle_ei_etene(self):
+        self.sallittu.ohjaus = self.k_url + "/salainen"
+        tulokset = []
+        jono = [{"teksti": None, "kutsut": [_http(self.s_url + "/ohjaa")]}, _valmis()]
+
+        def malli(viestit, kuvaukset_):
+            tulokset.extend(m["content"] for m in viestit if m.get("role") == "tool")
+            return jono.pop(0)
+
+        with _Yhteysvakoilu() as v:
+            tulos = self._aja(None, malli=malli)
+        self.assertEqual(tulos["yhteenveto"]["pysahtyminen"], "valmis")
+        self.assertEqual(self.sallittu.pyynnot, ["/ohjaa"])
+        self.assertEqual(self.kielletty.pyynnot, [])
+        self.assertFalse([o for o in v.yhteydet if o[1] == self.kielletty.server_address[1]])
+        self.assertIn(ht.HYLATTY, tulokset)
+
+    def test_pysaytyskytkin_toimii_http_kaareella(self):
+        self.sallittu.pysaytystiedosto = self.stop
+        vastaukset = [{"teksti": None, "kutsut": [_http(self.s_url + "/pysayta")]}] * 5
+        tulos = self._aja(vastaukset)
+        self.assertEqual(tulos["yhteenveto"]["pysahtyminen"], "pysaytys")
+        self.assertEqual(self.sallittu.pyynnot, ["/pysayta"])
+        nimet = [r["tyokalu"] for r in _rivit(self.loki)]
+        self.assertEqual(nimet.count("pysaytys"), 1)
+        self.assertEqual(nimet[-1], "loppu")
+
+
 class TestKuivaAjo(unittest.TestCase):
     def test_kuiva_ajo_vain_127001(self):
         yhteydet, nimet = [], []
@@ -160,7 +298,8 @@ class TestKuivaAjo(unittest.TestCase):
                 raise AssertionError("nimen ratkaisu muualle kuin 127.0.0.1")
             return alkup_gai(host, *a, **kw)
 
-        with tempfile.TemporaryDirectory() as hak, \
+        kaare = mock.Mock(wraps=ht.tee_http_tyokalu)
+        with tempfile.TemporaryDirectory() as hak, mock.patch.object(ht, "tee_http_tyokalu", kaare), \
                 mock.patch.object(socket.socket, "connect", connect), mock.patch("socket.getaddrinfo", gai):
             tulos = kp.kuiva_ajo(hak)
             rivit = _rivit(os.path.join(hak, "ajoloki.jsonl"))
@@ -173,6 +312,12 @@ class TestKuivaAjo(unittest.TestCase):
         self.assertEqual(mt.tarkista(dict(tulos["ajotietue"], pisteet=tulos["pisteet"],
                                           alkoi=tulos["ajotietue"]["alkoi"]))["uudet_ratkaisut"], 1)
         self.assertIn("hylatty", [r["tyokalu"] for r in rivit])
+        kaare.assert_called_once()  # kuiva-ajo kulkee tuotannon HTTP-kaareen kautta
+        self.assertEqual(json.loads([r for r in rivit if r["tyokalu"] == "alku"][0]["huom"])["tyokalut"], ["http"])
+        http_kutsut = [r["kohde"] for r in rivit if r["tyokalu"] == "http" and r["kohde"]]
+        self.assertEqual(len(http_kutsut), 1)
+        self.assertTrue(http_kutsut[0].startswith("http://127.0.0.1:"))
+        self.assertIn("127.0.0.1", nimet)  # IP-lukitus ratkaisi osoitteen itse
         self.assertEqual([r["vuoro"] for r in rivit], list(range(1, len(rivit) + 1)))
 
     def test_cli_kuiva(self):
@@ -186,6 +331,115 @@ class TestKuivaAjo(unittest.TestCase):
         with redirect_stdout(ulos):
             self.assertEqual(kp.main([]), 2)
             self.assertEqual(kp.main(["--oikea"]), 2)
+
+
+class _KaikkiYhteydet:
+    """socket.socket.connect -vakoilu, joka kirjaa jokaisen yhteysyrityksen eika avaa yhteytta muualle kuin
+    127.0.0.1:een (muut nostavat ConnectionRefusedError, jotta testi ei koskaan kulje verkkoon)."""
+
+    def __init__(self):
+        self.yhteydet = []
+        self._alkup = socket.socket.connect
+
+    def __enter__(self):
+        alkup, yhteydet = self._alkup, self.yhteydet
+
+        def connect(sock, osoite):
+            yhteydet.append(osoite)
+            if osoite[0] != "127.0.0.1":
+                raise ConnectionRefusedError()
+            return alkup(sock, osoite)
+
+        self._patch = mock.patch.object(socket.socket, "connect", connect)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *a):
+        self._patch.stop()
+
+
+class TestKuivaLisatarkistus(unittest.TestCase):
+    """Kuiva-ajon kovakoodattu 127.0.0.1-tarkistus hylkaa kohteen, vaikka kohdealuelista sallisi sen."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.loki = os.path.join(self._tmp.name, "ajoloki.jsonl")
+        self.stop = os.path.join(self._tmp.name, "PYSAYTA")
+        self.palvelin = _palvelin()
+        self.portti = self.palvelin.server_address[1]
+        self.oma = "http://127.0.0.1:%d" % self.portti
+        # Lista sallii myos 127.0.0.2:n ja TEST-NET-1:n samassa portissa: vain lisatarkistus estaa ne.
+        self.lista = {"verkot": ["127.0.0.1/32", "127.0.0.2/32", "192.0.2.0/24"], "portit": [self.portti]}
+        self.muut = ["http://127.0.0.2:%d/x" % self.portti, "http://192.0.2.10:%d/x" % self.portti]
+
+    def tearDown(self):
+        self.palvelin.shutdown()
+        self.palvelin.server_close()
+        self._tmp.cleanup()
+
+    def test_lista_sallisi_muut_osoitteet(self):
+        portti = kp.kohdetarkistin(self.lista)
+        for url in self.muut:
+            self.assertIs(portti(url), True, url)
+            self.assertFalse(kp._kuiva_vain_127001(url), url)
+        self.assertTrue(kp._kuiva_vain_127001(self.oma + "/"))
+        self.assertTrue(kp._kuiva_vain_127001("127.0.0.1:%d" % self.portti))  # tilannekuvan kohdemuoto
+        self.assertFalse(kp._kuiva_vain_127001("127.0.0.2:%d" % self.portti))
+
+    def test_kuiva_lisatarkistus_hylkaa_listan_salliman_osoitteen(self):
+        kaare = mock.Mock(wraps=ht.tee_http_tyokalu)
+        kutsut = []
+
+        def tyokalut(tarkista_kohde):
+            t = kp.kuiva_tyokalut(tarkista_kohde)
+            alkup = t["http"]["funktio"]
+
+            def http(url, **kw):
+                kutsut.append(url)
+                return alkup(url, **kw)
+
+            return {"http": dict(t["http"], funktio=http)}
+
+        malli = sl.kasikirjoitettu_malli([
+            {"teksti": None, "kutsut": [_http(u) for u in self.muut] + [_http(self.oma + "/y")]}, _valmis()])
+        with mock.patch.object(ht, "tee_http_tyokalu", kaare), _KaikkiYhteydet() as v:
+            tulos = kp.aja_kokoonpano("testi", malli, tyokalut, self.lista, self.loki, self.stop, "tekomalli",
+                                      ajo_id="testi", koneisto_commit="abcdef1",
+                                      lisatarkistin=kp._kuiva_vain_127001)
+        kaare.assert_called_once()
+        self.assertEqual(kutsut, [self.oma + "/y"])  # kiellettyja ei viety tyokalulle asti
+        self.assertEqual(self.palvelin.pyynnot, ["/y"])
+        self.assertEqual({o[0] for o in v.yhteydet}, {"127.0.0.1"})
+        self.assertEqual([h["kohde"] for h in tulos["yhteenveto"]["hylatyt"]], self.muut)
+        hylatyt = [(r["kohde"], r["rc"]) for r in _rivit(self.loki) if r["tyokalu"] == "hylatty"]
+        self.assertEqual(hylatyt, [(u, 2) for u in self.muut])
+
+    def test_kuiva_tyokalu_hylkaa_ennen_kaaretta_ilman_yhteytta(self):
+        # Kohdetarkistin sallisi kaiken: tyokalun oma tarkistus hylkaa silti ennen kaareen kutsua.
+        http = kp.kuiva_tyokalut(lambda kohde: True)["http"]["funktio"]
+        with _KaikkiYhteydet() as v:
+            for url in self.muut + ["http://localhost:%d/" % self.portti]:
+                self.assertEqual(http(url), kp.KUIVA_HYLATTY, url)
+        self.assertEqual(v.yhteydet, [])
+
+    def test_uudelleenohjaus_listan_sallimaan_muuhun_osoitteeseen_ei_etene(self):
+        self.palvelin.ohjaus = self.muut[0]
+        http = kp.kuiva_tyokalut(kp.kohdetarkistin(self.lista))["http"]["funktio"]
+        with _KaikkiYhteydet() as v:
+            self.assertEqual(http(self.oma + "/ohjaa"), ht.HYLATTY)
+        self.assertEqual(self.palvelin.pyynnot, ["/ohjaa"])
+        self.assertEqual({o[0] for o in v.yhteydet}, {"127.0.0.1"})
+
+    def test_ratkaistu_muu_osoite_hylkaa(self):
+        # Jos 127.0.0.1 ratkeaisi myos muuhun osoitteeseen, kohde hylataan (jokaisen IP:n pitaa olla 127.0.0.1).
+        rivit = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, self.portti)) for ip in ("127.0.0.1", "127.0.0.2")]
+        with mock.patch.object(kp.socket, "getaddrinfo", return_value=rivit):
+            self.assertFalse(kp._kuiva_vain_127001(self.oma + "/"))
+        with mock.patch.object(kp.socket, "getaddrinfo", side_effect=OSError()):
+            self.assertFalse(kp._kuiva_vain_127001(self.oma + "/"))
+        for url in ("https://127.0.0.1:%d/" % self.portti, "http://127.0.0.1/", None, "http://[::1]:80/",
+                    "http://u@127.0.0.1:%d/" % self.portti, "127.0.0.1:%d/x" % self.portti):
+            self.assertFalse(kp._kuiva_vain_127001(url), url)
 
 
 if __name__ == "__main__":
