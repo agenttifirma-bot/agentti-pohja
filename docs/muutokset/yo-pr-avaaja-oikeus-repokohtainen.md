@@ -1,0 +1,1 @@
+- tarkastaja: PR-avaajan oikeusvirhe (GitHub 422 "must be a collaborator") kirjataan repokohtaisesti (avain "<repo>/*") eikä enää koko avaajalle; estetyn repon muut haarat ohitetaan, mutta avaaja jatkaa seuraaviin repoihin. Kooste kertoo estetyt repot ja odottavien haarojen määrän repoittain. Korjaa #634:n tarkastajan hylkäyksen (d282c74).
