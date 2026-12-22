@@ -409,10 +409,21 @@ def laheta_telegram(teksti, env=None, pakota=False):
     )
     try:
         with urllib.request.urlopen(pyynto, timeout=20) as vastaus:
-            return vastaus.status == 200
+            ok = vastaus.status == 200
     except Exception as virhe:  # verkkovirhe ei saa kaataa yoajoa; tokenia ei kirjata
         print(f"Telegram-lahetys epaonnistui: {type(virhe).__name__}", file=sys.stderr)
-        return False
+        ok = False
+    _kirjaa_telegram(teksti[:TELEGRAM_MAX], ok)
+    return ok
+
+
+def _kirjaa_telegram(teksti, ok):
+    """Lahetetty viesti pilvi-Claudelle (agentti.tg_kirjaus) VASTA lahetyksen jalkeen. Mikaan virhe ei vaikuta lahetykseen."""
+    try:
+        from agentti import tg_kirjaus
+        tg_kirjaus.kirjaa(teksti, lahti=ok)
+    except Exception:
+        pass
 
 
 HALYTYS_EPAONNISTUNUTTA = 3
