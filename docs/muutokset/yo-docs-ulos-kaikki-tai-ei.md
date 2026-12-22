@@ -1,0 +1,1 @@
+- docs-ulos: yli 20 tiedoston ylitys ei enää kopioi mitään (kaikki tai ei mitään), jotta docs-paketti ei jää puolitiehen; kehote päivitetty

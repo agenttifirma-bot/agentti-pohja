@@ -1191,12 +1191,16 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
             return []
         kopioidut = []
         with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf:
-            for m in tf.getmembers():
+            jasenet = tf.getmembers()
+            tavalliset = [m for m in jasenet if m.isreg()]
+            if len(tavalliset) > DOCS_MAX_TIEDOSTOJA:
+                # Kaikki tai ei mitaan: osittainen kopio jattaisi paketin ristiriitaiseksi (tulos 2026-12-20-58).
+                for m in tavalliset:
+                    ohitetut.append((posixpath.normpath(m.name), f"yli {DOCS_MAX_TIEDOSTOJA} tiedostoa: mitaan ei kopioitu, jotta paketti ei jaa puolitiehen"))
+                return []
+            for m in jasenet:
                 suht = posixpath.normpath(m.name)
                 if m.isdir():
-                    continue
-                if len(kopioidut) >= DOCS_MAX_TIEDOSTOJA:
-                    ohitetut.append((suht, f"yli {DOCS_MAX_TIEDOSTOJA} tiedostoa"))
                     continue
                 if not m.isreg():
                     ohitetut.append((suht, "ei tavallinen tiedosto"))
@@ -1921,6 +1925,25 @@ def aivo_arvioija(env=None, suorita=subprocess.run):
     return arvioi
 
 
+def vie_telegram_kirjaus(repo, loki=None):
+    """Renderoi paikallisen Telegram-lokin (agentti.tg_kirjaus) docs-repoon ja julkaisee sen, jos sisalto muuttui.
+    Sivutoiminto kuten elonmerkki: virhe ei kaada ajoa, ja keskenerainen tiedosto palautetaan, jottei seuraava pull kaadu.
+    Palauttaa True, jos tiedosto pushattiin."""
+    from agentti import tg_kirjaus
+    suht = tg_kirjaus.DOCS_POLKU
+    try:
+        kohde = tg_kirjaus.paivita_docs(repo, loki)
+        if kohde is None:
+            return False
+        return bool(julkaise(repo, [kohde], "claude-jono: Telegram-viestit"))
+    except Exception as virhe:   # myos RebaseRistiriita tms.: sivutoiminto ei saa laukaista kaatumishalytysta
+        git(repo, "reset", "-q", "--", suht, check=False)
+        if git(repo, "checkout", "-q", "--", suht, check=False).returncode != 0:
+            (Path(repo) / suht).unlink(missing_ok=True)
+        print(f"claude-jono: Telegram-kirjauksen vienti epaonnistui: {type(virhe).__name__}", file=sys.stderr, flush=True)
+        return False
+
+
 def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, litellm=None, aivo_arvioija=None):
     """litellm = testattava korvike litellm_ajo.aja:lle (alias, teksti, env) -> (ok, teksti, luvut).
     aivo_arvioija = Aivon tyokalutila varjotilassa (teksti -> (kylla, syy)); None = ei arviota. Arvio ei koskaan esta ajoa (A841)."""
@@ -2140,6 +2163,8 @@ def main(argv=None):
             print(viesti)
             if a.kaista == 1 and isinstance(viesti, str) and viesti.startswith("jono"):
                 elonmerkki(repo, viesti)   # hiljainen jono: ulkoinen valvoja nakee, etta palvelin on paalla
+            if a.kaista == 1:
+                vie_telegram_kirjaus(repo)   # Telegram-viestit pilvi-Claudelle (claude-jono/halytykset/telegram-ct115.md)
         except Exception as virhe:  # kaikki kaatumiset halytetaan (vika 30.10.: FileNotFoundError jai hiljaiseksi 20 h)
             kuvaus = f"{type(virhe).__name__}: {str(virhe)[:200]}"
             print(f"claude-jono virhe: {kuvaus}", file=sys.stderr)

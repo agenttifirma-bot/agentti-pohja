@@ -1,0 +1,1 @@
+- Suunnittelukehote: kehote kertoo tehtävän nimen säännön ja 41 merkin rajan, jotta ajuri ei pudota pitkänimisiä ehdotuksia hiljaa (20.12.2026 kolme pudotusta). Testi lukee rajan AUTO_NIMI_RE:stä.

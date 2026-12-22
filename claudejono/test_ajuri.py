@@ -314,6 +314,14 @@ class Tarkastus(unittest.TestCase):
         self.assertIn("ala mainitse", osio)
         self.assertIn("PR #N:n tiedosto", osio)
 
+    def test_suunnittelu_kertoo_nimen_pituusrajan(self):
+        """Regressio 20.12.2026: ajuri pudotti kolme ehdotusta liian pitkan nimen takia, koska kehote ei kertonut
+        AUTO_NIMI_RE:n rajaa. Raja luetaan regexista, jotta kehote ja koodi pysyvat samassa luvussa."""
+        pisin = max(n for n in range(1, 200) if ajuri.AUTO_NIMI_RE.match("a" * n))
+        self.assertIsNone(ajuri.AUTO_NIMI_RE.match("a" * (pisin + 1)))
+        teksti = (Path(ajuri.__file__).parent / "suunnittelu.md").read_text(encoding="utf-8")
+        self.assertIn(f"enintaan {pisin} merkkia", teksti)
+
     def test_todennus_riittaa_valmis_kun_lauseessa(self):
         """Regressio: jonon oikeat tehtavat (4.11.) vaativat todennuksen Valmis kun -lauseessa ("rivi Todennettu kaytossa: miten"),
         ei omalla Todennus-rivillaan. Ilman tata tarkastus hylkaisi koko jonon."""
@@ -1966,19 +1974,32 @@ class DocsOhitusNakyviin(Pohja):
             self.assertEqual(syyt["claude-jono/b.md"], "ei UTF-8")
             self.assertNotIn("claude-jono/a.md", syyt)
 
-    def test_tiedostoraja_ilmoitetaan(self):
+    def _kirjoita(self, d, n):
+        kaista, repo = Path(d) / "k", Path(d) / "repo"
+        repo.mkdir()
+        ulos = ajuri.valmistele_docs_ulos(kaista, {})
+        (ulos / "claude-jono").mkdir()
+        for i in range(n):
+            (ulos / "claude-jono" / f"m{i:02d}.md").write_text("x")
+        return kaista, repo
+
+    def test_tiedostoraja_ylitys_ei_kopioi_mitaan(self):
         with tempfile.TemporaryDirectory() as d:
-            kaista, repo = Path(d) / "k", Path(d) / "repo"
-            repo.mkdir()
-            ulos = ajuri.valmistele_docs_ulos(kaista, {})
-            (ulos / "claude-jono").mkdir()
-            for i in range(ajuri.DOCS_MAX_TIEDOSTOJA + 2):
-                (ulos / "claude-jono" / f"m{i:02d}.md").write_text("x")
+            kaista, repo = self._kirjoita(d, ajuri.DOCS_MAX_TIEDOSTOJA + 1)
+            ohitetut = []
+            polut = ajuri.poimi_docs_ulos(kaista, repo, {}, ohitetut=ohitetut)   # oikea tar-virta
+            self.assertEqual(polut, [])
+            self.assertEqual([p for p in repo.rglob("*") if p.is_file()], [])
+            self.assertEqual(len(ohitetut), 21)
+            self.assertTrue(all("mitaan ei kopioitu" in syy for _, syy in ohitetut))
+
+    def test_tiedostoraja_tasaraja_kopioidaan_kaikki(self):
+        with tempfile.TemporaryDirectory() as d:
+            kaista, repo = self._kirjoita(d, ajuri.DOCS_MAX_TIEDOSTOJA)
             ohitetut = []
             polut = ajuri.poimi_docs_ulos(kaista, repo, {}, ohitetut=ohitetut)
             self.assertEqual(len(polut), ajuri.DOCS_MAX_TIEDOSTOJA)
-            self.assertEqual(len(ohitetut), 2)
-            self.assertTrue(all("tiedostoa" in syy for _, syy in ohitetut))
+            self.assertEqual(ohitetut, [])
 
     def test_huom_tyhja_ilman_ohitettuja(self):
         self.assertEqual(ajuri.docs_ohitus_huom([]), "")

@@ -1,0 +1,1 @@
+- telegram-kirjaus: agentti.telegram.laheta ja yojono.ajuri.laheta_telegram kirjaavat lahetetyn viestin (suodatettuna, enintaan 1500 merkkia) paikalliseen lokiin lahetyksen jalkeen, ja claude-jonon kaista 1 vie sen docs-repoon claude-jono/halytykset/telegram-ct115.md (uusin ensin, enintaan 100), jotta pilvi-Claude nakee Telegram-viestit (Tony 22.12.)
