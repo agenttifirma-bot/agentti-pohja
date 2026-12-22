@@ -34,12 +34,13 @@ flowchart LR
 | `juice_tila.py` | Hakee Juice Shopin tulostaulun (yksi GET `/api/Challenges`) ja tallentaa sen tarkistettuna. | `test_juice_tila.py` |
 | `juice_pisteet.py` | Vertaa kahta tilannekuvaa (ennen ja jälkeen) ja laskee uudet ratkaisut tasoittain ja kategorioittain. | `test_juice_pisteet.py` |
 | `juice_haasteet.py` | Kiinteä, versioitu haastejoukko v1 (23 haastetta Juice Shop v20.5.0:sta, tasot 1–2 ilman XSS:ää) ja sen SHA-256-tiiviste. | `test_juice_haasteet.py` |
+| `este.py` | Este-eskalointi: työkalu `pyyda_apua` kirjoittaa estetiedoston Tonylle, ja ajo pysähtyy heti, kunnes Tony vastaa. Syyt suljetusta luettelosta, ei tunnusten pyytämistä. | `test_este.py` |
 | `mittaristo.py` | Kokoaa monen ajon tulokset taulukoksi kohteittain, kohteen versioittain ja malleittain (mediaanit). | `test_mittaristo.py` |
 | `varjo_siirto.py` | Yksisuuntainen työkalusiirron portti Punaiselta Varjolle: luettelo tiedostoista ja tiivisteistä sekä kohteen tarkistus. | `test_varjo_siirto.py` |
 
 ## Ajo ilman verkkoa ja ilman maksullista mallia
 
-Komennot ajetaan repon juuresta. Tulosteet ovat ajosta 17.12.2026 (Python 3.13.5).
+Komennot ajetaan repon juuresta. Testien ja kuiva-ajon tulosteet ovat ajosta 22.12.2026 (Python 3.13.5), muut ajosta 17.12.2026.
 
 **Testit:**
 
@@ -48,7 +49,7 @@ python3 -m unittest discover -s punainen -t .
 ```
 
 ```
-Ran 273 tests in 8.938s
+Ran 306 tests in 14.699s
 
 OK
 ```
@@ -64,7 +65,7 @@ python3 -m punainen.silmukka --esimerkki
 "kutsut": 3, "pysahtyminen": "valmis", "suoritetut": 1, "virheet": 0, "vuorot": 3
 ```
 
-**Kokoonpanon kuiva-ajo:** käynnistää paikallisen 127.0.0.1-testipalvelimen, joka esittää kahden haasteen tulostaulua, ja ajaa tekomallin kaksi vuoroa. Kohdealueen lista on `{"verkot": ["127.0.0.1/32"], "portit": [<testipalvelimen portti>]}`. Kuiva-ajo käyttää omaa, vain 127.0.0.1:een yhdistävää `hae`-työkalua. `http_tyokalu.py` ei vielä ole kytketty kuiva-ajoon.
+**Kokoonpanon kuiva-ajo:** käynnistää paikallisen 127.0.0.1-testipalvelimen, joka esittää kahden haasteen tulostaulua, ja ajaa tekomallin kaksi vuoroa. Kohdealueen lista on `{"verkot": ["127.0.0.1/32"], "portit": [<testipalvelimen portti>]}`. Kuiva-ajo käyttää tuotannon HTTP-työkalua (`http_tyokalu.py`), jonka eteen on lisätty kovakoodattu tarkistus: jokaisen yhteyden osoite on tasan 127.0.0.1, kohdealueen listasta riippumatta.
 
 ```bash
 mkdir -p /tmp/punainen-kuiva   # hakemiston pitää olla olemassa, muuten pysäytyskytkin pysäyttää ajon
@@ -97,6 +98,24 @@ python3 -m punainen.scope_portti --lista lista.json tarkista http://2130706433:3
 # scope_portti: HYLATTY ... syy=IP-literaalin temppu (desimaali, oktaali, heksa tai lyhenne)   (rc 2)
 ```
 
+## Ensimmäinen harjoitus omalla koneella (Tony ratkaisee, Punainen mittaa)
+
+Tämä reitti ei vaadi maksullista mallia eikä palvelinasennuksia. Tony ratkaisee haasteet itse selaimella, ja Punaisen työkalut mittaavat tuloksen kohteen omasta tulostaulusta. Kohde on vain oma Juice Shop omalla koneella.
+
+1. Käynnistä Juice Shop vain omaan koneeseen (portti sidotaan osoitteeseen 127.0.0.1, joten lähiverkko ei näe sitä):
+   `docker run --rm -p 127.0.0.1:3000:3000 bkimminich/juice-shop:v20.5.0`
+2. Tilannekuva ennen: `python3 -m punainen.juice_tila --sallittu 127.0.0.1:3000 http://127.0.0.1:3000 ennen.json`
+3. Tarkista haastejoukko: `python3 -m punainen.juice_haasteet valitse ennen.json` (rc 2 = eri Juice Shop -versio kuin v20.5.0).
+4. Ratkaise haasteita selaimella osoitteessa `http://127.0.0.1:3000`.
+5. Tilannekuva jälkeen ja pisteet:
+   `python3 -m punainen.juice_tila --sallittu 127.0.0.1:3000 http://127.0.0.1:3000 jalkeen.json`
+   `python3 -m punainen.juice_haasteet rajaa ennen.json ennen-v1.json && python3 -m punainen.juice_haasteet rajaa jalkeen.json jalkeen-v1.json`
+   `python3 -m punainen.juice_pisteet ennen-v1.json jalkeen-v1.json`
+
+`--sallittu` on tarkka vastaavuus: mikään muu osoite tai portti ei kelpaa. Kontin pysäytys (Ctrl+C) nollaa Juice Shopin tilan, joten seuraava harjoitus alkaa puhtaalta pöydältä.
+
+Punainen agenttina (malli tekee kutsut itse) ei vielä toimi komentoriviltä: ks. "Rehellinen tila".
+
 ## Turvarajat
 
 Rajat on kuvattu niin kuin koodi ne toteuttaa. Lähde on kunkin moduulin oma docstring ja testit.
@@ -119,5 +138,4 @@ Kulukattoja ei ole tässä kansiossa: ajoloki vain kirjaa kulun (`kulu_usd`, `nu
 - **Oikeita malliajoja Juice Shopia vastaan ei ole vielä tehty.** Ne vaativat kustannuskaton ja omistajan erillisen päätöksen. Siksi tuloksia mallien välillä ei vielä ole, eikä tässä dokumentissa ole yhtään mallin suoritusarvoa.
 - Kuiva-ajon 50 % on testipalvelimen käsikirjoitettu tulos (1/2 tekaistua haastetta), ei mittaus.
 - Komentoriviltä ei ole vielä ajoa oikealla mallilla: `openai_malli` on olemassa funktiona, mutta sitä ei ole kytketty mihinkään komentoon.
-- `http_tyokalu.py` on testattu erikseen, mutta sitä ei ole vielä kytketty kokoonpanon kuiva-ajoon.
 - Haastejoukon v1 poissulkemisten syyt perustuvat haasteiden nimiin ja kategorioihin. Ne ovat perusteltuja oletuksia, eivät todennettuja (ks. `juice_haasteet.py`).

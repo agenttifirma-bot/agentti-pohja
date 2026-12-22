@@ -1,0 +1,1 @@
+- punainen: LUEMINUT nykytilaan (este.py taulukkoon, HTTP-kääre kuiva-ajossa, 306 testiä) ja ensimmäisen harjoituksen reitti omalla koneella (Juice Shop vain 127.0.0.1, Tony ratkaisee, Punainen mittaa); uusi test_lueminut.py estää taulukon ja komentojen vanhenemisen.
