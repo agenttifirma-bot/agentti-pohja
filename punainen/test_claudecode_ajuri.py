@@ -9,6 +9,8 @@ Todennus (tehtavan vaatimus):
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -185,6 +187,32 @@ class VainKolmeTyokalua(unittest.TestCase):
                                        rek, os.path.join(hak, "e"))
         nimet = sorted(t["name"] for t in vastaus["result"]["tools"])
         self.assertEqual(nimet, ["este", "juice_pisteet", "scope_http"])
+
+
+class McpAliprosessiKaynnistyy(unittest.TestCase):
+    """Regressio: `komento`-alikomennon MCP-asetus kaynnistyy oikeasti toisesta tyohakemistosta (kuten Claude Code)."""
+
+    def test_komento_cli_asetus_kaynnistaa_palvelimen(self):
+        with tempfile.TemporaryDirectory() as hak:
+            op = os.path.join(hak, "op.md")
+            with open(op, "w", encoding="utf-8") as f:
+                f.write("Profiili.")
+            este, baseline = os.path.join(hak, "e"), os.path.join(hak, "b.json")
+            ymp = dict(os.environ, PYTHONPATH=a.REPON_JUURI)
+            ulos = subprocess.run(
+                [sys.executable, "-m", "punainen.claudecode_ajuri", "komento", "--portti", "3000",
+                 "--operaattori", op, "--este", este, "--baseline", baseline],
+                capture_output=True, text=True, timeout=30, env=ymp, cwd=a.REPON_JUURI, check=True)
+            asetus = json.loads(ulos.stdout)["mcp_config"]["mcpServers"]["punainen"]
+            self.assertNotIn("__main__", asetus["args"])
+            # Claude Code antaa aliprosessille vain asetuksen env-arvot ymparistoon; tyohakemisto on mika tahansa.
+            palvelin = subprocess.run(
+                [asetus["command"]] + asetus["args"], capture_output=True, text=True, timeout=30, cwd=hak,
+                env=dict(os.environ, **asetus["env"]),
+                input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n")
+            self.assertEqual(palvelin.returncode, 0, palvelin.stderr[-200:])
+            nimet = sorted(t["name"] for t in json.loads(palvelin.stdout.splitlines()[0])["result"]["tools"])
+            self.assertEqual(nimet, ["este", "juice_pisteet", "scope_http"])
 
 
 class Pysaytyskytkin(unittest.TestCase):

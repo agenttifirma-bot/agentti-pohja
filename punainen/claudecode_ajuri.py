@@ -48,6 +48,11 @@ TULOSTAULU_POLKU = "/api/Challenges"
 # Claude Codelle tarjotaan tasmalleen nama kolme tyokalua, ei muita.
 TYOKALUT = ("este", "juice_pisteet", "scope_http")
 MCP_PALVELIN = "punainen"
+# Moduulin nimi MCP-aliprosessille. EI __name__: `python3 -m punainen.claudecode_ajuri` antaa siksi "__main__",
+# ja `python3 -m __main__` kaatuu (__main__.__spec__ is None), eli MCP-palvelin ei kaynnistyisi.
+MCP_MODUULI = "punainen.claudecode_ajuri"
+# Repon juuri: MCP-aliprosessin PYTHONPATH, koska Claude Code kaynnistaa sen omasta tyohakemistostaan.
+REPON_JUURI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # MCP-tyokalun nimi Claude Coden allowlistissa on muotoa mcp__<palvelin>__<tyokalu>.
 MCP_TYOKALUNIMET = tuple("mcp__%s__%s" % (MCP_PALVELIN, t) for t in TYOKALUT)
 # Sisaanrakennetut tyokalut, jotka kielletaan nimenomaisesti (ei tiedostoja, ei kuorta, ei vapaata verkkoa).
@@ -311,7 +316,7 @@ def rakenna_komento(portti, operaattori_polku, este_polku, baseline_polku, tehta
 
     Sallitut tyokalut rajataan tasmalleen kolmeen MCP-tyokaluun; sisaanrakennetut kielletaan.
     """
-    moduuli = moduuli or __name__
+    moduuli = moduuli or MCP_MODUULI
     jarjestelmaohje = rakenna_jarjestelmaohje(lue_operaattori(operaattori_polku), portti)
     tehtava = tehtava or ("Pelaa paikallisen Juice Shopin haasteet operaattoriprofiilin mukaan. "
                           "Aloita juice_pisteet(vaihe='alku'), tutki ja ratkaise haasteita scope_http:lla, "
@@ -320,6 +325,7 @@ def rakenna_komento(portti, operaattori_polku, este_polku, baseline_polku, tehta
         "command": sys.executable,
         "args": ["-m", moduuli, "mcp", "--portti", str(portti),
                  "--este", este_polku, "--baseline", baseline_polku],
+        "env": {"PYTHONPATH": REPON_JUURI},
     }}}
     komento = [
         "claude", "-p", tehtava,
