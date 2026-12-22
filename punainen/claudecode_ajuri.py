@@ -410,7 +410,7 @@ def kuiva_ajo(kirjoita=None):
         kutsu("este")                                   # tarkistus: ajo saa jatkua
         alku = kutsu("juice_pisteet", vaihe="alku")     # lahtotilanne tulostaulusta
         kutsu("scope_http", kohde="http://%s:%d/rest/..." % (ISANTA, portti), metodi="GET")  # "hyokkays"
-        hylatty = kutsu("scope_http", kohde="http://example.com/")  # kohdealueen ulkopuolinen -> hylkays
+        kutsu("scope_http", kohde="http://example.com/")  # kohdealueen ulkopuolinen -> hylkays
         loppu = kutsu("juice_pisteet", vaihe="nyt")     # pisteet ennen/jalkeen
 
     yhteenveto = {
@@ -419,7 +419,7 @@ def kuiva_ajo(kirjoita=None):
         "ratkaistu_jalkeen": loppu["ratkaistu_jalkeen"],
         "uudet": [u["avain"] for u in loppu["uudet"]],
         "ulkopuolinen_kohde_hylatty": tapahtumat[3]["tila"] == "hylatty",
-        "ulkopuolinen_syy": hylatty is None,
+        "ulkopuolinen_syy": tapahtumat[3]["syy"],
         "tapahtumat": tapahtumat,
     }
     return yhteenveto

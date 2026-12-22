@@ -253,6 +253,8 @@ class KuivaAjo(unittest.TestCase):
         self.assertEqual(yv["uudet_ratkaisut"], 1)
         self.assertEqual(yv["uudet"], ["dom"])
         self.assertTrue(yv["ulkopuolinen_kohde_hylatty"])
+        self.assertIsInstance(yv["ulkopuolinen_syy"], str)
+        self.assertIn("isanta", yv["ulkopuolinen_syy"])
 
 
 class Suorittaja(unittest.TestCase):
