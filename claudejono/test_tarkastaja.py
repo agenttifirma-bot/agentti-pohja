@@ -547,6 +547,60 @@ class Avaa422Testi(unittest.TestCase):
         self.assertEqual(tehty[0]["tulos"], "avattaisiin")        # vanhentunut merkinta ei estanyt haaraa
         self.assertEqual([k for k in api.kutsut if k[0] == "POST"], [])
 
+    OIKEUS_RUNKO = b'{"message": "Validation Failed", "errors": [{"resource": "PullRequest", "code": "custom", "message": "must be a collaborator"}]}'
+
+    def oikeus_api(self, haarat):
+        api = self.api(postin_virhe=None, haarat=haarat)
+        orig = api.__call__
+
+        def kaareet(req, timeout=None):
+            if req.get_method() == "POST":
+                api.kutsut.append(("POST", req.full_url))
+                raise urllib.error.HTTPError(req.full_url, 422, "x", {}, io.BytesIO(self.OIKEUS_RUNKO))
+            return orig(req, timeout)
+        kaareet.kutsut = api.kutsut
+        return kaareet
+
+    def test_oikeusvirhe_yksi_rivi_ja_yksi_post(self):
+        # Toistaa lokin vian (10.11.-22.12.2026): jokainen haara sai oman 422-rivin "must be a collaborator" joka paiva.
+        haarat = ("korjaus/a", "korjaus/b", "korjaus/c")
+        api = self.oikeus_api(haarat)
+        tehty = self.kierros(api)
+        self.assertEqual(len(tehty), 1)
+        self.assertEqual(tehty[0]["tulos"], "virhe")
+        self.assertEqual(tehty[0]["odottaa"], 3)
+        self.assertIn("must be a collaborator", tehty[0]["syy"])
+        self.assertIn("3 haaraa odottaa", tehty[0]["syy"])
+        self.assertEqual(len([k for k in api.kutsut if k[0] == "POST"]), 1)
+        self.assertIn(tk.AVAA_ESTO_AVAIN, self.tila()["avaa_422"])
+        self.assertFalse(any(h in json.dumps(self.tila()["avaa_422"]) for h in haarat))   # ei haarakohtaisia merkintoja
+
+    def test_oikeusvirhe_pysayttaa_avaajan_vuorokaudeksi_ilman_kutsuja(self):
+        api = self.oikeus_api(("korjaus/a", "korjaus/b"))
+        self.kierros(api)
+        api.kutsut.clear()
+        for tunti in (1, 12, 23):
+            self.assertEqual(self.kierros(api, tunti), [])
+        self.assertEqual(self.avauskutsut(api), [])
+        self.assertFalse([k for k in api.kutsut if "/branches" in k[1]])
+        tehty = self.kierros(api, 25)
+        self.assertEqual(len(tehty), 1)
+        self.assertEqual(len([k for k in api.kutsut if k[0] == "POST"]), 1)
+
+    def test_oikeusvirhe_vuorokauden_kierrokset_yksi_koosterivi(self):
+        api = self.oikeus_api(("korjaus/a", "korjaus/b", "korjaus/c", "korjaus/d"))
+        for i in range(120):                                       # ajastin 12 min valein
+            self.kierros(api, i / 5)
+        virheet = tk.virheet_lokista(Path(self.d.name), self.nyt - timedelta(minutes=1))
+        self.assertEqual(len(virheet), 1)
+        self.assertEqual(len([k for k in api.kutsut if k[0] == "POST"]), 1)
+
+    def test_muu_422_kasitellaan_haarakohtaisesti(self):
+        api = self.api(haarat=("korjaus/a", "korjaus/b"))       # "Validation Failed" ilman oikeussyyta
+        tehty = self.kierros(api)
+        self.assertEqual([t["haara"] for t in tehty], ["korjaus/a", "korjaus/b"])
+        self.assertNotIn(tk.AVAA_ESTO_AVAIN, self.tila()["avaa_422"])
+
     def test_kuiva_ajo_ei_poista_viimeista_merkintaa(self):
         vanha = self.nyt.timestamp() - 25 * 3600
         tila = {"pvm": "2026-11-07", "avattu": 0, "per_pr": {}, "avaa_422": {"muu/korjaus/x": vanha}}

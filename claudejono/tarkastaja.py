@@ -264,17 +264,26 @@ AVAA_HAARA_RE = re.compile(r"^korjaus/[a-z0-9][a-z0-9._-]{0,59}$")
 AVAA_MAX_PAIVASSA = 10
 AVAA_RUNKO_MAX = 4000
 AVAA_422_TAUKO_S = 24 * 3600      # 422:n jalkeen sama haara ohitetaan taman ajan (yksi yritys vuorokaudessa)
+# "must be a collaborator": botilla ei ole kirjoitusoikeutta Tonyn repoon, joten vika ei riipu haarasta (loki 10.11.-22.12.2026:
+# kaikki avausyritykset, ei yhtaan avattua). Silloin koko avaaja pysahtyy AVAA_422_TAUKO_S ajaksi (avain "*") ja koosteeseen
+# kirjataan yksi rivi syineen, ei rivia jokaisesta haarasta.
+AVAA_ESTO_AVAIN = "*"
+AVAA_OIKEUS_PUUTTUU = "must be a collaborator"
 
 
 def avaa_puuttuvat(env, tunnus, tila, avaa=urllib.request.urlopen, kuiva=False, nyt=None):
     """Avaa PR:t korjaus/*-haaroille, joilla ei ole PR:aa. Palauttaa lokirivit. tila: lue_tila()-sanakirja (paivaraja).
-    GitHubin 422 (POST) kirjataan tilaan avaa_422 (repo/haara -> aika); haara ohitetaan ilman kutsuja AVAA_422_TAUKO_S ajan."""
+    GitHubin 422 (POST) kirjataan tilaan avaa_422 (repo/haara -> aika); haara ohitetaan ilman kutsuja AVAA_422_TAUKO_S ajan.
+    Oikeusvirhe (AVAA_OIKEUS_PUUTTUU) pysayttaa koko avaajan: loput haarat vain lasketaan, ja syy kirjataan yhtena rivina."""
     tehty = []
+    oikeus_puuttuu, odottaa = None, 0
     nyt_s = (nyt or datetime.now().astimezone()).timestamp()
     pysaytetyt = dict(tila.get("avaa_422") or {})                       # avainta ei luoda ennen ensimmaista 422:ta
     try:
         for avain in [k for k, t in pysaytetyt.items() if not isinstance(t, (int, float)) or nyt_s - t >= AVAA_422_TAUKO_S or t > nyt_s + 60]:
             del pysaytetyt[avain]                                          # tauko loppu (tai roskaa): yksi uusi yritys
+        if AVAA_ESTO_AVAIN in pysaytetyt:
+            return tehty                                                   # oikeus puuttui alle vuorokausi sitten: ei kutsuja
         for repo in seurattavat_repot(env):
             try:
                 haarat = hae_sivutettu("%s/repos/%s/%s/branches" % (API, OMISTAJA, repo), tunnus, avaa=avaa)
@@ -299,6 +308,9 @@ def avaa_puuttuvat(env, tunnus, tila, avaa=urllib.request.urlopen, kuiva=False, 
                                    tunnus, avaa=avaa)
                     if int(ero.get("ahead_by") or 0) <= 0:
                         continue
+                    if oikeus_puuttuu:
+                        odottaa += 1                                       # avaus ei voi onnistua: vain lasketaan
+                        continue
                     if tila.get("avattu", 0) >= AVAA_MAX_PAIVASSA:
                         tehty.append({"repo": repo, "haara": nimi, "tulos": "ohitettu", "syy": "avausten paivaraja %d" % AVAA_MAX_PAIVASSA})
                         continue
@@ -315,9 +327,17 @@ def avaa_puuttuvat(env, tunnus, tila, avaa=urllib.request.urlopen, kuiva=False, 
                     pysaytetyt.pop(avain, None)
                     tehty.append({"repo": repo, "haara": nimi, "tulos": "avattu", "pr": vastaus.get("number")})
                 except (TarkastajaVirhe, ValueError, AttributeError, TypeError) as e:
+                    if postataan and getattr(e, "koodi", None) == 422 and AVAA_OIKEUS_PUUTTUU in str(e):
+                        oikeus_puuttuu, odottaa = str(e)[:200], odottaa + 1
+                        pysaytetyt[AVAA_ESTO_AVAIN] = nyt_s
+                        continue
                     if postataan and getattr(e, "koodi", None) == 422:
                         pysaytetyt[avain] = nyt_s
                     tehty.append({"repo": repo, "haara": nimi, "tulos": "virhe", "syy": str(e)[:200]})
+        if oikeus_puuttuu:
+            tehty.append({"repo": "*", "haara": "korjaus/*", "tulos": "virhe", "odottaa": odottaa,
+                          "syy": "PR-avaaja: botilla ei oikeutta avata PR:aa Tonyn repon haarasta, %d haaraa odottaa; seuraava yritys %d h "
+                                 "kuluttua (%s)" % (odottaa, AVAA_422_TAUKO_S // 3600, oikeus_puuttuu)})
     finally:
         if kuiva:
             pass                                                       # kuiva-ajo ei muokkaa kutsujan tilaa (vanhentuneet merkinnat jaavat)
