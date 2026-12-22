@@ -112,6 +112,13 @@ class Kooste(Pohja):
         self.assertIn("95 %", rivit[5])   # kuukausikulu 4,25 + 0,5 = 4,75 / 5,0
         self.assertIn("4.25 / 5.00 USD", rivit[6])   # ajopaiva vaihtuu klo 9: klo 6.30 on viela 2.11.
 
+    def test_pr_rivi_ei_pyyda_telegram_vastausta(self):
+        # Telegram-vastauksia ei lueta (22.12.2026: Tonyn kyll\u00e4 ei yhdistanyt mitaan), joten rivi ohjaa GitHubiin
+        rivi = aamukooste.rivit(self.keraa())[0]
+        self.assertIn("1 PR:\u00e4\u00e4 odottaa yhdist\u00e4mist\u00e4 GitHubissa", rivi)
+        self.assertIn("Telegram-vastaus ei yhdist\u00e4", rivi)
+        self.assertNotIn("kyll\u00e4/ei", rivi)
+
     def test_github_virhe_ei_nay_tyhjana_onnistumisena(self):
         def rikki(url):
             raise OSError("verkko")

@@ -1,0 +1,1 @@
+- aamukooste: PR-rivi ei enää pyydä kyllä/ei-vastausta Telegramissa, koska mikään palvelu ei lue vastauksia (Tonyn kyllä 22.12. ei yhdistänyt mitään); rivi ohjaa yhdistämään GitHubissa.

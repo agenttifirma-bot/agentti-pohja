@@ -380,7 +380,9 @@ def rivit(t):
         n = len(t["pr"].get("tony", []))
         puuttuu = puuttuu_rivi(t["pr"].get("puuttuu"))
         if n:
-            paatos_osat.append(f"{n} PR:\u00e4\u00e4 mergattavaksi (kyll\u00e4/ei)")
+            # 22.12.2026: Telegram-vastauksia ei lue mikaan palvelu (A606:n kylla-palvelua ei ole), joten viesti ei saa
+            # pyytaa kyll\u00e4/ei-vastausta: yhdistaminen tehdaan GitHubissa linkeista.
+            paatos_osat.append(f"{n} PR:\u00e4\u00e4 odottaa yhdist\u00e4mist\u00e4 GitHubissa (linkit alla; Telegram-vastaus ei yhdist\u00e4)")
         elif not puuttuu and not t.get("pr_virheita"):
             paatos_osat.append("ei mergattavia PR:j\u00e4")   # nolla vain kun kaikki haut onnistuivat
         if puuttuu:   # lahde + virhetyyppi + HTTP-tila: tieto puuttuu, ei aitoa nollaa
