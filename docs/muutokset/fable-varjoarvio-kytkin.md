@@ -1,0 +1,1 @@
+- claudejono: Aivon varjoarvio (yksi Opus-kutsu jokaista jonotehtavaa kohden) on oletuksena pois ja kytketaan paalle ymparistomuuttujalla `CLAUDEJONO_AIVO_VARJOARVIO=1`. Syy: Aivo on tauolla. Koodi ja kertyneet arviot sailyvat.
