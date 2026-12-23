@@ -1,0 +1,1 @@
+- claudejono: docs-ulos ei enaa kirjoita docs-repon ohjauspolkuihin (toisten agenttien tehtavat, yllapidon jatkotunnisteet, isannan pyyntokanava, paatos- ja faktatiedostot; `ajuri.OHJAUSPOLUT`), eika seuraa repoon committoitua hakemistolinkkia repon ulkopuolelle. Ohitetut tiedostot nakyvat tuloksen huomautuksessa kuten ennen.

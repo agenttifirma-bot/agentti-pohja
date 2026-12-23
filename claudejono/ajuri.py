@@ -1156,6 +1156,14 @@ DOCS_MAX_TIEDOSTOJA = 20
 DOCS_MAX_TAVUA = 200_000
 DOCS_PAATTEET = (".md", ".txt", ".csv", ".json")
 DOCS_NIMI_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+# Ohjauspolut (Fable-tehtava 18, 23.12.2026): docs-repon tiedostot, joita isannan kanavat tai muut agentit lukevat kaskyina tai
+# joihin Tonyn paatokset kirjataan. Jonon agentti ei kirjoita niihin: tehtavat toisille agenteille (yksityinen agentti,
+# yllapitoagentti), pysahtyneen ajurin jatkotunnisteet, isannan pyyntokanava ja paatos- ja faktatiedostot. Jono ei ole
+# kirjoittanut naihin kertaakaan 1.11.-23.12.2026 (docs-repon historia), joten rajaus ei muuta nykyista tyota.
+OHJAUSPOLUT = (f"{JONO}/varjo/tehtavat/", f"{JONO}/varjo/tulokset.txt",
+               f"{JONO}/yllapito/tehtavat/", f"{JONO}/yllapito/muutokset/", f"{JONO}/yllapito/jatka.txt",
+               f"{JONO}/laatu/pyynto.txt", f"{JONO}/laatu/vastaus.txt",
+               f"{JONO}/pohdinta-vastaukset.md", f"{JONO}/faktat.md", f"{JONO}/valitavoitteet.md", f"{JONO}/palaute.md")
 
 
 def vapaa_docs_polku(suht):
@@ -1165,8 +1173,18 @@ def vapaa_docs_polku(suht):
     if not suht.endswith(DOCS_PAATTEET):
         return False
     kielletyt = (f"{JONO}/tehtavat/", f"{JONO}/tulokset/", f"{JONO}/isanta-kasin/", f"{JONO}/korjaukset/", f"{JONO}/kompassi.md",
-                 OPIT, f"{JONO}/sunnuntaiehdotukset.md")
+                 OPIT, f"{JONO}/sunnuntaiehdotukset.md") + OHJAUSPOLUT
     return not any(suht == k or suht.startswith(k) for k in kielletyt)
+
+
+def _linkki_polussa(repo, suht):
+    """True, jos jokin polun osa repon juuresta kohteeseen asti on symlinkki (myos kohde itse)."""
+    p = Path(repo)
+    for osa in suht.split("/"):
+        p = p / osa
+        if p.is_symlink():
+            return True
+    return False
 
 
 def valmistele_docs_ulos(kaista_hak, env):
@@ -1239,10 +1257,11 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
                             hylatyt.append((suht, virheopit.selite(vialliset)))
                         continue
                 kohde = Path(repo) / suht
-                kohde.parent.mkdir(parents=True, exist_ok=True)
-                if kohde.is_symlink():
+                if _linkki_polussa(repo, suht):
+                    # Repoon committoitu hakemistolinkki veisi rootin kirjoituksen repon ulkopuolelle (myos mkdir).
                     ohitetut.append((suht, "kohde on symlinkki"))
                     continue
+                kohde.parent.mkdir(parents=True, exist_ok=True)
                 kohde.write_bytes(data)
                 kopioidut.append(kohde)
         return kopioidut
