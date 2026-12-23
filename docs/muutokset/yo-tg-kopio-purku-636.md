@@ -1,0 +1,2 @@
+- claudejono/tulosristiriita: pura_tulosristiriita sallii pushaamattomissa muutoksissa myös Telegram-kopion (tg_kirjaus.DOCS_POLKU). Kopio palautetaan etäpuolen versioon ja rakennetaan lokista uudelleen, joten kaista 1:n Telegram-commit ei enää jumita jonoa (tarkastaja 23.12., K1).
+- agentti/tg_kirjaus: suodatus kattaa nyt NIMI_KEY=-, *_TOKEN:- ja *_TUNNUS=-muodot, JSON-salasanakentät, glpat-, tskey-, AKIA-, xoxb- ja AIza-avaimet, URL:n tunnus:salasana@, sähköpostit, puhelinnumerot, henkilötunnukset ja IPv6-osoitteet (tarkastaja 23.12., kohta 4).

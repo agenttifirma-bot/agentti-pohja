@@ -47,6 +47,57 @@ class Suodatus(Pohja):
             self.assertNotIn(ei, tg_kirjaus.suodata(teksti))
         self.assertEqual(tg_kirjaus.suodata("token vanhenee huomenna"), "token vanhenee huomenna")
 
+    def test_laajennettu_suodatus_keksityilla_arvoilla(self):
+        """Tarkastaja 23.12.2026 kohta 4. Kaikki arvot ovat keksittyja."""
+        tapaukset = [
+            ("LITELLM_API_KEY=keksitty123 jatkuu", "keksitty123"),
+            ("GITHUB_TOKEN: keksittyTok", "keksittyTok"),
+            ("holvi.tunnus=tunnusX9", "tunnusX9"),
+            ("AWS_SECRET = 'kaksi sanaa'", "kaksi sanaa"),
+            ("DB_PASSWORD=hunter2", "hunter2"),
+            ('{"db_password": "hunter2", "n": 1}', "hunter2"),
+            ("{'api_key': 'abc-def'}", "abc-def"),
+            ("klooni https://tony:Salasana1@git.example.org/repo epaonnistui", "Salasana1"),
+            ("klooni https://tony:Salasana1@git.example.org/repo epaonnistui", "tony:"),
+            ("viesti matti.meikalainen@example.com:lta", "matti.meikalainen"),
+            ("soita +358 40 1234567", "1234567"),
+            ("soita 040-1234567", "1234567"),
+            ("soita 0401234567 heti", "0401234567"),
+            ("hetu 131052-308T loppu", "131052-308T"),
+            ("hetu 010199A123B", "010199A123B"),
+            ("osoite 2001:db8::1 ja", "2001:db8"),
+            ("linkki fe80::1%eth0 ja", "fe80::1"),
+            ("pitka 2001:0db8:85a3:0000:0000:8a2e:0370:7334 osoite", "8a2e"),
+        ]
+        for teksti, ei in tapaukset:
+            with self.subTest(teksti=teksti):
+                self.assertNotIn(ei, tg_kirjaus.suodata(teksti))
+
+    def test_uudet_avainmuodot_korvaavat_koko_tekstin(self):
+        for avain in ("glpat-" + "a" * 20, "tskey-auth-" + "k1" * 10, "AKIA" + "ABCDEFGHIJKLMNOP",
+                      "xoxb-" + "1234567890-abcdef", "AIza" + "B" * 35):
+            with self.subTest(avain=avain[:6]):
+                self.assertEqual(tg_kirjaus.suodata("virhe: " + avain + " hylatty"), tg_kirjaus.POIS_AVAIN)
+
+    def test_tavallinen_teksti_sailyy(self):
+        """Vastakokeet: suodatus ei saa syoda tavallisia viesteja."""
+        for teksti in ("token vanhenee huomenna", "tokens: 1500", "monkey=banana", "keyboard: rikki",
+                       "PR #636 avattu, main 5df75c0, 2026-12-23 klo 08:00:00",
+                       "300 kutsua/pv, versio 2.0.9, tehtava 05-39", "Klass::metodi ja a::b",
+                       "MAC aa:bb:cc:dd:ee:ff", "kello 12:30 ja 23.12.2026", "https://github.com/x/y/pull/636",
+                       "tunnus ok, avain vaihdettu", "summa 0 e, 1234567 rivia", "Tunnusluvut kunnossa"):
+            with self.subTest(teksti=teksti):
+                self.assertEqual(tg_kirjaus.suodata(teksti), teksti)
+
+    def test_laajennettu_suodatus_myos_kirjaa_ja_renderoi_polulla(self):
+        tg_kirjaus.kirjaa("HALYTYS GITHUB_TOKEN=keksitty1 posti a.b@example.com +358401234567", "claudejono",
+                          polku=self.loki, nyt=AIKA)
+        md = tg_kirjaus.renderoi(tg_kirjaus.lue(self.loki))
+        for ei in ("keksitty1", "a.b@example.com", "358401234567"):
+            self.assertNotIn(ei, self.loki.read_text(encoding="utf-8"))
+            self.assertNotIn(ei, md)
+        self.assertIn("HALYTYS", md)
+
     def test_aivo_ja_openclaw_sisalto_ei_paady_lokiin(self):
         tg_kirjaus.kirjaa("Aivo vastasi: salainen ajatus", "claudejono", polku=self.loki)
         tg_kirjaus.kirjaa("openclaw-agentti kertoi jotain", "claudejono", polku=self.loki)
