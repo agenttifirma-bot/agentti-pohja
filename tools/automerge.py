@@ -44,6 +44,12 @@ RAJATUT_REPOT = {
 RAJATUT = [
     (re.compile(r"^\.github/"), "tyonkulut (.github)"),
     (re.compile(r"^tools/automerge\.py\Z"), "automergen saannot"),
+    # Portinvartijan omat tiedostot (Fable-tehtava 18, 23.12.2026): tarkastaja ja sen kehote paattavat, mita yhdistetaan,
+    # paivitysskripti asentaa mainin rootina ja yksikkopohjat maaraavat, milla oikeuksilla ajurit ajetaan. Agentin PR ei saa
+    # muuttaa niita pelkalla tarkastajan hyvaksynnalla.
+    (re.compile(r"^claudejono/tarkastaja\.py\Z|^claudejono/tarkastaja-kehote\.md\Z"), "tarkastaja (portinvartija)"),
+    (re.compile(r"^isanta/[^/]+\.sh\Z"), "asennus rootina"),
+    (re.compile(r"(^|/)systemd/|\.(service|timer)(\.mall)?\Z"), "systemd-yksikot"),
     (re.compile(r"(^|/)(pr_kutsu|github_app)\.py\Z"), "oikeudet"),
     (re.compile(r"(^|/)(claudejono-pr|asenna-kayttaja\.sh)\Z"), "oikeudet"),
     (re.compile(r"(^|/)sudoers"), "oikeudet"),
