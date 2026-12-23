@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from claudejono import silmukka
-from . import aivo_arvio, kulutus, litellm_ajo, nykytila, sarjoitus, tavoite, varaus, virheopit
+from . import aivo_arvio, kulutus, kysynta, litellm_ajo, nykytila, sarjoitus, tavoite, varaus, virheopit
 from . import malli as mallit
 
 # Isot kirjaimet kelpaavat (8.11.2026): KIIRE-tehtava ohitettiin hiljaa nelja kertaa 7.-8.11., koska kaava salli vain pienet.
@@ -1455,7 +1455,12 @@ def jasenna_suunnitelma(teksti):
             else:
                 kirjaa_pudotus(nimi if isinstance(nimi, str) else "?", "nimi tai sisalto puuttuu tai sisalto on liian pitka")
     tonylle = d.get("tonylle") if isinstance(d.get("tonylle"), str) else ""
-    return {"tehtavat": ok, "tonylle": tonylle[:3000]}
+    # "ei_tyota": suunnittelijan perustelu sille, ettei hyodyllista tyota ole (kysyntaportti). Data, ei ohje: yksi siistitty rivi.
+    # Avain on mukana vain, kun perustelu annettiin (vanhat kutsujat vertaavat koko sanakirjaa).
+    tulos = {"tehtavat": ok, "tonylle": tonylle[:3000]}
+    if isinstance(d.get("ei_tyota"), str) and d["ei_tyota"].strip():
+        tulos["ei_tyota"] = _siisti(d["ei_tyota"].strip(), 160)
+    return tulos
 
 
 def tulosten_maara(repo):
@@ -1742,6 +1747,17 @@ def suunnittele(repo, tyohak, env, suorita, laheta=None, nyt=None, kaista=1, hae
             if not tavoite.tavoite_tekstista(t.get("sisalto", "")):
                 kirjaa_pudotus(t["nimi"], "Tavoite-rivi puuttuu tai ei kelpaa")
         hyvaksytyt = [t for t in hyvaksytyt if tavoite.tavoite_tekstista(t.get("sisalto", ""))]
+        # Kysyntaportti: nimetty kayttaja ja kayttopaiva, varastoraja aiheittain (claudejono/kysynta.py).
+        if kysynta.voimassa(pvm):
+            lapi, eran_aiheet = [], {}
+            for t in hyvaksytyt:
+                syy = kysynta.tarkista(repo, t["nimi"], t.get("sisalto", ""), nyt.date(), eran_aiheet)
+                if syy:
+                    kirjaa_pudotus(t["nimi"], f"kysyntaportti: {syy}")
+                    continue
+                eran_aiheet[kysynta.aihe(t["nimi"])] = eran_aiheet.get(kysynta.aihe(t["nimi"]), 0) + 1
+                lapi.append(t)
+            hyvaksytyt = lapi
         uudet, _hylatyt = suodata_uudet(repo, hyvaksytyt, PORTTI)
         for nimi, syy in _hylatyt:
             kirjaa_pudotus(nimi, syy)
@@ -1767,6 +1783,9 @@ def suunnittele(repo, tyohak, env, suorita, laheta=None, nyt=None, kaista=1, hae
             polut.append(tp)
         kirjaa_suunnittelu(tyohak, repo, nyt, len([p for p in polut if p.name != TONYLLE]))
         if not polut:
+            if suunn.get("ei_tyota") and not suunn["tehtavat"]:
+                # Sallittu vastaus: suunnittelija ei loytanyt tyota, jolla on kayttaja. Alkaa "jono", joten elonmerkki kulkee.
+                return f"jono lepaa (ei hyodyllista tyota: {suunn['ei_tyota']})"
             return "jono tyhja (ei uusia tehtavia)"
         julkaise(repo, polut, f"{AJURIN_TEHTAVAVIESTIT[0]} {len([p for p in polut if p.name != TONYLLE])} tehtavaa")
     viesti = "claude-jono: itsesuunnittelu -> " + ", ".join(p.name for p in polut)
