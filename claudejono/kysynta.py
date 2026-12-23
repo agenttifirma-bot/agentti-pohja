@@ -1,6 +1,6 @@
 """Kysyntaportti itsesuunnittelun ehdotuksille (Fable-tehtava 9, 23.12.2026; ehdotus, Tony paattaa yhdistamisesta).
 
-Havainto: 23.12.2026 jonon 33 itse keksitysta tehtavasta 28 koski Varjon CTF-tehtavia, vaikka 21 odotti jo kayttajaa.
+Havainto: 23.12.2026 jonon 33 itse keksitysta tehtavasta 31 koski Varjon CTF-tehtavia, vaikka 21 odotti jo kayttajaa.
 Suunnittelu kaynnistyy, kun jono on vajaa (tarjonta), eika mikaan mittaa, kayttaako kukaan tulosta (kysynta).
 
 Portti tekee kolme asiaa ilman mallikutsua:
