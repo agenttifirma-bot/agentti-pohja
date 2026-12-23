@@ -2371,6 +2371,66 @@ class KeskenJaanytRebase(Pohja):
         self.assertEqual(koodi, 1)
         self.assertNotIn("purettu", virhe)
 
+    def telegram_commit(self, teksti="# Telegram-viestit (CT115)\n\nkaistan kopio\n"):
+        """Kaista 1:n pushaamaton Telegram-kopio (vie_telegram_kirjaus: push kaatui samaan ristiriitaan)."""
+        from agentti import tg_kirjaus
+        p = self.repo / tg_kirjaus.DOCS_POLKU
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(teksti)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "claude-jono: Telegram-viestit")
+        return tg_kirjaus.DOCS_POLKU
+
+    def test_purku_sallii_pushaamattoman_telegram_kopion(self):
+        """Tarkastaja 23.12. (K1): Telegram-commit esti purun, ja jono jumittui kuten 8.12. ja 11.12."""
+        self.ristiriita()
+        polku = self.telegram_commit()
+        koodi, ulos, virhe = self.main("ajo")
+        self.assertEqual((koodi, ulos.strip()), (0, "jono tyhja"))
+        self.assertPurettu(virhe)
+        viite = git_ulos(self.repo, "for-each-ref", "--format=%(refname)", "refs/claude-jono/talteen")
+        self.assertIn("kaistan kopio", git_ulos(self.repo, "show", f"{viite}:{polku}"))   # kopiokin talteen
+        self.assertEqual(git_ulos(self.repo, "rev-parse", "HEAD"), git_ulos(self.origin, "rev-parse", "main"))
+
+    def test_purku_sallii_muutetun_telegram_kopion_ja_sailyttaa_muut_tulokset(self):
+        """Kopio on jo etapuolella (M eika A): pudotetaan, rakennetaan seuraavalla viennilla lokista uudelleen."""
+        from agentti import tg_kirjaus
+        p = self.muu / tg_kirjaus.DOCS_POLKU
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("vanha kopio\n")
+        git(self.muu, "add", "-A")
+        git(self.muu, "commit", "-q", "-m", "vanha kopio")
+        git(self.muu, "push", "-q", "origin", "main")
+        git(self.repo, "pull", "-q", "--rebase", "origin", "main")
+        self.ristiriita()
+        self.telegram_commit("uusi kopio\n")
+        muu = f"{ajuri.JONO}/tulokset/2026-12-11-15-y.md"
+        (self.repo / muu).write_text("y\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "tulos y")
+        tulos = ajuri.pura_tulosristiriita(self.repo)
+        self.assertEqual(tulos[0], [self.TULOS])
+        self.assertEqual(git_ulos(self.origin, "show", f"main:{muu}"), "y")
+        self.assertEqual(git_ulos(self.origin, "show", f"main:{tg_kirjaus.DOCS_POLKU}"), "vanha kopio")
+
+    def test_purku_ei_koske_jos_vain_telegram_kopio_ja_ei_tulosristiriitaa(self):
+        polku = self.telegram_commit()
+        self.assertIsNone(ajuri.pura_tulosristiriita(self.repo))
+        self.assertTrue((self.repo / polku).exists())
+        self.assertEqual(git_ulos(self.repo, "for-each-ref", "refs/claude-jono/talteen"), "")
+
+    def test_purku_ei_koske_muuhun_halytystiedostoon(self):
+        from agentti import tg_kirjaus
+        self.ristiriita()
+        muu = str(Path(tg_kirjaus.DOCS_POLKU).with_name("muu.md"))
+        (self.repo / muu).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / muu).write_text("x\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "muu halytystiedosto")
+        ennen = git_ulos(self.repo, "rev-parse", "HEAD")
+        self.assertIsNone(ajuri.pura_tulosristiriita(self.repo))
+        self.assertEqual(git_ulos(self.repo, "rev-parse", "HEAD"), ennen)
+
     def test_purku_ei_koske_likaiseen_tyopuuhun(self):
         self.ristiriita()
         (self.repo / "keskenerainen.md").write_text("x\n")

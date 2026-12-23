@@ -1072,11 +1072,24 @@ def _tulospolku(suht):
     return len(osat) == 3 and osat[0] == JONO and osat[1] == "tulokset" and kelvollinen_nimi(osat[2])
 
 
+def _telegram_polku():
+    from agentti import tg_kirjaus
+    return tg_kirjaus.DOCS_POLKU
+
+
+def _purettava_muutos(laji, polku):
+    """Tarkastaja 23.12.2026 (K1): kaista 1:n pushaamaton Telegram-kopio (vie_telegram_kirjaus) esti purun, ja jono olisi
+    jumittunut kuten 8.12. ja 11.12. Sallitaan siksi uusien tulosten lisaksi VAIN tama yksi tiedosto (lisatty tai muutettu)."""
+    if laji == "A" and _tulospolku(polku):
+        return True
+    return laji in ("A", "M") and polku == _telegram_polku()
+
+
 def pura_tulosristiriita(repo):
     """Vika 8.12. ja 11.12.2026: toinen kirjoittaja (pilvi-Claude, KORVATTU-merkinta) kirjoitti saman tehtavan tuloksen,
     kun kaista viela ajoi sita. Paikallinen tulos-commit ei enaa rebasaannu, joten jokainen ajo kaatui RebaseRistiriitaan
     ja jono seisoi tunteja ilman elonmerkkia. Puretaan VAIN, kun kaikki pushaamattomat muutokset ovat uusia
-    tulokset/-tiedostoja ja tyopuu on puhdas: etapuolen olemassa oleva tulos voittaa (paikallinen versio sailyy viitteessa
+    tulokset/-tiedostoja (tai Telegram-kopio tg_kirjaus.DOCS_POLKU, joka palautetaan etapuolen versioon) ja tyopuu on puhdas: etapuolen olemassa oleva tulos voittaa (paikallinen versio sailyy viitteessa
     TALTEEN/<sha>), muut paikalliset tulokset kirjoitetaan uudelleen etakarjen paalle. Muuten ei tehda mitaan (None).
     Palauttaa (pudotetut polut, talteen-viite)."""
     with git_lukko(Path(repo).parent):
@@ -1092,10 +1105,12 @@ def pura_tulosristiriita(repo):
         if not pohja:
             return None
         muutokset = [r.split("\t") for r in git(repo, "diff", "--name-status", "--no-renames", pohja, "HEAD").stdout.splitlines() if r]
-        if not muutokset or any(len(m) != 2 or m[0] != "A" or not _tulospolku(m[1]) for m in muutokset):
+        if not muutokset or any(len(m) != 2 or not _purettava_muutos(*m) for m in muutokset):
             return None
         pudotetut, sailytetyt = [], {}
         for _laji, polku in muutokset:
+            if polku == _telegram_polku():
+                continue   # kopio rakennetaan lokista uudelleen seuraavalla viennilla; oma versio jaa TALTEEN-viitteeseen
             if git(repo, "cat-file", "-e", f"{eta}:{polku}", check=False).returncode == 0:
                 pudotetut.append(polku)
             else:

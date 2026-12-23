@@ -10,12 +10,16 @@ enintaan NAYTA_MAX viestia) nykyisella julkaise()-polulla: ei uutta tunnusta eik
 Suodatus ennen kirjoitusta:
   - Aivon ja OpenClaw'n sisaltoa ei kirjata (A728, A1285): aivo*/openclaw*-lahettajat ohitetaan kokonaan, ja jos
     tekstissa mainitaan Aivo tai OpenClaw, teksti korvataan merkinnalla (vain aika, lahettaja ja luokka jaavat).
-  - Avaimen muotoinen merkkijono -> koko teksti korvataan merkinnalla (agentti.docs_vienti.avainmuotoinen).
-  - Muuten avain=arvo-parit, IPv4-osoitteet ja tailnet-nimet poistetaan (agentti.docs_vienti.siivoa).
+  - Avaimen muotoinen merkkijono -> koko teksti korvataan merkinnalla (agentti.docs_vienti.avainmuotoinen ja
+    LISAAVAIMET: glpat-, tskey-, AKIA, xox?-, AIza).
+  - Muuten poistetaan avain=arvo-parit (myos NIMI_KEY=, *_TOKEN:, *_TUNNUS=, JSON-kentat "password": "..."), URL:n
+    tunnus:salasana@, sahkopostit, puhelinnumerot, henkilotunnukset, IPv4- ja IPv6-osoitteet seka tailnet-nimet
+    (osin agentti.docs_vienti.siivoa).
   - Ohjausmerkit pois, enintaan TEKSTI_MAX merkkia.
 Vain stdlib.
 """
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -42,12 +46,52 @@ YKSITYINEN_SISALTO = re.compile(r"(?i)aivo|openclaw|open claw")
 POIS_YKSITYINEN = "[sis\u00e4lt\u00f6 j\u00e4tetty pois: Aivo/OpenClaw (A728, A1285)]"
 POIS_AVAIN = "[sis\u00e4lt\u00f6 j\u00e4tetty pois: avaimen muotoinen merkkijono]"
 
+# Avaimen muotoiset, joita docs_vienti.AVAIN_MUOTOISET ei tunne (tarkastaja 23.12.2026, kohta 4): koko teksti korvataan.
+LISAAVAIMET = [
+    re.compile(r"glpat-[A-Za-z0-9_-]{20,}"),              # GitLab
+    re.compile(r"tskey-[A-Za-z0-9-]{16,}"),               # Tailscale
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"),   # AWS
+    re.compile(r"xox[abposr]-[A-Za-z0-9-]{10,}"),         # Slack
+    re.compile(r"AIza[0-9A-Za-z_-]{35}"),                 # Google
+]
+_NIMET = r"(?:api[_-]?key|key|token|tunnus|secret|password|passwd|passphrase|salasana|pwd|bearer|authorization)"
+_ARVO = r"(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)"
 # Tiukemmat kuin docs_vienti.siivoa: avain=arvo-pari poistetaan arvon pituudesta riippumatta, samoin Bot API -osoitteen tunnus.
 LISASALAISUUDET = [
     re.compile(r"(?i)\bbearer\s+\S+"),
-    re.compile(r"(?i)\b(api[_-]?key|token|secret|password|passwd|salasana|bearer|authorization)\s*[:=]\s*\S+"),
+    # JSON/YAML: "db_password": "x" -> nimi jaa, arvo pois.
+    re.compile(r"(?i)([\"'][^\"'\n]*" + _NIMET + r"[^\"'\n]*[\"']\s*:\s*)(?:\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|[^\s,}\]]+)"),
+    # nimi=arvo ja nimi: arvo, myos osana tunnistetta (LITELLM_API_KEY=, GITHUB_TOKEN:, holvi.tunnus=); "tokens: 5" ei.
+    re.compile(r"(?i)(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*" + _NIMET + r"(?:[_.-][A-Za-z0-9]+)*\s*[:=]\s*" + _ARVO),
     re.compile(r"(?i)/bot[^/\s]+/"),
 ]
+URL_TUNNUS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]*@")
+SAHKOPOSTI = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# Suomalainen henkilotunnus PPKKVV[-+A-FU-Y]NNNT (paiva ja kuukausi tarkistetaan, jotta muut numerosarjat sailyvat).
+HETU = re.compile(r"(?<![A-Za-z0-9])(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])\d{2}[-+A-FU-Y]\d{3}[0-9A-FHJ-NPR-Y](?![A-Za-z0-9])")
+# Puhelinnumero: +maakoodi tai 0-alku ja yhteensa 7-12 numeroa (valeina enintaan yksi valilyonti tai viiva).
+PUHELIN = re.compile(r"(?<![\w+.:/-])(?:\+\d{1,3}|0)(?:[ -]?\d){6,11}(?![\w.:/-])")
+# IPv6-ehdokas tarkistetaan ipaddress-moduulilla: kellonajat (08:00:00) ja MAC-osoitteet eivat ole kelvollisia IPv6:ia.
+IPV6_EHDOKAS = re.compile(r"(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:[0-9A-Fa-f]{1,4}|(?:\d{1,3}\.){3}\d{1,3})?(?:%[\w.-]+)?(?:/\d{1,3})?(?![\w:])")
+
+
+def _ipv6_pois(m):
+    ehdokas = re.split(r"[%/]", m.group(0))[0]
+    if ehdokas.count(":") < 2 or not re.search(r"[0-9]", ehdokas):   # a::b (C++-nimi) ei ole osoite
+        return m.group(0)
+    try:
+        ipaddress.IPv6Address(ehdokas)
+    except ValueError:
+        return m.group(0)
+    return "[ip-poistettu]"
+
+
+def _henkilotiedot_pois(teksti):
+    teksti = URL_TUNNUS.sub(r"\1[poistettu]@", teksti)
+    teksti = SAHKOPOSTI.sub("[s\u00e4hk\u00f6posti-poistettu]", teksti)
+    teksti = HETU.sub("[hetu-poistettu]", teksti)
+    teksti = IPV6_EHDOKAS.sub(_ipv6_pois, teksti)
+    return PUHELIN.sub("[puhelin-poistettu]", teksti)
 HALYTYS_ALUT = ("HALYTYS", "H\u00c4LYTYS", "[VIRHE]", "VIRHE", "PAATOS", "P\u00c4\u00c4T\u00d6S", "[PAATOS]")
 KOOSTE_LAHETTAJAT = ("claudejono.aamukooste", "claudejono.viikkoehdotus", "claudejono.laatu", "agentti.aamupaketti",
                      "agentti.viikkoraportti")
@@ -87,10 +131,11 @@ def suodata(teksti):
     teksti = _ohjausmerkit_pois(teksti)
     if YKSITYINEN_SISALTO.search(teksti):
         return POIS_YKSITYINEN
-    if docs_vienti.avainmuotoinen(teksti):
+    if docs_vienti.avainmuotoinen(teksti) or any(k.search(teksti) for k in LISAAVAIMET):
         return POIS_AVAIN
+    teksti = _henkilotiedot_pois(teksti)   # ennen avain=arvo-kuvioita: URL:n tunnus:salasana@ kokonaan pois
     for kuvio in LISASALAISUUDET:
-        teksti = kuvio.sub("[poistettu]", teksti)
+        teksti = kuvio.sub(lambda m: (m.group(1) if m.re.groups else "") + "[poistettu]", teksti)
     return docs_vienti.siivoa(teksti).strip()[:TEKSTI_MAX]
 
 
@@ -175,7 +220,8 @@ def renderoi(merkinnat, enintaan=NAYTA_MAX):
     valitut = list(reversed(merkinnat))[:enintaan]
     osat = ["# Telegram-viestit (CT115)", "",
             "Ajuri kirjoittaa t\u00e4m\u00e4n. L\u00e4hett\u00e4j\u00e4t kirjaavat viestins\u00e4 l\u00e4hetyksen j\u00e4lkeen; t\u00e4m\u00e4 on kopio, ei komentokanava. "
-            f"Uusin ensin, enint\u00e4\u00e4n {enintaan} viesti\u00e4. Teksti on suodatettu (avaimet, IP-osoitteet, Aivo ja OpenClaw pois) "
+            f"Uusin ensin, enint\u00e4\u00e4n {enintaan} viesti\u00e4. Teksti on suodatettu (avaimet, IP-osoitteet, s\u00e4hk\u00f6postit, puhelinnumerot, henkil\u00f6tunnukset, "
+            "Aivo ja OpenClaw pois) "
             f"ja rajattu {TEKSTI_MAX} merkkiin.", ""]
     if not valitut:
         osat.append("Ei kirjattuja viestej\u00e4.")
