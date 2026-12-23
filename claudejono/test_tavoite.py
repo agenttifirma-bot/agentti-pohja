@@ -1,5 +1,6 @@
 """Tavoitesidonta, kaistaosuudet, jalkimittari ja Aivon varjoarvio (A839-A841)."""
 import json
+import os
 import random
 import re
 import tempfile
@@ -413,11 +414,25 @@ class AivoKytkenta(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d) / "docs"
             repo.mkdir()
-            with mock.patch.dict("os.environ", {"CLAUDEJONO_REPO": str(repo), "CLAUDEJONO_TYOHAK": d, "CLAUDEJONO_KAISTOJA": "1"}), \
+            with mock.patch.dict("os.environ", {"CLAUDEJONO_REPO": str(repo), "CLAUDEJONO_TYOHAK": d, "CLAUDEJONO_KAISTOJA": "1",
+                                                "CLAUDEJONO_AIVO_VARJOARVIO": "1"}), \
                  mock.patch.object(ajuri, "aja", return_value="ok") as aja_mock:
                 self.assertEqual(ajuri.main(["ajo"]), 0)
             arvioija = aja_mock.call_args.kwargs.get("aivo_arvioija")
             self.assertTrue(callable(arvioija))
+
+    def test_main_ei_kytke_arvioijaa_ilman_kytkinta(self):
+        """Aivo on tauolla: ilman CLAUDEJONO_AIVO_VARJOARVIO=1 ajuri ei tee varjoarvion Opus-kutsua."""
+        from unittest import mock
+        from claudejono import ajuri
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "docs"
+            repo.mkdir()
+            ymp = {"CLAUDEJONO_REPO": str(repo), "CLAUDEJONO_TYOHAK": d, "CLAUDEJONO_KAISTOJA": "1"}
+            with mock.patch.dict("os.environ", ymp), mock.patch.object(ajuri, "aja", return_value="ok") as aja_mock:
+                os.environ.pop("CLAUDEJONO_AIVO_VARJOARVIO", None)
+                self.assertEqual(ajuri.main(["ajo"]), 0)
+            self.assertIsNone(aja_mock.call_args.kwargs.get("aivo_arvioija"))
 
     def _vastaus(self, result, koodi=0):
         from types import SimpleNamespace

@@ -1912,6 +1912,13 @@ def aivo_komento(env):
     return [RUNUSER, "-u", kayttaja, "--", *kom], alaenv, koti
 
 
+def varjoarvioija(env=None):
+    """Aivon varjoarvioija vain, kun se on kytketty paalle (CLAUDEJONO_AIVO_VARJOARVIO=1). Oletus pois: Aivo on tauolla
+    (kompassi A1274, 10.12.2026), ja arvio on yksi Opus-kutsu jokaista tehtavaa kohden (Fable-tehtava 18, 23.12.2026)."""
+    env = os.environ if env is None else env
+    return aivo_arvioija(env) if env.get("CLAUDEJONO_AIVO_VARJOARVIO", "") == "1" else None
+
+
 def aivo_arvioija(env=None, suorita=subprocess.run):
     """Palauttaa arvioijan (teksti -> (kylla: bool, syy: str)) aivo_arvio.arvioi_varjossa-funktiolle. Virhe nostetaan,
     ja arvioi_varjossa nielee sen (varjotila ei esta ajoa)."""
@@ -2161,7 +2168,7 @@ def main(argv=None):
             laheta_telegram = None
         try:
             try:
-                viesti = aja(repo, tyohak, laheta=laheta_telegram, kaista=a.kaista, aivo_arvioija=aivo_arvioija())
+                viesti = aja(repo, tyohak, laheta=laheta_telegram, kaista=a.kaista, aivo_arvioija=varjoarvioija())
             except RebaseRistiriita:
                 purku = pura_tulosristiriita(repo)
                 if not purku:
@@ -2174,7 +2181,7 @@ def main(argv=None):
                         laheta_telegram(ilmoitus)
                     except Exception:
                         pass
-                viesti = aja(repo, tyohak, laheta=laheta_telegram, kaista=a.kaista, aivo_arvioija=aivo_arvioija())
+                viesti = aja(repo, tyohak, laheta=laheta_telegram, kaista=a.kaista, aivo_arvioija=varjoarvioija())
             print(viesti)
             if a.kaista == 1 and isinstance(viesti, str) and viesti.startswith("jono"):
                 elonmerkki(repo, viesti)   # hiljainen jono: ulkoinen valvoja nakee, etta palvelin on paalla
