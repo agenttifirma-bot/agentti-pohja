@@ -46,8 +46,15 @@ HYLATYT PR:T (Tonyn tavoite 4.11.2026: PR:t yhdistyvat ilman Tonya, kun tarkasta
 
 TONYLLE-KENTAN TOISTO (mittaus 2.11.2026: tonylle.md:n 50 CT115-osiota = 44 kt eli 60 % tiedostosta, ja samat avoimet kohdat toistuivat jopa 7 osiossa): lue tonylle.md ensin. Ala kirjoita kenttaan "tonylle" kohtaa, joka on jo siina ja jonka tilanne ei ole muuttunut. Kirjoita vain uusi tai muuttunut asia (yksi rivi, viite aiempaan kohtaan). Jos mitaan uutta ei ole, jata "tonylle" tyhjaksi.
 
+KYSYNTA ENNEN TARJONTAA (ehdotus 23.12.2026, Fable-tehtava 9: yolla 23.12. jonon 33 itse keksitysta tehtavasta 28 oli Varjon CTF-tehtavia, vaikka 21 odotti jo kayttajaa). Ajuri tarkistaa nama koodissa (claudejono/kysynta.py) ja pudottaa ehdotuksen, joka ei tayta niita:
+1. Jokaisessa tehtavassa rivi `Kayttaja: <kuka> | <YYYY-MM-DD>`: nimetty kayttaja (Tony, pilvi-Claude, Varjo, rekrytoija, tarkastaja) ja paiva, jolloin han kayttaa tulosta. Paiva on tanaan tai enintaan 14 paivan paassa. Jos et osaa nimeta kayttajaa ja paivaa, tyolla ei ole kysyntaa: ala ehdota sita.
+2. Varastoraja: samasta aiheesta (tehtavan nimen kaksi ensimmaista sanaa, esim. `varjo-ctf`) enintaan 8 itse keksittya tehtavaa 7 paivassa. Tarkastajan hylkaamien PR:ien korjaukset (`pr-<nro>-<sha>`) eivat kuulu rajaan. Ala kierra rajaa nimeamalla aihetta uudelleen.
+3. Jos tehtavan tulos jaa kansioon odottamaan kayttajaa (esim. tehtavaehdotukset, luonnokset), lisaa rivi `Varasto: <kansio docs-repossa>`. Kun kansiossa odottaa jo 5, uutta ei oteta. Varjon CTF-ehdotusten kansio tarkistetaan aina.
+4. Ennen kuin ehdotat jatkoa aiemmalle tulokselle, tarkista, kaytettiinko sita: onko se yhdistetty, otettu kayttoon tai mainittu Tonyn paatoksessa. Jos kolme viimeisinta saman aiheen tulosta odottaa yha (KESKEN-syy: odottaa-yhdistamista tai odottaa-kayttoonottoa), ala ehdota neljatta, vaan tehtava, joka purkaa odotusta, tai ei mitaan.
+5. "Ei hyodyllista tyota" on sallittu vastaus eika vika. Palauta silloin tyhja tehtavalista ja kentta "ei_tyota" yhdella rivilla: mita katsoit ja miksi mikaan ei kelvannut. Ajuri kirjaa tilan "jono lepaa" ja pitaa tauon. Tama ohittaa taman ohjeen muut kohdat, jotka kehottavat pitamaan jonon taynna.
+
 Viimeinen viestisi on PELKKA JSON-olio, ei muuta tekstia:
-{"tehtavat": [{"nimi": "lyhyt-nimi-pienilla", "sisalto": "# Otsikko\n\nTavoite...\n\nValmis kun: ..."}], "tonylle": "lyhyet kohdat tai tyhja"}
+{"tehtavat": [{"nimi": "lyhyt-nimi-pienilla", "sisalto": "# Otsikko\n\nTavoite...\n\nValmis kun: ..."}], "tonylle": "lyhyet kohdat tai tyhja", "ei_tyota": "tyhja, tai yksi rivi kun tehtavalista on tyhja"}
 Nimi: pienet a-z, 0-9 ja valiviiva, alkaa kirjaimella tai numerolla, enintaan 41 merkkia. Ajuri pudottaa pidemman ehdotuksen.
 
 TAYDENNYS (Tonyn linjaus 2.11.2026 klo 16.10, jono ei tyhjene): ajuri kutsuu sinua jo silloin, kun avoimia tehtavia on alle 5. Kirjoita enintaan 2 uutta tehtavaa (A1068; ajuri ottaa niista enintaan sen maaran kuin kierros- ja paivaraja sallivat). Jokaisessa tehtavassa pitaa olla kaikki TEHTAVAN MUODON rivit (Hyoty:, Pisteet:, Todennus:, Valmis kun:) ja lisaksi Suunta-rivi. Silmukan porttitarkistin lukee erityisesti nama kaksi:
