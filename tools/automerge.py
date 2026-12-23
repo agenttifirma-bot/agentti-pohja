@@ -63,6 +63,12 @@ RAJATUT = [
     (re.compile(r"^aivo/agentti/malli\.py\Z"), "kulukatot (aivo)"),
     (re.compile(r"^systemd/aivo[^/]*\.mall\Z|^docs/aivo-(agentit|chat|yksityinen|yksityinen-openrouter)\.md\Z"),
      "oikeudet (aivo)"),
+    # Portinvartijan omat tiedostot (Fable-tehtava 18, 23.12.2026): tarkastaja ja sen kehote paattavat, mita yhdistetaan,
+    # paivitysskripti asentaa mainin rootina ja yksikkopohjat maaraavat, milla oikeuksilla ajurit ajetaan. Agentin PR ei saa
+    # muuttaa niita pelkalla tarkastajan hyvaksynnalla.
+    (re.compile(r"^claudejono/tarkastaja\.py\Z|^claudejono/tarkastaja-kehote\.md\Z"), "tarkastaja (portinvartija)"),
+    (re.compile(r"^isanta/[^/]+\.sh\Z"), "asennus rootina"),
+    (re.compile(r"(^|/)systemd/|\.(service|timer)(\.mall)?\Z"), "systemd-yksikot"),
 ]
 # PR:n otsikossa tai kuvauksessa tama sana estaa automergen (tehtavan RAJATTU-merkinta).
 RAJATTU_SANA = re.compile(r"\bRAJATTU\b")
@@ -80,7 +86,7 @@ def rajattu(repo_nimi, polku):
     """Rajatun luokan nimi tai None. repo_nimi ilman omistajaa (esim. 'kauppatiimi')."""
     if not polku or not NIMI_OK.match(polku):
         return "polku"
-    for saanto, luokka in RAJATUT + REPON_RAJATUT.get(repo_nimi, []):
+    for saanto, luokka in REPON_RAJATUT.get(repo_nimi, []) + RAJATUT:   # repon oma luokka nimetaan ensin
         if saanto.search(polku):
             return luokka
     return None

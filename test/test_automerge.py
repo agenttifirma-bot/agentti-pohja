@@ -30,7 +30,7 @@ OK = [hyvaksynta()]
 
 class RajatutTesti(unittest.TestCase):
     def test_tavallinen_koodi_kelpaa_tarkastettuna(self):
-        for nimi in ("agentti/ajo.py", "claudejono/ajuri.py", "isanta/asenna.sh", "tools/mutantit.py", "README.md",
+        for nimi in ("agentti/ajo.py", "claudejono/ajuri.py", "isanta/VARMUUSKOPIO-DRIVE.md", "tools/mutantit.py", "README.md",
                      "test/test_x.py", "yojono/test_uusi.py", "requirements.txt", "docs/a.md"):
             ok, syyt = am.arvioi(PR, [tied(nimi)], OK)
             self.assertTrue(ok, (nimi, syyt))

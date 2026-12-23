@@ -1,0 +1,1 @@
+- tools/automerge: tarkastaja ja sen kehote, isännän asennus- ja päivitysskriptit (`isanta/*.sh`) sekä systemd-pohjat ovat rajattuja. Agentin PR ei voi muuttaa niitä pelkällä tarkastajan hyväksynnällä, vaan Tony yhdistää.
