@@ -1,0 +1,2 @@
+- punainen: claudecode_ajuri.py lisätty LUEMINUT.md:n moduulitaulukkoon (CI:n lueminut-testi) ja kenttä `ulkopuolinen_syy` palauttaa nyt hylkäyksen syyn totuusarvon sijaan
+- punainen-claudecode: MCP-aliprosessin moduulinimi oli "__main__" (kaatui `python3 -m punainen.claudecode_ajuri`-ajossa), nyt kiinteä punainen.claudecode_ajuri; asetukseen lisätty env PYTHONPATH=repon juuri, koska Claude Code käynnistää palvelimen omasta työhakemistostaan; regressiotesti käynnistää palvelimen oikeasti.

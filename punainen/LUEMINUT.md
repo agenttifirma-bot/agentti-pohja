@@ -37,6 +37,7 @@ flowchart LR
 | `este.py` | Este-eskalointi: työkalu `pyyda_apua` kirjoittaa estetiedoston Tonylle, ja ajo pysähtyy heti, kunnes Tony vastaa. Syyt suljetusta luettelosta, ei tunnusten pyytämistä. | `test_este.py` |
 | `mittaristo.py` | Kokoaa monen ajon tulokset taulukoksi kohteittain, kohteen versioittain ja malleittain (mediaanit). | `test_mittaristo.py` |
 | `varjo_siirto.py` | Yksisuuntainen työkalusiirron portti Punaiselta Varjolle: luettelo tiedostoista ja tiivisteistä sekä kohteen tarkistus. | `test_varjo_siirto.py` |
+| `claudecode_ajuri.py` | Claude Code -ajuri paikallista Juice Shopia vastaan. Tarjoaa Claude Codelle tasan kolme sallittua työkalua (`scope_http`, `juice_pisteet`, `este`) stdio-MCP-palvelimena ja sallii yhteydet vain osoitteeseen 127.0.0.1. Ei aja mallia itse; kuiva-ajo käyttää valesuorittajaa. | `test_claudecode_ajuri.py` |
 
 ## Ajo ilman verkkoa ja ilman maksullista mallia
 
