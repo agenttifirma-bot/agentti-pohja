@@ -1163,7 +1163,11 @@ DOCS_NIMI_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 OHJAUSPOLUT = (f"{JONO}/varjo/tehtavat/", f"{JONO}/varjo/tulokset.txt",
                f"{JONO}/yllapito/tehtavat/", f"{JONO}/yllapito/muutokset/", f"{JONO}/yllapito/jatka.txt",
                f"{JONO}/laatu/pyynto.txt", f"{JONO}/laatu/vastaus.txt",
-               f"{JONO}/pohdinta-vastaukset.md", f"{JONO}/faktat.md", f"{JONO}/valitavoitteet.md", f"{JONO}/palaute.md")
+               f"{JONO}/pohdinta-vastaukset.md", f"{JONO}/faktat.md", f"{JONO}/valitavoitteet.md", f"{JONO}/palaute.md",
+               # Valvonnan tila (Fable-tehtava 82, 24.12.2026): kuitatut.txt vaientaa valvonnan loydoksen ja halytykset.txt on
+               # isannan halytyspeili, joten jonon agentti ei kuittaa omia loydoksiaan eika kirjoita halytysriveja. Sama koskee
+               # pilvi-istuntojen tehtavataulukkoa. Jono ei ole kirjoittanut naihin kertaakaan 1.11.-23.12.2026 (docs-repon historia).
+               f"{JONO}/valvonta/", f"{JONO}/fable/LUEMINUT.md")
 
 
 def vapaa_docs_polku(suht):
