@@ -33,7 +33,7 @@ class Ohjauspolut(unittest.TestCase):
             self.assertTrue(p.startswith(ajuri.JONO + "/"), p)
 
 
-class LinkkiRepossa(unittest.TestCase):
+class Pohja:
     def setUp(self):
         self.t = Path(tempfile.mkdtemp())
         self.repo = self.t / "docs"
@@ -52,6 +52,9 @@ class LinkkiRepossa(unittest.TestCase):
         kopioidut = ajuri.poimi_docs_ulos(self.kaista, self.repo, {}, ohitetut=ohitetut)
         return [str(k.relative_to(self.repo)) for k in kopioidut], ohitetut
 
+
+
+class LinkkiRepossa(Pohja, unittest.TestCase):
     def test_virhe_hakemistolinkki_repossa_ei_vie_ulos(self):
         os.symlink(self.ulkona, self.repo / "claude-jono" / "linkki")
         self.kirjoita("claude-jono/linkki/a.md")
@@ -87,7 +90,7 @@ class LinkkiRepossa(unittest.TestCase):
 
 
 
-class SkriptitVainLisays(LinkkiRepossa):
+class SkriptitVainLisays(Pohja, unittest.TestCase):
     """Tehtava 72: kansioon skriptit/ saa lisata, mutta olemassa olevaa tiedostoa ei muuteta (skripti ja sen tiiviste samassa kansiossa)."""
 
     def vanha(self, suht, teksti):
@@ -152,9 +155,74 @@ class SkriptitVainLisays(LinkkiRepossa):
         self.assertEqual(vanha.read_text(encoding="utf-8"), "uusi")
         self.assertEqual(ohitetut, [])
 
+    def test_virhe_hakemisto_tiedoston_tilalle_ei_keskeyta_muita(self):
+        """Tarkastus, loydos 3: yksi mahdoton polku keskeytti koko poiminnan ja jatti aiemmat tiedostot tyopuuhun ilman commitia."""
+        self.vanha("claude-jono/skriptit/p/asenna.sh.txt", "echo a")
+        self.kirjoita("claude-jono/skriptit/p/asenna.sh.txt/x.md", "x")
+        self.kirjoita("claude-jono/skriptit/q/uusi.md", "uusi")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, ["claude-jono/skriptit/q/uusi.md"])
+        self.assertEqual([p for p, _ in ohitetut], ["claude-jono/skriptit/p/asenna.sh.txt/x.md"])
+
     def test_vain_lisays_polut_ovat_jonon_alla_ja_paattyvat_kauttaviivaan(self):
         for p in ajuri.VAIN_LISAYS:
             self.assertTrue(p.startswith(ajuri.JONO + "/") and p.endswith("/"), p)
+
+
+
+class SkriptitVainLisaysGitissa(Pohja, unittest.TestCase):
+    """Oikeassa docs-repossa ratkaisee HEAD-commit, ei tyopuu (tarkastus, loydokset 1 ja 2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        p = self.repo / "claude-jono/skriptit/paketti/asenna.sh.txt"
+        p.parent.mkdir(parents=True)
+        p.write_text("echo tarkastettu", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "alku")
+        self.skripti = p
+
+    def git(self, *a):
+        import subprocess
+        return subprocess.run(["git", "-C", str(self.repo)] + list(a), check=True, capture_output=True)
+
+    def test_virhe_seurattu_tiedosto_ei_muutu(self):
+        self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo vaihdettu")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, [])
+        self.assertEqual([p for p, _ in ohitetut], ["claude-jono/skriptit/paketti/asenna.sh.txt"])
+        self.assertEqual(self.skripti.read_text(encoding="utf-8"), "echo tarkastettu")
+
+    def test_virhe_tyopuusta_poistettu_seurattu_tiedosto_ei_ole_uusi(self):
+        self.skripti.unlink()                                   # poistettu tyopuusta, yha commitissa
+        self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo vaihdettu")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, [])
+        self.assertEqual(len(ohitetut), 1)
+        self.assertFalse(self.skripti.exists())
+
+    def test_tunnettu_tyopuuhun_jaanyt_seuraamaton_tiedosto_ei_lukitse_nimea(self):
+        jaama = self.repo / "claude-jono/skriptit/uusi/asenna.sh.txt"
+        jaama.parent.mkdir(parents=True)
+        jaama.write_text("echo keskenerainen", encoding="utf-8")   # aiemman keskeytyneen ajon jaama, ei commitissa
+        self.kirjoita("claude-jono/skriptit/uusi/asenna.sh.txt", "echo valmis")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, ["claude-jono/skriptit/uusi/asenna.sh.txt"])
+        self.assertEqual(ohitetut, [])
+        self.assertEqual(jaama.read_text(encoding="utf-8"), "echo valmis")
+
+    def test_tunnettu_seuraamaton_jaama_samalla_sisallolla_kopioidaan(self):
+        jaama = self.repo / "claude-jono/skriptit/uusi/asenna.sh.txt"
+        jaama.parent.mkdir(parents=True)
+        jaama.write_text("echo valmis", encoding="utf-8")
+        self.kirjoita("claude-jono/skriptit/uusi/asenna.sh.txt", "echo valmis")
+        kopioidut, _ = self.poimi()
+        self.assertEqual(kopioidut, ["claude-jono/skriptit/uusi/asenna.sh.txt"])   # palautetaan, jotta ajuri commitoi sen
+
+    def test_tunnettu_sama_sisalto_kuin_commitissa_ei_ole_muutos(self):
+        self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo tarkastettu")
+        self.assertEqual(self.poimi(), ([], []))
 
 
 if __name__ == "__main__":

@@ -1190,18 +1190,34 @@ VAIN_LISAYS_SYY = ("olemassa olevaa tiedostoa ei muuteta kansiossa skriptit/ (va
                    "tee korjattu versio uuteen kansioon tai uudella nimella")
 
 
-def vain_lisays_estaa(repo, suht, data):
-    """True, jos kohde on vain-lisays-polussa ja repossa on jo samanniminen tiedosto, jonka sisalto eroaa (tai jota ei voi lukea).
-    Sama sisalto ei ole muutos: sita ei kirjoiteta eika raportoida."""
-    if not suht.startswith(VAIN_LISAYS):
-        return False
+def _git_head(repo, suht):
+    """(on_git_repo, sisalto tai None): tiedoston sisalto docs-repon HEAD-commitissa. Tarkistus tehdaan gitin tilasta eika
+    tyopuusta: tyopuusta poistettu seurattu tiedosto on yha olemassa, ja tyopuuhun jaanyt seuraamaton tiedosto ei ole."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", "HEAD:" + suht], capture_output=True, timeout=30, check=False)
+        if r.returncode == 0:
+            return True, r.stdout
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True, timeout=30, check=False)
+        return r.returncode == 0, None
+    except (OSError, subprocess.SubprocessError):
+        return False, None
+
+
+def vain_lisays(repo, suht, data):
+    """Vain-lisays-polun paatos: "kirjoita" (uusi tiedosto), "sama" (sisalto on jo repossa: ei muutosta) tai "esta".
+    Docs-repossa ratkaisee HEAD-commit. Jos git ei vastaa (ei repo, virhe), ratkaisee tyopuu: olemassa oleva nimi estaa."""
+    on_repo, vanha = _git_head(repo, suht)
+    if on_repo:
+        if vanha is None:
+            return "kirjoita"
+        return "sama" if vanha == data else "esta"
     kohde = Path(repo) / suht
     if not os.path.lexists(kohde):
-        return False
+        return "kirjoita"
     try:
-        return not kohde.is_file() or kohde.read_bytes() != data
+        return "sama" if kohde.is_file() and kohde.read_bytes() == data else "esta"
     except OSError:
-        return True
+        return "esta"
 
 
 def _linkki_polussa(repo, suht):
@@ -1288,12 +1304,20 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
                     # Repoon committoitu hakemistolinkki veisi rootin kirjoituksen repon ulkopuolelle (myos mkdir).
                     ohitetut.append((suht, "kohde on symlinkki"))
                     continue
-                if suht.startswith(VAIN_LISAYS) and os.path.lexists(kohde):
-                    if vain_lisays_estaa(repo, suht, data):
+                if suht.startswith(VAIN_LISAYS):
+                    paatos = vain_lisays(repo, suht, data)
+                    if paatos == "esta":
                         ohitetut.append((suht, VAIN_LISAYS_SYY))
-                    continue                                    # sama sisalto: ei muutosta, ei ilmoitusta
-                kohde.parent.mkdir(parents=True, exist_ok=True)
-                kohde.write_bytes(data)
+                        continue
+                    if paatos == "sama" and kohde.is_file() and not kohde.is_symlink() and kohde.read_bytes() == data:
+                        continue                                # sama sisalto: ei muutosta, ei ilmoitusta
+                try:
+                    kohde.parent.mkdir(parents=True, exist_ok=True)
+                    kohde.write_bytes(data)
+                except OSError as virhe:
+                    # Esim. hakemisto tiedoston tilalla: yksi tiedosto ei keskeyta muita eika jata puolikasta jalkea huomaamatta.
+                    ohitetut.append((suht, "kirjoitus ei onnistunut (" + type(virhe).__name__ + ")"))
+                    continue
                 kopioidut.append(kohde)
         return kopioidut
     except (OSError, subprocess.SubprocessError, tarfile.TarError) as virhe:
