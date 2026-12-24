@@ -14,14 +14,18 @@ class Ohjauspolut(unittest.TestCase):
                   "claude-jono/yllapito/muutokset/jatka.txt", "claude-jono/yllapito/jatka.txt",
                   "claude-jono/laatu/pyynto.txt", "claude-jono/laatu/vastaus.txt",
                   "claude-jono/pohdinta-vastaukset.md", "claude-jono/faktat.md",
-                  "claude-jono/valitavoitteet.md", "claude-jono/palaute.md"):
+                  "claude-jono/valitavoitteet.md", "claude-jono/palaute.md",
+                  "claude-jono/valvonta/kuitatut.txt", "claude-jono/valvonta/halytykset.txt",
+                  "claude-jono/valvonta/halytyspeili-asennettu.txt", "claude-jono/valvonta/tila.json",
+                  "claude-jono/fable/LUEMINUT.md"):
             self.assertFalse(ajuri.vapaa_docs_polku(p), p)
             self.assertFalse(ajuri.sallittu_polku(p), p)
 
     def test_tunnettu_tavalliset_polut_kelpaavat_yha(self):
         for p in ("claude-jono/suunnitelmat/x.md", "claude-jono/varjo/ehdotetut/ctf-40.md", "claude-jono/varjo/tarkistukset/a.md",
                   "claude-jono/yllapito/2026-12-22-lista.csv", "claude-jono/laatu/vertailu.md", "claude-jono/tulostaulu.md",
-                  "claude-jono/to-haku/seuranta.md", "claude-jono/skriptit/x/ohje.sh.txt", "koulu/a.md"):
+                  "claude-jono/to-haku/seuranta.md", "claude-jono/skriptit/x/ohje.sh.txt", "koulu/a.md",
+                  "claude-jono/fable/82-raportti.md", "claude-jono/valvontaraportti.md"):
             self.assertTrue(ajuri.vapaa_docs_polku(p), p)
 
     def test_ohjauspolut_ovat_jonon_alla(self):
