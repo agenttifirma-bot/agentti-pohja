@@ -1181,6 +1181,29 @@ def vapaa_docs_polku(suht):
     return not any(suht == k or suht.startswith(k) for k in kielletyt)
 
 
+# Asennusskriptit ovat vain lisattavissa (Tonyn paatos 24.12.2026, Fable-tehtava 18 loydos 5 ja tehtava 72). Tony ajaa kansion
+# skriptit/ tiedostoja isannalla rootina ja vertaa niita samassa kansiossa oleviin tiivisteisiin. Jos agentti saisi muuttaa
+# olemassa olevaa tiedostoa, se voisi vaihtaa seka skriptin etta tiivisteen jo tarkastetun paketin alta. Uusi tiedosto ja
+# uusi kansio kelpaavat kuten ennen; korjattu versio tehdaan uuteen kansioon tai uudella nimella.
+VAIN_LISAYS = (f"{JONO}/skriptit/",)
+VAIN_LISAYS_SYY = ("olemassa olevaa tiedostoa ei muuteta kansiossa skriptit/ (vain uudet tiedostot): "
+                   "tee korjattu versio uuteen kansioon tai uudella nimella")
+
+
+def vain_lisays_estaa(repo, suht, data):
+    """True, jos kohde on vain-lisays-polussa ja repossa on jo samanniminen tiedosto, jonka sisalto eroaa (tai jota ei voi lukea).
+    Sama sisalto ei ole muutos: sita ei kirjoiteta eika raportoida."""
+    if not suht.startswith(VAIN_LISAYS):
+        return False
+    kohde = Path(repo) / suht
+    if not os.path.lexists(kohde):
+        return False
+    try:
+        return not kohde.is_file() or kohde.read_bytes() != data
+    except OSError:
+        return True
+
+
 def _linkki_polussa(repo, suht):
     """True, jos jokin polun osa repon juuresta kohteeseen asti on symlinkki (myos kohde itse)."""
     p = Path(repo)
@@ -1265,6 +1288,10 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
                     # Repoon committoitu hakemistolinkki veisi rootin kirjoituksen repon ulkopuolelle (myos mkdir).
                     ohitetut.append((suht, "kohde on symlinkki"))
                     continue
+                if suht.startswith(VAIN_LISAYS) and os.path.lexists(kohde):
+                    if vain_lisays_estaa(repo, suht, data):
+                        ohitetut.append((suht, VAIN_LISAYS_SYY))
+                    continue                                    # sama sisalto: ei muutosta, ei ilmoitusta
                 kohde.parent.mkdir(parents=True, exist_ok=True)
                 kohde.write_bytes(data)
                 kopioidut.append(kohde)

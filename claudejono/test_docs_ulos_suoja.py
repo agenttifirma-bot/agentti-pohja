@@ -86,5 +86,76 @@ class LinkkiRepossa(unittest.TestCase):
         self.assertFalse((self.repo / "claude-jono/faktat.md").exists())
 
 
+
+class SkriptitVainLisays(LinkkiRepossa):
+    """Tehtava 72: kansioon skriptit/ saa lisata, mutta olemassa olevaa tiedostoa ei muuteta (skripti ja sen tiiviste samassa kansiossa)."""
+
+    def vanha(self, suht, teksti):
+        p = self.repo / suht
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(teksti, encoding="utf-8")
+        return p
+
+    def test_tunnettu_uusi_tiedosto_ja_uusi_kansio_kelpaavat(self):
+        self.vanha("claude-jono/skriptit/vanha/asenna.sh.txt", "vanha")
+        self.kirjoita("claude-jono/skriptit/uusi-paketti/asenna.sh.txt", "echo uusi")
+        self.kirjoita("claude-jono/skriptit/uusi-paketti/SHA256SUMS.txt", "abc  asenna.sh.txt")
+        self.kirjoita("claude-jono/skriptit/vanha/asenna-v2.sh.txt", "echo v2")      # uusi nimi olemassa olevaan kansioon
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(sorted(kopioidut), ["claude-jono/skriptit/uusi-paketti/SHA256SUMS.txt",
+                                             "claude-jono/skriptit/uusi-paketti/asenna.sh.txt", "claude-jono/skriptit/vanha/asenna-v2.sh.txt"])
+        self.assertEqual(ohitetut, [])
+
+    def test_virhe_olemassa_olevan_ylikirjoitus_hylataan(self):
+        skripti = self.vanha("claude-jono/skriptit/paketti/asenna.sh.txt", "echo tarkastettu")
+        summat = self.vanha("claude-jono/skriptit/paketti/SHA256SUMS.txt", "aaa  asenna.sh.txt")
+        ohje = self.vanha("claude-jono/skriptit/paketti/LUEMINUT.md", "aja asenna")
+        self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo vaihdettu")
+        self.kirjoita("claude-jono/skriptit/paketti/SHA256SUMS.txt", "bbb  asenna.sh.txt")
+        self.kirjoita("claude-jono/skriptit/paketti/LUEMINUT.md", "aja jotain muuta")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, [])
+        self.assertEqual(skripti.read_text(encoding="utf-8"), "echo tarkastettu")
+        self.assertEqual(summat.read_text(encoding="utf-8"), "aaa  asenna.sh.txt")
+        self.assertEqual(ohje.read_text(encoding="utf-8"), "aja asenna")
+        self.assertEqual(sorted(p for p, _ in ohitetut), ["claude-jono/skriptit/paketti/LUEMINUT.md",
+                                                          "claude-jono/skriptit/paketti/SHA256SUMS.txt", "claude-jono/skriptit/paketti/asenna.sh.txt"])
+        for _, syy in ohitetut:
+            self.assertIn("vain uudet tiedostot", syy)
+        self.assertIn("KESKEN", ajuri.docs_ohitus_huom(ohitetut))                   # tulos ei jaa tilaan VALMIS
+
+    def test_virhe_tyhja_tiedosto_ja_hakemisto_kohteena(self):
+        tyhja = self.vanha("claude-jono/skriptit/paketti/tyhja.txt", "")
+        (self.repo / "claude-jono/skriptit/paketti/kansio.txt").mkdir()
+        self.kirjoita("claude-jono/skriptit/paketti/tyhja.txt", "sisaltoa")
+        self.kirjoita("claude-jono/skriptit/paketti/kansio.txt", "sisaltoa")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, [])
+        self.assertEqual(tyhja.read_text(encoding="utf-8"), "")
+        self.assertEqual(len(ohitetut), 2)
+
+    def test_tunnettu_sama_sisalto_ei_ole_muutos(self):
+        self.vanha("claude-jono/skriptit/paketti/asenna.sh.txt", "echo sama")
+        self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo sama")
+        self.kirjoita("claude-jono/skriptit/paketti/lisa.md", "uusi")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, ["claude-jono/skriptit/paketti/lisa.md"])
+        self.assertEqual(ohitetut, [])
+
+    def test_tunnettu_muualla_ylikirjoitus_toimii_kuten_ennen(self):
+        vanha = self.vanha("claude-jono/suunnitelmat/a.md", "vanha")
+        self.vanha("claude-jono/skriptit-muistio.md", "vanha")                      # ei ole kansion skriptit/ alla
+        self.kirjoita("claude-jono/suunnitelmat/a.md", "uusi")
+        self.kirjoita("claude-jono/skriptit-muistio.md", "uusi")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(sorted(kopioidut), ["claude-jono/skriptit-muistio.md", "claude-jono/suunnitelmat/a.md"])
+        self.assertEqual(vanha.read_text(encoding="utf-8"), "uusi")
+        self.assertEqual(ohitetut, [])
+
+    def test_vain_lisays_polut_ovat_jonon_alla_ja_paattyvat_kauttaviivaan(self):
+        for p in ajuri.VAIN_LISAYS:
+            self.assertTrue(p.startswith(ajuri.JONO + "/") and p.endswith("/"), p)
+
+
 if __name__ == "__main__":
     unittest.main()
