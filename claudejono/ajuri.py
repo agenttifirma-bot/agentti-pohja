@@ -1190,15 +1190,23 @@ VAIN_LISAYS_SYY = ("olemassa olevaa tiedostoa ei muuteta kansiossa skriptit/ (va
                    "tee korjattu versio uuteen kansioon tai uudella nimella")
 
 
+_EI_LUETTAVISSA = object()      # polku on HEADin puussa, mutta sisaltoa ei saatu luettua
+
+
 def _git_head(repo, suht):
-    """(on_git_repo, sisalto tai None): tiedoston sisalto docs-repon HEAD-commitissa. Tarkistus tehdaan gitin tilasta eika
+    """(on_git_repo, sisalto | None | _EI_LUETTAVISSA): tiedoston sisalto docs-repon HEAD-commitissa. Tarkistus tehdaan gitin tilasta eika
     tyopuusta: tyopuusta poistettu seurattu tiedosto on yha olemassa, ja tyopuuhun jaanyt seuraamaton tiedosto ei ole."""
     try:
         r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", "HEAD:" + suht], capture_output=True, timeout=30, check=False)
         if r.returncode == 0:
             return True, r.stdout
-        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True, timeout=30, check=False)
-        return r.returncode == 0, None
+        # cat-file epaonnistui. Vain puuttuva polku tarkoittaa "uusi tiedosto": se varmistetaan puusta erikseen. Jos polku on
+        # HEADin puussa mutta sisaltoa ei saatu (vioittunut objekti, lukuvirhe), tiedosto ON olemassa eika sita saa korvata
+        # (tarkastus 25.12.2026, #649 loydos 2: suoja ei saa pettaa sallivaan suuntaan).
+        r = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", "HEAD", "--", suht], capture_output=True, timeout=30, check=False)
+        if r.returncode != 0:
+            return False, None                                  # HEADia tai puuta ei saatu luettua: ratkaisee tyopuu
+        return True, (_EI_LUETTAVISSA if r.stdout else None)
     except (OSError, subprocess.SubprocessError):
         return False, None
 
@@ -1210,6 +1218,8 @@ def vain_lisays(repo, suht, data):
     if on_repo:
         if vanha is None:
             return "kirjoita"
+        if vanha is _EI_LUETTAVISSA:
+            return "esta"
         return "sama" if vanha == data else "esta"
     kohde = Path(repo) / suht
     if not os.path.lexists(kohde):

@@ -224,6 +224,40 @@ class SkriptitVainLisaysGitissa(Pohja, unittest.TestCase):
         self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo tarkastettu")
         self.assertEqual(self.poimi(), ([], []))
 
+    def _riko_blob(self):
+        sha = self.git("rev-parse", "HEAD:claude-jono/skriptit/paketti/asenna.sh.txt").stdout.decode().strip()
+        (self.repo / ".git/objects" / sha[:2] / sha[2:]).unlink()
+
+    def test_virhe_vioittunut_objekti_ei_tee_tiedostosta_uutta(self):
+        # Tarkastus 25.12.2026 (#649 loydos 2): cat-file epaonnistuu, rev-parse HEAD onnistuu. Polku on yha HEADin puussa,
+        # joten sita ei saa korvata, vaikka tyopuun tiedostokin puuttuisi.
+        self._riko_blob()
+        self.skripti.unlink()
+        self.assertEqual(ajuri.vain_lisays(self.repo, "claude-jono/skriptit/paketti/asenna.sh.txt", b"echo vaihdettu"), "esta")
+        self.kirjoita("claude-jono/skriptit/paketti/asenna.sh.txt", "echo vaihdettu")
+        kopioidut, ohitetut = self.poimi()
+        self.assertEqual(kopioidut, [])
+        self.assertEqual([p for p, _ in ohitetut], ["claude-jono/skriptit/paketti/asenna.sh.txt"])
+        self.assertFalse(self.skripti.exists())
+
+    def test_tunnettu_vioittunut_objekti_ei_esta_aidosti_uutta_tiedostoa(self):
+        self._riko_blob()
+        self.assertEqual(ajuri.vain_lisays(self.repo, "claude-jono/skriptit/paketti/uusi.sh.txt", b"echo uusi"), "kirjoita")
+
+    def test_virhe_puun_luku_epaonnistuu_ratkaisee_tyopuu(self):
+        # HEAD osoittaa olemattomaan committiin: git ei vastaa luotettavasti, joten olemassa oleva nimi estaa.
+        (self.repo / ".git/HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+        self.assertEqual(ajuri.vain_lisays(self.repo, "claude-jono/skriptit/paketti/asenna.sh.txt", b"echo vaihdettu"), "esta")
+
+    def test_virhe_normalisoimaton_polku_ei_ohita_suojaa(self):
+        # Tarkastus 25.12.2026 (#649 loydos 3): poiminta normalisoi tar-jasenen nimen (posixpath.normpath) ennen
+        # etuliitevertailua, ja vapaa_docs_polku hylkaa tyhjat, "."- ja ".."-osat.
+        import posixpath
+        for raaka in ("claude-jono/./skriptit/paketti/asenna.sh.txt", "claude-jono//skriptit/paketti/asenna.sh.txt",
+                      "claude-jono/x/../skriptit/paketti/asenna.sh.txt", "./claude-jono/skriptit/paketti/asenna.sh.txt"):
+            self.assertTrue(posixpath.normpath(raaka).startswith(ajuri.VAIN_LISAYS), raaka)
+            self.assertFalse(ajuri.vapaa_docs_polku(raaka), raaka)       # normalisoimaton muoto ei kelpaa sellaisenaan
+
 
 if __name__ == "__main__":
     unittest.main()
