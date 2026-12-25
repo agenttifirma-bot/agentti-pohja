@@ -691,7 +691,7 @@ class OhjausmerkkiTesti(unittest.TestCase):
         self.assertIn("-eka\n+eka\\x0d\n", t)
 
     def test_tavallinen_teksti_ennallaan_ilman_varoitusta(self):
-        teksti = "Ääkköset åäö ÅÄÖ, sarkain\t ja € – ”lainaus”"
+        teksti = "\u00c4\u00e4kk\u00f6set \u00e5\u00e4\u00f6 \u00c5\u00c4\u00d6, sarkain\t ja \u20ac \u2013 \u201dlainaus\u201d"
         t = self.nayta(self.luo(ohje=teksti + "\n", perustelu=teksti + "\ntoinen rivi", lahteet=[teksti]))
         self.assertNotIn("VAROITUS", t)
         self.assertTrue(t.startswith("Ehdotus tutkija-"))
