@@ -1,0 +1,1 @@
+- claudejono: vanhentunut Claude-kirjautuminen tunnistetaan. Tehtava jaa jonoon ilman tulosta, Claude-kaistat odottavat kuten kayttorajavirheessa, suunnittelu kirjataan arvolla ok: false ja Telegramiin lahtee yksi HALYTYS vikajaksoa kohden (25.12.2026 kaksi tehtavaa kului, eika siita tullut ilmoitusta).
