@@ -2633,3 +2633,142 @@ class KeskenJaanytRebase(Pohja):
         osumat = [f"{p.name}:{i}" for p in sorted(kansio.glob("*.py")) if not p.name.startswith("test_")
                   for i, r in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if '"--rebase"' in r]
         self.assertEqual(len(osumat), 1, osumat)
+
+
+class KirjautuminenVanhentunut(Pohja):
+    """Vika 25.12.2026: vanhentunut kirjautuminen kulutti kaksi tehtavaa noin sekunnissa, eika siita tullut ilmoitusta."""
+
+    VIRHE = ("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in "
+             "again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs")
+    NIMI = "2026-11-03-01-x.md"   # ennen Nykytila- ja Tavoite-porttien voimaantuloa
+    ENV = {"CLAUDEJONO_ITSESUUNNITTELU": "0"}
+    VALMIS = "valmis\nTodennettu k\u00e4yt\u00f6ss\u00e4: testi"
+
+    def setUp(self):
+        super().setUp()
+        self.viestit, self.kutsut = [], []
+
+    def malli(self, teksti, ok=False):
+        def f(kom, **kw):
+            self.kutsut.append(kom)
+            d = {"type": "result", "subtype": "success", "is_error": not ok, "result": teksti}
+            return subprocess.CompletedProcess(kom, 0 if ok else 1, json.dumps(d), "")
+        return f
+
+    def aja(self, teksti, ok=False, env=None, laheta=None):
+        return ajuri.aja(self.repo, self.tmp, env=dict(env or self.ENV), suorita=self.malli(teksti, ok),
+                         laheta=laheta or self.viestit.append)
+
+    def tauko_ohi(self):
+        (self.tmp / ajuri.varaus.RAJA_TILA).unlink()
+
+    def tulos(self):
+        return self.repo / ajuri.JONO / "tulokset" / self.NIMI
+
+    def halytykset(self):
+        return [v for v in self.viestit if "kirjautuminen" in v]
+
+    def loki(self):
+        return [json.loads(r) for r in (self.tmp / ajuri.KAISTALOKI).read_text().splitlines()]
+
+    def test_tehtava_jaa_jonoon_ja_kaista_odottaa(self):
+        self.lisaa_tehtava(self.NIMI, "tee")
+        self.assertIn("KIRJAUTUMINEN VANHENTUNUT", self.aja(self.VIRHE))
+        self.assertFalse(self.tulos().exists())
+        for _ in range(5):
+            self.assertIn("jono odottaa", self.aja(self.VIRHE))
+        self.assertEqual(len(self.kutsut), 1)
+        self.assertEqual(ajuri.aktiiviset_varaukset(self.tmp), [])
+        self.assertIs(self.loki()[0]["ok"], False)
+
+    def test_vika_ei_kuluta_tehtavaa_vaikka_se_jatkuu(self):
+        self.lisaa_tehtava(self.NIMI, "tee")
+        for _ in range(ajuri.varaus.RAJA_YRITYKSIA + 2):
+            self.aja(self.VIRHE)
+            self.tauko_ohi()
+        self.assertFalse(self.tulos().exists())
+        self.assertEqual(ajuri.varaus.raja_yrityksia(self.tmp, self.NIMI), 0)
+        self.assertEqual(len(self.halytykset()), 1)
+        self.assertIn("VALMIS", self.aja(self.VALMIS, ok=True))
+        self.assertTrue(self.tulos().exists())
+
+    def test_uusi_ilmoitus_vasta_toipumisen_jalkeen(self):
+        self.lisaa_tehtava(self.NIMI, "tee")
+        self.lisaa_tehtava("2026-11-03-02-y.md", "tee")
+        self.aja(self.VIRHE)
+        self.tauko_ohi()
+        self.aja(self.VIRHE)
+        self.assertEqual(len(self.halytykset()), 1)
+        self.tauko_ohi()
+        self.aja(self.VALMIS, ok=True)
+        self.aja(self.VIRHE)
+        self.assertEqual(len(self.halytykset()), 2)
+
+    def test_ilmoituksessa_ei_ole_virhetekstia_ja_se_lahtee_heti(self):
+        from yojono.ajuri import ilmoitus_heti
+        self.lisaa_tehtava(self.NIMI, "tee")
+        self.aja(self.VIRHE)
+        self.assertEqual(len(self.viestit), 1)
+        for pala in ("Failed", "time limit", "TOKEN", "setup-token", "CT115"):   # ei virhetekstia eika kovakoodattua konenimea
+            self.assertNotIn(pala, self.viestit[0])
+        self.assertTrue(ilmoitus_heti(self.viestit[0], {"CLAUDEJONO_ILMOITUKSET": "kooste"}))
+
+    def test_lahettamatta_jaanyt_ilmoitus_yritetaan_uudelleen(self):
+        self.lisaa_tehtava(self.NIMI, "tee")
+
+        def kaatuu(teksti):
+            raise OSError("verkko")
+        for laheta in (kaatuu, lambda teksti: False):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.aja(self.VIRHE, laheta=laheta)
+            self.tauko_ohi()
+        self.aja(self.VIRHE)
+        self.assertEqual(len(self.halytykset()), 1)
+
+    def test_ennen_vikaa_alkanut_ajo_ei_kuittaa_vikaa(self):
+        ajuri.kirjaa_kirjautumisvika(self.tmp, 1, "t.md", {}, self.viestit.append, nyt_s=1000.0)
+        ajuri.kuittaa_kirjautuminen(self.tmp, 900.0)
+        self.assertTrue((self.tmp / ajuri.KIRJAUTUMINEN_TILA).exists())
+        ajuri.kuittaa_kirjautuminen(self.tmp, 1100.0)
+        self.assertFalse((self.tmp / ajuri.KIRJAUTUMINEN_TILA).exists())
+
+    def test_suunnittelu_oma_viesti_ok_false_ja_yhteinen_vikajakso(self):
+        env = {"CLAUDEJONO_ITSESUUNNITTELU": "1"}
+        v = self.aja(self.VIRHE, env=env)
+        self.assertIn("kirjautuminen vanhentunut", v)
+        self.assertNotIn("JSON", v)
+        self.assertIn("suunnittelu estetty", self.aja(self.VIRHE, env=env))
+        self.assertEqual(len(self.kutsut), 1)
+        rivi = self.loki()[0]
+        self.assertEqual((rivi["laji"], rivi["ok"]), ("suunnittelu", False))
+        self.tauko_ohi()
+        self.aja(self.VIRHE, env=env)
+        self.assertEqual(len(self.halytykset()), 1)
+        self.tauko_ohi()
+        self.aja('{"tehtavat": [], "tonylle": ""}', ok=True, env=env)
+        self.assertIs(self.loki()[-1]["ok"], True)
+        self.assertFalse((self.tmp / ajuri.KIRJAUTUMINEN_TILA).exists())
+
+    def test_virhetta_lainaava_raportti_ei_laukea(self):
+        self.assertTrue(ajuri.kirjautuminen_vanhentunut(False, self.VIRHE))
+        self.assertFalse(ajuri.kirjautuminen_vanhentunut(True, self.VIRHE))
+        self.assertFalse(ajuri.kirjautuminen_vanhentunut(False, "# Raportti\n\n" + self.VIRHE))
+        self.assertFalse(ajuri.kirjautuminen_vanhentunut(False, None))
+        self.lisaa_tehtava(self.NIMI, "tee")
+        self.assertIn("EPAONNISTUI", self.aja("Ajo kaatui. Lokissa luki: " + self.VIRHE))
+        self.assertTrue(self.tulos().exists())
+        self.assertEqual(self.halytykset(), [])
+
+    def test_muut_kirjautumisvirheet_ja_verkon_esto(self):
+        for teksti in ("Failed to authenticate: OAuth session expired and could not be refreshed",   # tulokset 27.11.2026
+                       "Failed to authenticate. API Error: 401 unauthorized", "Not logged in"):
+            self.assertTrue(ajuri.kirjautuminen_vanhentunut(False, teksti), teksti)
+        self.assertFalse(ajuri.kirjautuminen_vanhentunut(   # tulokset 13.11.2026: uusi kirjautuminen ei auta
+            False, "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare"))
+
+    def test_kayttorajavirhe_ennallaan(self):
+        self.lisaa_tehtava(self.NIMI, "tee")
+        self.assertIn("KAYTTORAJA", self.aja("Claude usage limit reached"))
+        self.assertEqual(ajuri.varaus.raja_yrityksia(self.tmp, self.NIMI), 1)
+        self.assertEqual(self.halytykset(), [])
+        self.assertTrue(any("kayttoraja" in v for v in self.viestit))

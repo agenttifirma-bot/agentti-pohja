@@ -1581,6 +1581,66 @@ def kirjaa_suunnittelu(tyohak, repo, nyt, tehtavia):
 
 RAJA_RE = re.compile(r"usage limit|limit reached|rate.?limit|too many requests|\b429\b|overloaded|quota|hit your limit", re.IGNORECASE)
 
+# Vanhentunut Claude-kirjautuminen (25.12.2026: kaksi Tonyn tehtavaa kului noin sekunnissa, eika kukaan saanut ilmoitusta).
+# match() = vain vastauksen alku: raportti, joka lainaa virhetta, ei laukea. Kutsuja vaatii lisaksi epaonnistuneen ajon.
+# "Failed to authenticate. API Error: 403 ... Cloudflare" (13.11.2026) on verkon esto, johon uusi kirjautuminen ei auta: ei tunnisteta.
+KIRJAUTUMINEN_RE = re.compile(r"\s*(?:Failed to authenticate(?::|\. API Error: 401\b)|Not logged in\b)", re.IGNORECASE)
+KIRJAUTUMINEN_TILA = "kirjautuminen-vika.json"   # olemassa = vikajaksosta on jo ilmoitettu
+KIRJAUTUMINEN_SUUNNITTELU = "jono tyhja (suunnittelu: Claude-kirjautuminen vanhentunut, Claude-kaistat tauolla)"
+
+
+def kirjautuminen_vanhentunut(ok, teksti):
+    return not ok and bool(KIRJAUTUMINEN_RE.match(teksti or ""))
+
+
+def kirjaa_kirjautumisvika(tila, kaista, tehtava, env, laheta=None, nyt_s=None):
+    """Kaikki Claude-kaistat samalle tauolle kuin kayttorajavirheessa, ja yksi ilmoitus vikajaksoa kohden. Palauttaa tauon (s).
+    Yrityksia ei lasketa (vrt. varaus.kirjaa_raja): vika ei johdu tehtavasta, joten se ei saa koskaan kuluttaa tehtavaa.
+    Tilatiedosto luodaan O_EXCL-lipulla ennen lahetysta, jotta kaksi kaistaa ei ilmoita samasta viasta; jos viesti ei
+    lahtenyt, tiedosto poistetaan ja seuraava virhe yrittaa uudelleen. Viestiin ei panna virhetekstia."""
+    nyt_s = time.time() if nyt_s is None else nyt_s
+    tauko = varaus.raja_tauko_s(env)
+    try:
+        (Path(tila) / varaus.RAJA_TILA).write_text(
+            json.dumps({"asti": nyt_s + tauko, "kaista": kaista, "tehtava": tehtava}), encoding="utf-8")
+    except OSError as virhe:
+        print(f"claude-jono: kirjautumisvian taukoa ei voitu kirjata: {type(virhe).__name__}", file=sys.stderr)
+    if not laheta:
+        return tauko
+    polku = Path(tila) / KIRJAUTUMINEN_TILA
+    try:
+        with open(polku, "x", encoding="utf-8") as f:
+            json.dump({"aika": nyt_s}, f)
+    except FileExistsError:
+        return tauko
+    except OSError as virhe:   # mieluummin toistuva ilmoitus kuin ei ilmoitusta
+        print(f"claude-jono: kirjautumisvian tilaa ei voitu kirjata: {type(virhe).__name__}", file=sys.stderr)
+    try:   # HALYTYS-alku: lahtee heti myos, kun muut ilmoitukset kootaan aamukoosteeseen (yojono.ajuri.ilmoitus_heti)
+        lahti = laheta("HALYTYS claude-jono: Claude-kirjautuminen on vanhentunut. Tehtavat odottavat jonossa. "
+                       "Uusi kirjautuminen jonon palvelimella.")
+    except Exception as virhe:   # ilmoituskanavan vika ei saa kaataa jonoa
+        print(f"claude-jono: kirjautumisvian ilmoitus epaonnistui: {type(virhe).__name__}", file=sys.stderr)
+        lahti = False
+    if lahti is False:
+        with contextlib.suppress(OSError):
+            polku.unlink()
+    return tauko
+
+
+def kuittaa_kirjautuminen(tila, alku_s):
+    """Onnistunut Claude-ajo paattaa vikajakson: seuraava vika ilmoitetaan taas. alku_s = ajon alku (time.time()):
+    ennen vikaa alkanut ajo ei todista, etta kirjautuminen on uusittu."""
+    polku = Path(tila) / KIRJAUTUMINEN_TILA
+    try:
+        vika_s = float(json.loads(polku.read_text(encoding="utf-8"))["aika"])
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError):
+        vika_s = 0.0   # rikkinainen tila ei saa vaientaa tulevia ilmoituksia
+    if alku_s >= vika_s:
+        with contextlib.suppress(OSError):
+            polku.unlink()
+
 
 def mittarit(stdout):
     """Claude-ajon luvut tulosteesta (arvio tilauksen kulutuksesta): kierrokset ja API-kustannuksen arvo. Lukukelvoton -> tyhja."""
@@ -1809,12 +1869,18 @@ def suunnittele(repo, tyohak, env, suorita, laheta=None, nyt=None, kaista=1, hae
     sm = mallit.suunnittelun_malli()   # suunnittelu = Opus (mallien tyonjako 3.11.2026)
     kom, alaenv, cwd = lapsen_ajo(kehote, env, tyohak, kaista, sm.nimi)
     alku_s = time.monotonic()
+    alku_kello = time.time()
     try:
         r = suorita(kom, cwd=cwd, capture_output=True, text=True,
                     timeout=aikaraja_s(env, sm.nimi), env=alaenv, check=False)
         ok, teksti = tulkitse(r.stdout, r.returncode)
         kulutus.kirjaa(Path(repo).parent, sm.tunniste, "", kaista, "suunnittelu", ok, time.monotonic() - alku_s,
                        kulutus.claude_luvut(getattr(r, "stdout", "") or ""), nyt)
+        if kirjautuminen_vanhentunut(ok, teksti):
+            kirjaa_kirjautumisvika(Path(repo).parent, kaista, "_suunnittelu", env, laheta)
+            return KIRJAUTUMINEN_SUUNNITTELU
+        if ok:
+            kuittaa_kirjautuminen(Path(repo).parent, alku_kello)
         if not ok and RAJA_RE.search(teksti or ""):
             varaus.kirjaa_raja(Path(repo).parent, kaista, "_suunnittelu", env)
             return "jono tyhja (suunnittelu: kayttorajavirhe, Claude-kaistat tauolla)"
@@ -2202,7 +2268,7 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
             viesti = suunnittele(repo, tyohak, env, suorita, laheta, kaista=kaista)
         finally:
             vapauta(tila, SUUNNITTELU_VARAUS, kaista)
-        kirjaa_kaistaloki(tila, kaista, "suunnittelu", "", True, time.monotonic() - alku, lukko_odotus_s=odotus, viesti=viesti,
+        kirjaa_kaistaloki(tila, kaista, "suunnittelu", "", viesti != KIRJAUTUMINEN_SUUNNITTELU, time.monotonic() - alku, lukko_odotus_s=odotus, viesti=viesti,
                           malli=mallit.suunnittelun_malli().tunniste)
         return viesti
     taydennys = ""   # taydennys hoidetaan ennakoivalla suunnittelulla (#175): vapaa kaista suunnittelee, kun avoimia < 2 x kaistat
@@ -2212,6 +2278,8 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
         m = mallit.valitse(t.name, tehtava_teksti)
         r = None
         luvut = {}
+        kirjautumisvika = False
+        alku_kello = time.time()
         if m.reitti == "openrouter":
             if len(t.read_bytes()) > TEHTAVA_MAX_TAVUA:
                 raise JonoVirhe(f"tehtava yli {TEHTAVA_MAX_TAVUA} tavua")
@@ -2225,7 +2293,9 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
                 r = suorita(kom, cwd=cwd, capture_output=True, text=True,
                             timeout=aikaraja_s(env, m.nimi), env=alaenv, check=False)
                 ok, teksti = tulkitse(r.stdout, r.returncode)
+                kirjautumisvika = kirjautuminen_vanhentunut(ok, teksti)   # ennen kuin tekstin alkuun lisataan muistihuomio
                 if ok:
+                    kuittaa_kirjautuminen(tila, alku_kello)
                     teksti = palauta_raportti(teksti, r.stdout, alaenv.get("HOME"))
                 luvut = kulutus.claude_luvut(getattr(r, "stdout", "") or "")
             except subprocess.TimeoutExpired:
@@ -2237,6 +2307,11 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
                 teksti = muistihuom + "\n\n" + (teksti or "")
         kesto = time.monotonic() - alku
         kulutus.kirjaa(tila, m.tunniste, t.name, kaista, "tehtava", ok, kesto, luvut)
+        if kirjautumisvika:   # tehtava jaa jonoon ilman tulosta, kunnes kirjautuminen on uusittu
+            tauko = kirjaa_kirjautumisvika(tila, kaista, t.name, env, laheta)
+            kirjaa_kaistaloki(tila, kaista, "tehtava", t.name, False, kesto, teksti, getattr(r, "stdout", "") or "", None, odotus,
+                              malli=m.tunniste, viesti="Claude-kirjautuminen vanhentunut")
+            return f"claude-jono: {t.name} KIRJAUTUMINEN VANHENTUNUT, kaistat tauolla {tauko // 60} min{leima}"
         if m.reitti == "claude" and not ok and RAJA_RE.search(teksti or ""):
             # Kayttorajavirhe: kaikki Claude-kaistat tauolle, tehtava jaa jonoon (ei tulosta) enintaan RAJA_YRITYKSIA kertaa. Ei uusintasilmukkaa.
             tauko, yritys = varaus.kirjaa_raja(tila, kaista, t.name, env)
