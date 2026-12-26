@@ -1617,7 +1617,7 @@ def kirjaa_kirjautumisvika(tila, kaista, tehtava, env, laheta=None, nyt_s=None):
         print(f"claude-jono: kirjautumisvian tilaa ei voitu kirjata: {type(virhe).__name__}", file=sys.stderr)
     try:   # HALYTYS-alku: lahtee heti myos, kun muut ilmoitukset kootaan aamukoosteeseen (yojono.ajuri.ilmoitus_heti)
         lahti = laheta("HALYTYS claude-jono: Claude-kirjautuminen on vanhentunut. Tehtavat odottavat jonossa. "
-                       "Uusi kirjautuminen palvelimella CT115.")
+                       "Uusi kirjautuminen jonon palvelimella.")
     except Exception as virhe:   # ilmoituskanavan vika ei saa kaataa jonoa
         print(f"claude-jono: kirjautumisvian ilmoitus epaonnistui: {type(virhe).__name__}", file=sys.stderr)
         lahti = False

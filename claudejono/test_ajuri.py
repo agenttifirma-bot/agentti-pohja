@@ -2709,7 +2709,7 @@ class KirjautuminenVanhentunut(Pohja):
         self.lisaa_tehtava(self.NIMI, "tee")
         self.aja(self.VIRHE)
         self.assertEqual(len(self.viestit), 1)
-        for pala in ("Failed", "time limit", "TOKEN", "setup-token"):
+        for pala in ("Failed", "time limit", "TOKEN", "setup-token", "CT115"):   # ei virhetekstia eika kovakoodattua konenimea
             self.assertNotIn(pala, self.viestit[0])
         self.assertTrue(ilmoitus_heti(self.viestit[0], {"CLAUDEJONO_ILMOITUKSET": "kooste"}))
 
