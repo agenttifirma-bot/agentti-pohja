@@ -1,0 +1,1 @@
+- claudejono-testit: kaistatestien ehdotuksiin lisättiin Kayttaja-rivi, jonka päivä lasketaan ajopäivästä, koska kysyntäportti tuli voimaan 27.12.2026 ja neljä testiä alkoi kaatua. Samalla kaksoiskappaletestin `sama-nimi`- ja `kopio`-ehdotukset saivat Tavoite-rivin, jotta ne pääsevät kaksoissuodattimeen asti eivätkä putoa jo aiemmin.

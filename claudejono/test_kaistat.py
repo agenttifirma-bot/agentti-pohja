@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +16,12 @@ from claudejono.test_ajuri import Pohja, git, git_ulos
 
 def malli_vastaus(teksti="raportti\nTodennettu k\u00e4yt\u00f6ss\u00e4: testiajo", **lisa):
     return json.dumps({"subtype": "success", "result": teksti, **lisa})
+
+
+def kayttajarivi():
+    """Kysyntaportin vaatima rivi. Paiva ajopaivasta (huominen): kiintea paiva vanhenisi, ja tama paiva
+    vanhenisi, jos vuorokausi vaihtuu kesken testin."""
+    return f"Kayttaja: Tony | {(datetime.now().astimezone().date() + timedelta(days=1)).isoformat()}"
 
 
 def tehtava_kehotteesta(kom):
@@ -159,7 +165,7 @@ def _suunnitteleva_kaista(repo, tyohak, kaista, loki, viive, env):
             time.sleep(0.5)
             _kirjaa(loki, f"suunnittelu-loppu {kaista} {time.time():.4f}")
             return subprocess.CompletedProcess(kom, 0, malli_vastaus(json.dumps(
-                {"tehtavat": [{"nimi": f"uusi-{kaista}", "sisalto": f"# Uusi {kaista}\nTavoite: yllapito"}], "tonylle": ""})), "")
+                {"tehtavat": [{"nimi": f"uusi-{kaista}", "sisalto": f"# Uusi {kaista}\nTavoite: yllapito\n{kayttajarivi()}"}], "tonylle": ""})), "")
         _kirjaa(loki, f"tehtava-alku {kaista} {time.time():.4f}")
         time.sleep(1.5)
         _kirjaa(loki, f"tehtava-loppu {kaista} {time.time():.4f}")
@@ -380,7 +386,7 @@ class Ajo(Pohja):
     def test_vapaa_kaista_suunnittelee_vaikka_toinen_kaista_on_toissa(self):
         # 3.11. klo 11: kaistat 2 ja 3 jaivat tyhjaksi, koska suunnittelu odotti kaikkien kaistojen vapautumista
         self.assertTrue(ajuri.varaa(self.tmp, "2026-11-03-01-a.md", 1))
-        vastaus = json.dumps({"tehtavat": [{"nimi": "uusi", "sisalto": "# Uusi\nTavoite: yllapito"}], "tonylle": ""})
+        vastaus = json.dumps({"tehtavat": [{"nimi": "uusi", "sisalto": f"# Uusi\nTavoite: yllapito\n{kayttajarivi()}"}], "tonylle": ""})
         v = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_KAISTOJA": "3"}, kaista=2,
                       suorita=self.f({"subtype": "success", "result": vastaus}))
         self.assertIn("itsesuunnittelu", v)
@@ -402,16 +408,18 @@ class Ajo(Pohja):
 
     def test_suunnittelu_ei_luo_jonossa_tai_tehtya_tehtavaa(self):
         self.lisaa_tehtava("2026-11-03-01-auto-sama-nimi.md", "# Eri sisalto", raaka=True)
-        self.lisaa_tehtava("2026-11-02-04-vanha-sisalto.md", "# Tehty\n\nTee   tama.", raaka=True)
+        # Kaksoiskappaleiden pitaa lapaista Tavoite- ja kysyntaportti, muuten kaksoissuodatinta ei koetella lainkaan.
+        rivit = f"Tavoite: yllapito\n{kayttajarivi()}"
+        self.lisaa_tehtava("2026-11-02-04-vanha-sisalto.md", f"# Tehty\n\nTee   tama.\n{rivit}", raaka=True)
         tul = self.repo / ajuri.JONO / "tulokset"
         tul.mkdir(parents=True)
         (tul / "2026-11-03-01-auto-sama-nimi.md").write_text("tehty")
         (tul / "2026-11-02-04-vanha-sisalto.md").write_text("tehty")
         vastaus = json.dumps({"tehtavat": [
-            {"nimi": "sama-nimi", "sisalto": "# Muu"},                    # nimi jo tehty
-            {"nimi": "kopio", "sisalto": "<!-- x -->\n# TEHTY tee tama."},  # sisalto sama (tyhjat, kirjainkoko, kommentti ohitetaan)
-            {"nimi": "oikeasti-uusi", "sisalto": "# Uusi\nTavoite: yllapito"},
-            {"nimi": "oikeasti-uusi", "sisalto": "# Uusi 2\nTavoite: yllapito"},             # sama nimi samassa erassa
+            {"nimi": "sama-nimi", "sisalto": f"# Muu\n{rivit}"},     # nimi jo tehty
+            {"nimi": "kopio", "sisalto": f"<!-- x -->\n# TEHTY tee tama.\n{rivit}"},  # sisalto sama (tyhjat, kirjainkoko, kommentti ohitetaan)
+            {"nimi": "oikeasti-uusi", "sisalto": f"# Uusi\nTavoite: yllapito\n{kayttajarivi()}"},
+            {"nimi": "oikeasti-uusi", "sisalto": f"# Uusi 2\nTavoite: yllapito\n{kayttajarivi()}"},             # sama nimi samassa erassa
         ], "tonylle": ""})
         ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_KAISTOJA": "3"}, kaista=2,
                   suorita=self.f({"subtype": "success", "result": vastaus}))
@@ -457,7 +465,7 @@ class Ajo(Pohja):
         self.assertEqual(kutsut, [])
 
     def test_suunnittelu_varaa_ja_vapauttaa(self):
-        vastaus = json.dumps({"tehtavat": [{"nimi": "a", "sisalto": "# A\n\nTavoite: yllapito\nPisteet: hyoty 4, varmuus 4, vaiva 2 h\nSuunta: jatkoa (kompassi 1)\nValmis kun: PR.\n"}], "tonylle": ""})
+        vastaus = json.dumps({"tehtavat": [{"nimi": "a", "sisalto": "# A\n\nTavoite: yllapito\nPisteet: hyoty 4, varmuus 4, vaiva 2 h\nSuunta: jatkoa (kompassi 1)\nValmis kun: PR.\n" + kayttajarivi() + "\n"}], "tonylle": ""})
         nahdyt = []
         v = ajuri.aja(self.repo, self.tmp, env={"CLAUDEJONO_KAISTOJA": "2"}, kaista=2,
                       suorita=self.f({"subtype": "success", "result": vastaus},
