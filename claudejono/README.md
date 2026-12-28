@@ -143,6 +143,25 @@ Odotettu: `MemoryMax=infinity` ja `Slice=system.slice`. Ajurin kirjaus ei tarvit
 
 **Mitä tämä ei kata.** Yhden rivin ajo (`claude-jono.service`), tarkastaja, korjaaja ja laatuotos eivät saa rajoja tästä. Niille sama drop-in voidaan lisätä erikseen, kun kaistojen rajat on todettu toimiviksi. Kontin oma muisti ja sivutustila (`pct config 115`) ovat isännän asetuksia, eikä tämä muuta niitä.
 
+## Vanhojen koeympäristöjen siivous (Tonyn lupa 28.12.2026)
+
+`koesiivous.py` poistaa työhakemistosta koeympäristöt, jotka `isanta/openclaw/koe126/rakenna.sh` on tehnyt. Kansio voi poistua vain, jos sen juuressa on skriptin merkkitiedosto `koe126.tila`. Kansiota ilman merkkiä ei koskaan poisteta.
+
+Poiston ehdot: merkki on vähintään 5 vuorokautta vanha, mikään sisällä ei ole muuttunut 24 tuntiin, polku on oikea (ei symlinkkiä, liitospistettä eikä kaistan juurta), mikään näkyvä prosessi ei käytä kansiota, mikään symlinkki työhakemistossa tai käyttäjän kodissa ei osoita sisään, ja jokainen sisällä oleva git-kopio läpäisee `tools/poista_klooni.py`:n tarkistukset. Epäselvä tapaus ohitetaan. Jos ympäristö A lainaa ohjelmia ympäristöstä B, A poistuu ensin ja B aikaisintaan seuraavana päivänä.
+
+Kaista 1 kutsuu siivoojaa tehtävän jälkeen enintään kerran vuorokaudessa käyttäjänä `CLAUDEJONO_KAYTTAJA`. Lokiin tulee yksi rivi: `journalctl -u 'claude-jono@1' | grep koesiivous`.
+
+**Oletus on kuiva-ajo**, joka ei muuta mitään. Katso lista ensin itse:
+```
+cd /opt/agentti-pohja && runuser -u claudejono -- env HOME=/var/lib/claudejono python3 -B -m claudejono.koesiivous
+```
+
+**Käyttöönotto (Tony):** `systemctl edit claude-jono@.service`, lisää rivit `[Service]` ja `Environment=CLAUDEJONO_KOESIIVOUS=poista`. Asetus on voimassa seuraavasta ajosta.
+
+**Pois kytkeminen:** poista rivi (paluu kuiva-ajoon) tai anna arvo `pois` (siivoojaa ei kutsuta lainkaan). Mikä tahansa muu arvo tarkoittaa kuiva-ajoa.
+
+**Mitä tämä ei kata:** koeympäristön ympärillä oleva kansio (esim. lokit ja paketit), ilman merkkiä tehdyt koekansiot, tavalliset työkloonit ja `--systemd`-valinnalla tehdyt ympäristöt, jotka puretaan käsin komennolla `rakenna.sh --pura`.
+
 ## Mallien työnjako, kulutusmittari ja Tonyn varaus (Tonyn suunta 3.11.2026)
 
 Jokainen tehtävä ajetaan halvimmalla mallilla, joka riittää laatuun.

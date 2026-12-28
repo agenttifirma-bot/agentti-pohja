@@ -2352,6 +2352,45 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
     return "\n".join(hylkaysviestit + [viesti])
 
 
+KOESIIVOUS_TILA = "koesiivous-tila.json"
+KOESIIVOUS_VALI_S = 24 * 3600
+KOESIIVOUS_AIKARAJA_S = 600   # siivoojan oma raja (koesiivous.AIKARAJA_S) on lyhyempi
+
+
+def siivoa_koeymparistot(tila, tyohak, env=None, suorita=subprocess.run, nyt=None):
+    """Kutsuu claudejono.koesiivous-moduulia enintaan kerran vuorokaudessa agenttikayttajana, ei koskaan rootina.
+    Ilman CLAUDEJONO_KAYTTAJA-asetusta tai arvolla CLAUDEJONO_KOESIIVOUS=pois ei tehda mitaan. Oletus on kuiva-ajo.
+    Sivutoiminto: mikaan virhe ei kaada jonoa. Palauttaa lokirivin tai None."""
+    env = os.environ if env is None else env
+    nyt = time.time() if nyt is None else nyt
+    kayttaja = env.get("CLAUDEJONO_KAYTTAJA", "")
+    asetus = env.get("CLAUDEJONO_KOESIIVOUS", "")
+    if asetus == "pois" or kayttaja == "root" or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", kayttaja):
+        return None
+    try:
+        tiedosto = Path(tila) / KOESIIVOUS_TILA
+        try:
+            edellinen = float(json.loads(tiedosto.read_text())["aika"])
+        except (OSError, ValueError, KeyError, TypeError):
+            edellinen = 0.0
+        if 0 <= nyt - edellinen < KOESIIVOUS_VALI_S:
+            return None
+        tiedosto.write_text(json.dumps({"aika": nyt}))   # ennen ajoa: kaatuva tai jumittuva siivous ei toistu joka kierroksella
+        koti = env.get("CLAUDEJONO_KOTI", f"/var/lib/{kayttaja}")
+        kom = [RUNUSER, "-u", kayttaja, "--", sys.executable, "-B", "-m", "claudejono.koesiivous", "--lokirivi",
+               "--juuri", str(kaistan_tyohak(tyohak, 1)), "--koti", koti]
+        alaenv = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": koti, "USER": kayttaja, "LOGNAME": kayttaja,
+                  "LANG": env.get("LANG", "C.UTF-8"), "CLAUDEJONO_KOESIIVOUS": asetus}
+        r = suorita(kom, cwd=str(Path(__file__).resolve().parent.parent), env=alaenv, capture_output=True, text=True,
+                    timeout=KOESIIVOUS_AIKARAJA_S, check=False)
+        rivit = (r.stdout or "").strip().splitlines()
+        rivi = re.sub(r"[^\x20-\x7e]", " ", rivit[-1])[:300] if rivit else f"koesiivous: ei tulosta (paluukoodi {r.returncode})"
+    except Exception as virhe:
+        rivi = f"koesiivous: epaonnistui ({type(virhe).__name__})"
+    print(rivi, file=sys.stderr, flush=True)
+    return rivi
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Clauden tehtavajono (GitHub)")
     p.add_argument("komento", choices=["ajo", "seuraava"])
@@ -2404,6 +2443,7 @@ def main(argv=None):
                 elonmerkki(repo, viesti)   # hiljainen jono: ulkoinen valvoja nakee, etta palvelin on paalla
             if a.kaista == 1:
                 vie_telegram_kirjaus(repo)   # Telegram-viestit pilvi-Claudelle (claude-jono/halytykset/telegram-ct115.md)
+                siivoa_koeymparistot(repo.parent, tyohak)   # kerran vuorokaudessa, oletuksena kuiva-ajo
         except Exception as virhe:  # kaikki kaatumiset halytetaan (vika 30.10.: FileNotFoundError jai hiljaiseksi 20 h)
             kuvaus = f"{type(virhe).__name__}: {str(virhe)[:200]}"
             print(f"claude-jono virhe: {kuvaus}", file=sys.stderr)
