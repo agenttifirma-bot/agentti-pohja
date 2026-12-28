@@ -53,6 +53,15 @@ class Vale(BaseHTTPRequestHandler):
         tapa = Vale.tapa
         if self.headers.get("Authorization") != "Bearer " + AVAIN or tapa == "401":
             return self._laheta(401, b'{"virhe": "tunnistus"}')
+        if self.path == "/sivu":
+            if tapa == "sivu_estetty":
+                return self._laheta(403, b'{"virhe": "osoite_ei_sallittu"}')
+            if tapa == "sivu_vaara_muoto":
+                return self._laheta(200, b'{"ei_tekstia": 1}')
+            return self._laheta(200, json.dumps({
+                "teksti": "Sivun teksti \u00e4\u00f6", "katkaistu": False, "sha256": "0" * 64,
+                "sisaltotyyppi": "text/html", "tila": 200, "url": "https://example.org/lopullinen",
+                "ohjauksia": 1}).encode())
         if tapa == "ok":
             vastaus = {"tulokset": [
                 {"otsikko": "Otsikko 1", "url": "https://example.org/1", "ote": "Ote \u00e4\u00f6 1", "moottori": "brave"},
@@ -396,6 +405,140 @@ class YksikkoTesti(unittest.TestCase):
         # komennot lukevat osoitteet konttien asetuksista muuttujiin.
         for muuttuja in ("IP123=$(pct config 123", "OC_IP=$(pct config 126", "GW123=$(pct config 123"):
             self.assertIn(muuttuja, ohje)
+
+
+class SivuTesti(unittest.TestCase):
+    """Verkkotila vaihe 1: /sivu-reitti. Osoite sallitaan erikseen salli-listalla; muuten odottaa_vahvistusta.
+    Sovittimella omat salli-lista- ja pyyntotiedostot (temp)."""
+
+    URL = "https://example.org/sivu"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vale = ValePalvelin(("127.0.0.1", 0), Vale)
+        cls.vale.daemon_threads = True
+        threading.Thread(target=cls.vale.serve_forever, daemon=True).start()
+        cls.hakem = tempfile.mkdtemp()
+        cls.sallitut = os.path.join(cls.hakem, "sivu-sallitut")
+        cls.pyynnot = os.path.join(cls.hakem, "sivu-pyynnot")
+        cls.loki = io.StringIO()
+        cls.sovitin = hs.Sovitin(AVAIN, ("127.0.0.1", cls.vale.server_address[1]), aikaraja=1.0,
+                                 kirjoitin=cls.loki, sallitut=cls.sallitut, pyynnot=cls.pyynnot)
+        cls.palvelin = hs.Palvelin(("127.0.0.1", 0), hs.tee_kasittelija(cls.sovitin))
+        threading.Thread(target=cls.palvelin.serve_forever, daemon=True).start()
+        cls.portti = cls.palvelin.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in (cls.palvelin, cls.vale):
+            p.shutdown()
+            p.server_close()
+
+    def setUp(self):
+        Vale.tapa = "ok"
+        Vale.pyynnot = []
+        for polku in (self.sallitut, self.pyynnot):
+            try:
+                os.remove(polku)
+            except FileNotFoundError:
+                pass
+
+    def salli(self, url, voimassa=None):
+        voimassa = voimassa if voimassa is not None else int(time.time()) + 3600
+        with open(self.sallitut, "w", encoding="utf-8") as f:
+            f.write("# salli-lista\n%d %s\n" % (voimassa, url))
+
+    def get(self, url):
+        c = http.client.HTTPConnection("127.0.0.1", self.portti, timeout=10)
+        try:
+            c.request("GET", "/sivu?" + urllib.parse.urlencode({"url": url}))
+            v = c.getresponse()
+            data = v.read()
+        finally:
+            c.close()
+        return v.status, (json.loads(data) if data else None)
+
+    def test_ei_sallittu_odottaa_vahvistusta(self):
+        tila, runko = self.get(self.URL)
+        self.assertEqual(tila, 403)
+        self.assertEqual(runko["error"], "odottaa_vahvistusta")
+        self.assertEqual(Vale.pyynnot, [])   # valittajaa ei kutsuttu
+        with open(self.pyynnot, encoding="utf-8") as f:
+            self.assertIn(self.URL, f.read())   # osoite vain pyyntotiedostoon
+
+    def test_sallittu_haetaan_valittajalta(self):
+        self.salli(self.URL)
+        tila, runko = self.get(self.URL)
+        self.assertEqual(tila, 200, runko)
+        self.assertEqual(runko["teksti"], "Sivun teksti \u00e4\u00f6")
+        self.assertEqual(runko["merkkeja"], len("Sivun teksti \u00e4\u00f6"))
+        self.assertEqual(runko["url"], "https://example.org/lopullinen")
+        self.assertEqual(runko["ohjauksia"], 1)
+        self.assertIs(runko["katkaistu"], False)
+        self.assertEqual(len(Vale.pyynnot), 1)
+        p = Vale.pyynnot[0]
+        self.assertEqual(p["polku"], "/sivu")
+        self.assertEqual(p["otsakkeet"]["Authorization"], "Bearer " + AVAIN)
+        self.assertEqual(p["runko"]["url"], self.URL)
+        self.assertEqual(p["runko"]["reitti"], "tor")
+        self.assertRegex(p["runko"]["tunnus"], r"^oc-[0-9a-f]{16}$")
+        self.assertEqual(set(p["runko"]), {"url", "reitti", "tunnus"})
+
+    def test_vanhentunut_ei_kelpaa(self):
+        self.salli(self.URL, voimassa=int(time.time()) - 10)
+        tila, runko = self.get(self.URL)
+        self.assertEqual(tila, 403)
+        self.assertEqual(runko["error"], "odottaa_vahvistusta")
+        self.assertEqual(Vale.pyynnot, [])
+
+    def test_vain_https(self):
+        self.salli("http://example.org/x")
+        tila, runko = self.get("http://example.org/x")
+        self.assertEqual(tila, 403)
+        self.assertEqual(runko["error"], "vain_https")
+        self.assertEqual(Vale.pyynnot, [])
+
+    def test_tunnistetiedot_osoitteessa_hylataan(self):
+        url = "https://nimi:lupa@example.org/x"
+        self.salli(url)
+        tila, runko = self.get(url)
+        self.assertEqual(tila, 403)
+        self.assertEqual(runko["error"], "url_ei_sallittu")
+        self.assertEqual(Vale.pyynnot, [])
+
+    def test_url_puuttuu(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.portti, timeout=10)
+        try:
+            c.request("GET", "/sivu")
+            v = c.getresponse()
+            data = v.read()
+        finally:
+            c.close()
+        self.assertEqual(v.status, 400)
+        self.assertEqual(json.loads(data)["error"], "url_puuttuu")
+
+    def test_valittajan_virhekoodi_valitetaan(self):
+        self.salli(self.URL)
+        Vale.tapa = "sivu_estetty"
+        tila, runko = self.get(self.URL)
+        self.assertEqual(tila, 403)
+        self.assertEqual(runko["error"], "osoite_ei_sallittu")
+
+    def test_vaara_muoto_valittajalta(self):
+        self.salli(self.URL)
+        Vale.tapa = "sivu_vaara_muoto"
+        tila, runko = self.get(self.URL)
+        self.assertEqual(tila, 502)
+        self.assertEqual(runko["error"], "valittaja_virhe")
+
+    def test_lokissa_ei_osoitetta(self):
+        self.salli(self.URL)
+        self.get(self.URL)
+        self.get("https://example.org/toinen")   # ei sallittu -> odottaa_vahvistusta
+        loki = self.loki.getvalue()
+        self.assertIn('"toiminto": "sivu"', loki)
+        self.assertNotIn("example.org", loki)
+        self.assertNotIn(AVAIN, loki)
 
 
 if __name__ == "__main__":

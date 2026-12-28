@@ -18,6 +18,9 @@ Wants=network-online.target
 Type=simple
 User=hakusovitin
 Group=hakusovitin
+# /var/lib/hakusovitin (User-omisteinen, kirjoitettava): /sivu-reitin odottavien osoitteiden loki sivu-pyynnot.
+# Salli-lista /etc/hakusovitin/sivu-sallitut on vain luettava (ProtectSystem=strict sallii /etc:n luvun).
+StateDirectory=hakusovitin
 EnvironmentFile=/etc/hakusovitin/osoite.env
 ExecStartPre=/usr/bin/python3 -I /usr/local/lib/hakusovitin/hakusovitin.py --kuuntele 127.0.0.1:8899 --valittaja ${HAKUSOVITIN_VALITTAJA} --tarkista
 ExecStart=/usr/bin/python3 -I /usr/local/lib/hakusovitin/hakusovitin.py --kuuntele 127.0.0.1:8899 --valittaja ${HAKUSOVITIN_VALITTAJA}

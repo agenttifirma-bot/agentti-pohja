@@ -1,0 +1,40 @@
+#!/bin/sh
+# sivu-salli <https-url> [tunnit] : sallii yhden osoitteen Varjon sivunluvulle (verkkotila vaihe 1), oletus 24 h.
+# Ajetaan isannalla rootina. Kirjoittaa salli-listaan OpenClaw-kontissa (OC_CT, oletus 126):
+#   /etc/hakusovitin/sivu-sallitut  (root:hakusovitin 0640), yksi rivi "<voimassa_epoch> <url>".
+# Hakusovitin lukee listan jokaisella /sivu-pyynnolla ja ohittaa vanhentuneet rivit. Osoite tasmataan merkilleen.
+# Asennus: /usr/local/sbin/sivu-salli (0755 root:root). Ohje: docs/openclaw-sivu.md.
+set -eu
+OC_CT="${OC_CT:-126}"
+
+url="${1:-}"
+tunnit="${2:-24}"
+
+case "$url" in
+  https://*) : ;;
+  *) echo "Kaytto: sivu-salli <https-osoite> [tunnit]   (vain https)" >&2; exit 2 ;;
+esac
+# Vain tulostuvat ASCII-merkit ilman valilyontia: yksi osoite per rivi, ei ohjausmerkkeja.
+case "$url" in
+  *[!!-~]*) echo "VIRHE: osoitteessa saa olla vain tulostuvia ASCII-merkkeja ilman valilyontia" >&2; exit 2 ;;
+esac
+case "$tunnit" in
+  ''|*[!0-9]*) echo "VIRHE: tunnit on kokonaisluku" >&2; exit 2 ;;
+esac
+# Kirjoitusvirheen varalta katto: enintaan 8760 h (noin vuosi). Osoite sallitaan vain tasta eteenpain.
+if [ "$tunnit" -lt 1 ] || [ "$tunnit" -gt 8760 ]; then
+  echo "VIRHE: tunnit valilla 1-8760" >&2; exit 2
+fi
+
+voimassa="$(( $(date +%s) + tunnit * 3600 ))"
+# Osoite viedaan stdinin kautta, jotta sita ei tarvitse lainata sisemmassa komennossa.
+printf '%s %s\n' "$voimassa" "$url" | pct exec "$OC_CT" -- sh -c '
+  set -eu
+  L="/etc/hakusovitin/sivu-sallitut"
+  install -d -m 0755 /etc/hakusovitin
+  touch "$L"
+  chown root:hakusovitin "$L" 2>/dev/null || true
+  chmod 0640 "$L"
+  cat >> "$L"
+'
+echo "Sallittu ${tunnit} h: ${url}"

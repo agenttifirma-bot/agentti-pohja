@@ -1,0 +1,7 @@
+#!/bin/sh
+# sivu-pyynnot : nayttaa Varjon odottavat sivunluku-osoitteet (verkkotila vaihe 1). Ajetaan isannalla rootina.
+# Lukee OpenClaw-kontin (OC_CT, oletus 126) tiedoston /var/lib/hakusovitin/sivu-pyynnot (rivit "<pyyntoaika_epoch> <url>").
+# Osoitteen sallii sivu-salli. Asennus: /usr/local/sbin/sivu-pyynnot (0755 root:root). Ohje: docs/openclaw-sivu.md.
+set -eu
+OC_CT="${OC_CT:-126}"
+pct exec "$OC_CT" -- sh -c 'cat /var/lib/hakusovitin/sivu-pyynnot 2>/dev/null || echo "(ei odottavia pyyntoja)"'
