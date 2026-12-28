@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -330,6 +331,25 @@ class Komento(Pohja):
         self.assertEqual(rc, 0)
         self.assertRegex(ulos, r"^koesiivous: poistettu 1, ohitettu 0, vapautettu \d+ Mt\n$")
         self.assertFalse(os.path.exists(p))
+
+    @unittest.skipUnless(EI_ROOT, "siivooja kieltaytyy rootina")
+    def test_kova_raja_lopettaa_kesken_poiston_ja_merkki_sailyy(self):
+        """Ajurin aikakatkaisu ei tapa runuserin lasta: siivoojan on lopetettava itsensa (PR #659, tarkastaja)."""
+        self.assertLess(ks.KOVA_RAJA_S, ajuri.KOESIIVOUS_AIKARAJA_S)
+        self.assertLess(ks.AIKARAJA_S, ks.KOVA_RAJA_S)
+        p = self.ymparisto()
+        koodi = ("import sys, time; from claudejono import koesiivous as ks; aito = time.time\n"
+                 "ks.time.time = lambda: aito() + 6 * 86400\n"
+                 "ks.KOVA_RAJA_S = 1; ks.shutil.rmtree = lambda p: time.sleep(30)\n"
+                 "ks.main(['--juuri', sys.argv[1], '--koti', sys.argv[2]])")
+        # Polku kulkee argumenttina, mutta siivooja ei laske itseaan kayttajaksi.
+        r = subprocess.run([sys.executable, "-B", "-c", koodi, self.juuri, self.koti], timeout=20, capture_output=True,
+                           cwd=Path(__file__).resolve().parent.parent, env={**os.environ, "CLAUDEJONO_KOESIIVOUS": "poista"})
+        self.assertEqual(r.returncode, -signal.SIGALRM, r)
+        jaannos, = os.listdir(os.path.dirname(p))
+        self.assertTrue(jaannos.startswith(ks.KARANTEENI))
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(p), jaannos, ks.MERKKI)))
+        self.assertEqual(self.siivoa()[0][:2], (1, 0))
 
     def test_ei_rootina(self):
         p = self.ymparisto()

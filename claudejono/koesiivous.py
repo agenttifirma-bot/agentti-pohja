@@ -21,6 +21,7 @@ import argparse
 import os
 import re
 import shutil
+import signal
 import stat
 import sys
 import time
@@ -32,6 +33,8 @@ MERKKI = "koe126.tila"          # sama kuin isanta/openclaw/koe126/rakenna.sh: M
 SAILYTYS_S = 5 * 86400          # merkin luonnista
 MUUTTUMATON_S = 24 * 3600       # yhtaan muutosta ei saa olla tana aikana
 AIKARAJA_S = 300                # koko ajo; sen jalkeen uutta poistoa ei aloiteta
+KOVA_RAJA_S = 540               # SIGALRM lopettaa prosessin myos kesken poiston; pienempi kuin ajurin KOESIIVOUS_AIKARAJA_S,
+                                # koska ajurin aikakatkaisu lopettaa varmasti vain runuserin, ei sen lapsiprosessia
 JUURI = pk.OLETUSJUURI
 MOUNTINFO = "/proc/self/mountinfo"
 KARANTEENI = ".koesiivous-"
@@ -367,11 +370,14 @@ def main(argv=None):
         print("koesiivous: ei ajeta rootina")
         return 2
     poistetaan = tila == "poista"
+    signal.alarm(KOVA_RAJA_S)
     try:
         luvut = siivoa(Tilanne(a.juuri, a.koti), poistetaan, (lambda r: None) if a.lokirivi else print)
     except Exception as e:      # vain tyypin nimi
         print("koesiivous: keskeytyi (%s)" % type(e).__name__)
         return 1
+    finally:
+        signal.alarm(0)
     print(lokirivi(*luvut, poistetaan))
     return 0
 
