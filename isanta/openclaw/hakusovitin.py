@@ -54,6 +54,15 @@ MOOTTORI_MAX = 40
 OLETUS_KUUNTELE = "127.0.0.1:8899"
 OLETUS_AVAIN = "/etc/hakusovitin/avain"
 
+# --- /sivu (verkkotila vaihe 1): yhden sivun luku valittajan kautta, osoite erikseen sallittava ---
+SIVU_URL_MAX = 2048                 # sovittimen oma raja; valittaja tekee lopullisen tarkistuksen (tarkista_url)
+OLETUS_SALLITUT = "/etc/hakusovitin/sivu-sallitut"   # root:hakusovitin 0640; rivit "<voimassa_epoch> <url>"
+OLETUS_PYYNNOT = "/var/lib/hakusovitin/sivu-pyynnot"  # hakusovitin kirjoittaa (paras yritys); isanta lukee
+SALLITUT_MAX_TAVUA = 256 * 1024
+PYYNNOT_MAX_TAVUA = 256 * 1024
+PYYNNOT_RIVEJA_MAX = 200
+SIVU_TEKSTI_MAX = 30000             # sama kuin valittajan siivotun tekstin raja
+
 # Hakukieli normalisoidussa muodossa (fi, fi-FI, all). Kelvoton kieli ohitetaan, jolloin SearXNG kayttaa oletustaan.
 KIELI_RE = re.compile(r"(?:all|[a-z]{2,3}(?:-[A-Z]{2})?)")
 
@@ -62,6 +71,13 @@ TUNNETUT_KOODIT = {
     "lauseke_puuttuu", "lauseke_liian_pitka", "lauseke_ohjausmerkki", "lauseke_estetty", "kiireinen",
     "reitti_poikki", "aikaraja", "searxng_virhe", "searxng_vastaus_liian_suuri", "tunnistus", "tunnus_ei_kelpaa",
     "kieli_ei_kelpaa",
+}
+
+# Hakuvalittajan /sivu-virhekoodit, jotka valitetaan kutsujalle sellaisinaan. Muut -> "valittaja_virhe".
+SIVU_TUNNETUT = {
+    "url_ei_kelpaa", "vain_https", "url_ei_sallittu", "portti_ei_sallittu", "osoite_ei_sallittu", "url_estetty",
+    "sivu_ei_saatavilla", "aikaraja", "reitti_poikki", "kiireinen", "tunnistus", "tunnus_ei_kelpaa",
+    "reitti_ei_kelpaa", "vastaus_liian_suuri",
 }
 
 
@@ -197,16 +213,73 @@ def searxng_muotoon(lauseke, vastaus):
             "unresponsive_engines": estaneet}
 
 
+def jasenna_sivu(polku):
+    """Palauttaa osoitteen polusta /sivu?url=...  Vain https-osoite, ei tunnistetietoja, enintaan SIVU_URL_MAX merkkia.
+    Valittaja tekee lopullisen tarkistuksen (tarkista_url); tama on sovittimen kevyt esitarkistus."""
+    if len(polku) > PYYNTORIVI_MAX:
+        raise Virhe("pyynto_liian_pitka", 414)
+    u = urllib.parse.urlsplit(polku)
+    if u.path.rstrip("/") != "/sivu":
+        raise Virhe("tuntematon_polku", 404)
+    try:
+        q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=False, errors="strict")
+    except (UnicodeDecodeError, ValueError):
+        raise Virhe("kysely_ei_kelpaa", 400)
+    urlit = q.get("url", [])
+    if len(urlit) != 1 or not urlit[0].strip():
+        raise Virhe("url_puuttuu", 400)
+    url = urlit[0].strip()
+    if len(url) > SIVU_URL_MAX:
+        raise Virhe("url_liian_pitka", 400)
+    if any(ord(m) <= 0x20 or ord(m) == 0x7F or unicodedata.category(m) in ("Cc", "Cf") for m in url):
+        raise Virhe("url_ohjausmerkki", 400)
+    if not url.lower().startswith("https://"):
+        raise Virhe("vain_https", 403)
+    # Esto jo sovittimessa: tunnistetiedot osoitteessa (user:pass@) eivat saa kulkea valittajalle.
+    try:
+        osat = urllib.parse.urlsplit(url)
+    except ValueError:
+        raise Virhe("url_ei_kelpaa", 400)
+    if "@" in osat.netloc or osat.username is not None or osat.password is not None:
+        raise Virhe("url_ei_sallittu", 403)
+    return url
+
+
+def sivu_muotoon(vastaus):
+    """Hakuvalittajan /sivu-vastaus -> suppea muoto, jonka OpenClaw-lisaosa lukee. Vain tunnetut kentat, tekstille raja."""
+    if not isinstance(vastaus, dict) or not isinstance(vastaus.get("teksti"), str):
+        raise Virhe("valittaja_virhe", 502)
+    teksti = vastaus["teksti"][:SIVU_TEKSTI_MAX]
+    ulos = {"teksti": teksti, "merkkeja": len(teksti)}
+    loppu_url = _teksti(vastaus.get("url"))
+    if loppu_url.startswith("https://"):
+        ulos["url"] = loppu_url
+    for kentta in ("katkaistu",):
+        if isinstance(vastaus.get(kentta), bool):
+            ulos[kentta] = vastaus[kentta]
+    for kentta in ("ohjauksia",):
+        if isinstance(vastaus.get(kentta), int) and 0 <= vastaus[kentta] <= 10:
+            ulos[kentta] = vastaus[kentta]
+    tyyppi = _teksti(vastaus.get("sisaltotyyppi"), MOOTTORI_MAX)
+    if tyyppi:
+        ulos["sisaltotyyppi"] = tyyppi
+    return ulos
+
+
 # --- Hakuvalittajan kutsu ---
 
 class Sovitin:
-    def __init__(self, avain, valittaja, aikaraja=AIKARAJA_S, kirjoitin=None):
+    def __init__(self, avain, valittaja, aikaraja=AIKARAJA_S, kirjoitin=None,
+                 sallitut=OLETUS_SALLITUT, pyynnot=OLETUS_PYYNNOT):
         self._otsake = "Bearer " + avain
         self.ip, self.portti = valittaja
         self.aikaraja = min(float(aikaraja), AIKARAJA_S)
         self.vapaat = threading.BoundedSemaphore(SAMANAIKAISIA_MAX)
         self._kirjoitin = kirjoitin if kirjoitin is not None else sys.stderr
         self._lukko = threading.Lock()
+        self.sallitut = sallitut      # salli-lista (vain luku); rivit "<voimassa_epoch> <url>"
+        self.pyynnot = pyynnot        # odottavien osoitteiden loki (paras yritys)
+        self._pyyntolukko = threading.Lock()
 
     def kirjaa(self, **kentat):
         """Yksi JSON-rivi journaliin. Kentissa ei koskaan ole lauseketta, URL:ia, tunnusta eika avainta."""
@@ -215,22 +288,19 @@ class Sovitin:
             self._kirjoitin.write(json.dumps(sallitut) + "\n")
             self._kirjoitin.flush()
 
-    def hae(self, lauseke, kieli=None):
-        """Palauttaa SearXNG-muotoisen vastauksen tai nostaa Virhe-poikkeuksen."""
-        pyynto = {"lauseke": lauseke, "reitti": "tor", "tunnus": "oc-" + secrets.token_hex(8)}
-        if kieli:
-            pyynto["kieli"] = kieli
+    def _kutsu(self, polku, pyynto):
+        """Lahettaa POST <polku> pyynnon valittajalle Bearer-avaimella; palauttaa (status, vastaus_dict).
+        Kokonaisaikaraja: hidas tippuva vastaus ei pida yhteytta auki yli rajan (socket-aikaraja on lukukohtainen)."""
         runko = json.dumps(pyynto, ensure_ascii=False).encode("utf-8")
         laukesi = threading.Event()
         yhteys = http.client.HTTPConnection(self.ip, self.portti, timeout=self.aikaraja)
         ajastin = None
         try:
             yhteys.connect()
-            # Kokonaisaikaraja: hidas tippuva vastaus ei pida yhteytta auki yli rajan (socket-aikaraja on lukukohtainen).
             ajastin = threading.Timer(self.aikaraja, _katkaise, (yhteys.sock, laukesi))
             ajastin.daemon = True
             ajastin.start()
-            yhteys.request("POST", "/haku", body=runko, headers={
+            yhteys.request("POST", polku, body=runko, headers={
                 "Authorization": self._otsake, "Content-Type": "application/json", "Accept": "application/json"})
             v = yhteys.getresponse()
             data = _lue(v)
@@ -250,13 +320,79 @@ class Sovitin:
             vastaus = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise Virhe("valittaja_virhe", 502)
-        if v.status != 200:
+        return v.status, vastaus
+
+    def hae(self, lauseke, kieli=None):
+        """Palauttaa SearXNG-muotoisen vastauksen tai nostaa Virhe-poikkeuksen."""
+        pyynto = {"lauseke": lauseke, "reitti": "tor", "tunnus": "oc-" + secrets.token_hex(8)}
+        if kieli:
+            pyynto["kieli"] = kieli
+        status, vastaus = self._kutsu("/haku", pyynto)
+        if status != 200:
             koodi = vastaus.get("virhe") if isinstance(vastaus, dict) else None
             koodi = koodi if isinstance(koodi, str) and koodi in TUNNETUT_KOODIT else "valittaja_virhe"
-            if v.status == 401:
+            if status == 401:
                 raise Virhe("tunnistus", 502)
-            raise Virhe(koodi, v.status if v.status in (400, 503, 504) else 502)
+            raise Virhe(koodi, status if status in (400, 503, 504) else 502)
         return searxng_muotoon(lauseke, vastaus)
+
+    def hae_sivu(self, url):
+        """Palauttaa sivun suppean muodon tai nostaa Virhe-poikkeuksen.
+        Puolustus syvyyteen: varmistaa osoitteen sallinnan myos tassa, vaikka _kasittele_sivu tarkistaa sen jo
+        (ja hoitaa odottaa_vahvistusta-haaran). Suora kutsu ei siis voi ohittaa sallintaa."""
+        if not self.sivu_sallittu(url, int(time.time())):
+            raise Virhe("ei_sallittu", 403)
+        pyynto = {"url": url, "reitti": "tor", "tunnus": "oc-" + secrets.token_hex(8)}
+        status, vastaus = self._kutsu("/sivu", pyynto)
+        if status != 200:
+            koodi = vastaus.get("virhe") if isinstance(vastaus, dict) else None
+            koodi = koodi if isinstance(koodi, str) and koodi in SIVU_TUNNETUT else "valittaja_virhe"
+            if status == 401:
+                raise Virhe("tunnistus", 502)
+            raise Virhe(koodi, status if status in (400, 403, 404, 502, 503, 504) else 502)
+        return sivu_muotoon(vastaus)
+
+    def sivu_sallittu(self, url, nyt):
+        """True, jos osoite on salli-listassa tasmalleen ja voimassa (ei vanhentunut). Lista: rivit '<voimassa_epoch> <url>'."""
+        try:
+            data = lue_tiedosto(self.sallitut, maksimi=SALLITUT_MAX_TAVUA)
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            return False
+        for rivi in data.decode("utf-8", "replace").splitlines():
+            rivi = rivi.strip()
+            if not rivi or rivi.startswith("#"):
+                continue
+            osat = rivi.split(" ", 1)
+            if len(osat) != 2 or not osat[0].isdigit():
+                continue
+            if osat[1].strip() == url and int(osat[0]) >= nyt:
+                return True
+        return False
+
+    def kirjaa_pyynto(self, url, nyt):
+        """Lisaa odottavan osoitteen pyyntotiedostoon (paras yritys; ei nosta poikkeusta). Dedup viimeista vastaan,
+        rajaa PYYNNOT_RIVEJA_MAX viimeiseen. Osoite ei koskaan mene journaliin (kirjaa()), vain tahan tiedostoon."""
+        if not self.pyynnot:
+            return
+        with self._pyyntolukko:
+            try:
+                try:
+                    vanha = lue_tiedosto(self.pyynnot, maksimi=PYYNNOT_MAX_TAVUA).decode("utf-8", "replace")
+                except FileNotFoundError:
+                    vanha = ""
+                rivit = [r for r in vanha.splitlines() if r.strip()]
+                if rivit and rivit[-1].split(" ", 1)[-1].strip() == url:
+                    return  # sama osoite juuri kirjattu
+                rivit.append("%d %s" % (nyt, url))
+                rivit = rivit[-PYYNNOT_RIVEJA_MAX:]
+                tmp = self.pyynnot + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write("\n".join(rivit) + "\n")
+                os.replace(tmp, self.pyynnot)
+            except OSError:
+                return
 
 
 def _katkaise(soketti, laukesi):
@@ -317,6 +453,13 @@ def tee_kasittelija(sovitin):
         do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _ei_sallittu
 
         def do_GET(self):
+            polku = urllib.parse.urlsplit(self.path).path.rstrip("/")
+            if polku == "/sivu":
+                self._kasittele_sivu()
+            else:
+                self._kasittele_haku()
+
+        def _kasittele_haku(self):
             alku = time.monotonic()
             tila, virhe, tuloksia = 200, None, 0
             try:
@@ -337,6 +480,31 @@ def tee_kasittelija(sovitin):
                 runko = {"error": "sisainen"}
             sovitin.kirjaa(toiminto="haku", tila=tila, virhe=virhe, kesto_ms=int((time.monotonic() - alku) * 1000),
                            tuloksia=tuloksia)
+            self._laheta(tila, runko)
+
+        def _kasittele_sivu(self):
+            alku = time.monotonic()
+            tila, virhe = 200, None
+            try:
+                url = jasenna_sivu(self.path)
+                nyt = int(time.time())
+                if not sovitin.sivu_sallittu(url, nyt):
+                    sovitin.kirjaa_pyynto(url, nyt)   # koko osoite vain pyyntotiedostoon, ei journaliin
+                    raise Virhe("odottaa_vahvistusta", 403)
+                if not sovitin.vapaat.acquire(blocking=False):
+                    raise Virhe("kiireinen", 503)
+                try:
+                    runko = sovitin.hae_sivu(url)
+                finally:
+                    sovitin.vapaat.release()
+            except Virhe as v:
+                tila, virhe = v.http_tila, v.koodi
+                runko = {"error": v.koodi}
+            except Exception as e:  # odottamaton: vain tyypin nimi
+                tila, virhe = 500, "sisainen:" + type(e).__name__
+                runko = {"error": "sisainen"}
+            sovitin.kirjaa(toiminto="sivu", tila=tila, virhe=virhe, kesto_ms=int((time.monotonic() - alku) * 1000),
+                           tuloksia=0)
             self._laheta(tila, runko)
 
     return Kasittelija
@@ -377,6 +545,9 @@ def main(argv=None):
     ap.add_argument("--valittaja", help="pakollinen: hakuvalittajan osoite http://IP:PORTTI (yksityinen IPv4)")
     ap.add_argument("--kuuntele", default=OLETUS_KUUNTELE, help="vain 127.0.0.1:PORTTI")
     ap.add_argument("--avain", default=OLETUS_AVAIN)
+    ap.add_argument("--sallitut", default=OLETUS_SALLITUT,
+                    help="/sivu-osoitteiden salli-lista (vain luku); rivit '<voimassa_epoch> <url>'")
+    ap.add_argument("--pyynnot", default=OLETUS_PYYNNOT, help="/sivu-odottavien osoitteiden loki (paras yritys)")
     ap.add_argument("--tarkista", action="store_true", help="kaynnistystarkistus: osoitteet ja avain")
     args = ap.parse_args(argv)
     if args.tarkista:
@@ -384,7 +555,7 @@ def main(argv=None):
     try:
         osoite = kuunteluosoite(args.kuuntele)
         valittaja = valittajan_osoite(args.valittaja)
-        sovitin = Sovitin(lue_avain(args.avain), valittaja)
+        sovitin = Sovitin(lue_avain(args.avain), valittaja, sallitut=args.sallitut, pyynnot=args.pyynnot)
         palvelin = Palvelin(osoite, tee_kasittelija(sovitin))
     except Exception as e:
         sys.stderr.write("hakusovitin: kaynnistys epaonnistui: %s\n" % type(e).__name__)
