@@ -7,10 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from claudejono import ajuri, tavoite
+from claudejono import ajuri, nykytila, tavoite
 from tools import tarkista_tehtava
 
 NIMI = "2026-11-12-01-testi.md"
+MUUT_RIVIT = "Hyoty: testi\nMittari: yllapito\nTodennus: aja testi\nValmis kun: testi menee lapi\n"   # ajurin muut pakolliset rivit
 
 
 def pystyta(teksti, nimi=NIMI):
@@ -145,24 +146,95 @@ class Tyokalu(unittest.TestCase):
         return tarkista_tehtava.main([str(p)])
 
     def test_koodit(self):
-        self.assertEqual(self.aja("Tavoite: yllapito\n"), 0)
-        self.assertEqual(self.aja("Tavoite: rahaa\n"), 1)
-        self.assertEqual(self.aja("ei rivia\n"), 1)
-        self.assertEqual(self.aja("Tavoite: yllapito\n", "VAARA.md"), 1)
-        self.assertEqual(self.aja("ei rivia\n", "2026-11-01-01-vanha.md"), 0)
-        self.assertEqual(self.aja("Tavoite: yllapito\n" + "x" * 20001), 1)
+        self.assertEqual(self.aja("Tavoite: yllapito\n" + MUUT_RIVIT), 0)
+        self.assertEqual(self.aja("Tavoite: rahaa\n" + MUUT_RIVIT), 1)
+        self.assertEqual(self.aja("ei rivia\n" + MUUT_RIVIT), 1)
+        self.assertEqual(self.aja("Tavoite: yllapito\n" + MUUT_RIVIT, "VAARA.md"), 1)
+        self.assertEqual(self.aja("ei rivia\n" + MUUT_RIVIT, "2026-11-01-01-vanha.md"), 0)
+        self.assertEqual(self.aja("Tavoite: yllapito\n" + MUUT_RIVIT + "x" * 20001), 1)
         self.assertEqual(tarkista_tehtava.main([]), 2)
         self.assertEqual(tarkista_tehtava.main(["/ei/ole/2026-11-12-01-olematon.md"]), 2)
 
     def test_ensimmainen_rivi_ratkaisee(self):
-        self.assertEqual(self.aja("Tavoite: rahaa\nTavoite: portfolio\n"), 1)
-        self.assertEqual(self.aja("Tavoite: portfolio\nTavoite: rahaa\n"), 0)
+        self.assertEqual(self.aja("Tavoite: rahaa\nTavoite: portfolio\n" + MUUT_RIVIT), 1)
+        self.assertEqual(self.aja("Tavoite: portfolio\nTavoite: rahaa\n" + MUUT_RIVIT), 0)
 
     def test_monta_tiedostoa_suurin_koodi(self):
         h = Path(tempfile.mkdtemp())
-        (h / NIMI).write_text("Tavoite: aivo\n")
+        (h / NIMI).write_text("Tavoite: aivo\n" + MUUT_RIVIT)
         (h / "2026-11-12-02-b.md").write_text("x\n")
         self.assertEqual(tarkista_tehtava.main([str(h / NIMI), str(h / "2026-11-12-02-b.md")]), 1)
+
+
+class TyokaluAjurinPortit(unittest.TestCase):
+    """Tarkistin hylkaa samat tehtavat kuin ajuri (vika 1.12. ja 29.12.2026: Valmis kun ja Todennus puuttuivat, tarkistin antoi OK)."""
+    RIVIT = {"Tavoite-rivi": "Tavoite: yllapito", "Hyoty-rivi": "Hyoty: testi", "Pisteet-rivi": "Pisteet: hyoty 3, varmuus 5, vaiva 1 h",
+             "Todennus-rivi": "Todennus: aja testi", "Valmis kun -lause": "Valmis kun: testi menee lapi"}
+    INFRA = "Asenna uusi palvelu."
+    NYKYTILA = "Nykytila tarkistettu: 01-infra.md -> palvelua ei ole"
+
+    def teksti(self, *ilman, lisa=""):
+        return "\n".join(r for k, r in self.RIVIT.items() if k not in ilman) + "\n" + lisa + "\n"
+
+    def aja(self, teksti, nimi=NIMI):
+        """(paluukoodi, tuloste ilman hakemistoa); tulosteessa on aina tasan yksi rivi."""
+        h = Path(tempfile.mkdtemp())
+        (h / nimi).write_text(teksti, encoding="utf-8")
+        ulos = io.StringIO()
+        with contextlib.redirect_stdout(ulos):
+            koodi = tarkista_tehtava.main([str(h / nimi)])
+        self.assertEqual(len(ulos.getvalue().splitlines()), 1, ulos.getvalue())
+        return koodi, ulos.getvalue().strip().replace(str(h) + "/", "")
+
+    def test_kelvollinen(self):
+        self.assertEqual(self.aja(self.teksti()), (0, f"OK {NIMI}"))
+        self.assertEqual(self.aja(self.teksti(lisa=self.INFRA + "\n" + self.NYKYTILA)), (0, f"OK {NIMI}"))
+
+    def test_jokainen_puuttuva_rivi_yksin(self):
+        for puute in self.RIVIT:
+            with self.subTest(puute):
+                koodi, ulos = self.aja(self.teksti(puute))
+                self.assertEqual(koodi, 1)
+                self.assertTrue(ulos.startswith(f"VIRHE {NIMI}: {puute}"), ulos)
+                for muu in set(self.RIVIT) - {puute}:
+                    self.assertNotIn(muu, ulos)
+
+    def test_kelloportti(self):
+        koodi, ulos = self.aja(self.teksti(lisa="Aja vasta klo 22."))
+        self.assertEqual(koodi, 1)
+        self.assertIn("kelloportti", ulos)
+
+    def test_puuttuva_nykytilarivi(self):
+        self.assertEqual(self.aja(self.teksti(lisa=self.INFRA)), (1, f"VIRHE {NIMI}: {nykytila.SYY}"))
+
+    def test_monta_puutetta_samalla_rivilla(self):
+        koodi, ulos = self.aja(self.teksti(*self.RIVIT, lisa=self.INFRA + " Aja vasta klo 22."))
+        self.assertEqual(koodi, 1)
+        for puute in (*self.RIVIT, "kelloportti", nykytila.SYY):
+            self.assertIn(puute, ulos)
+
+    def test_pilvi_clauden_auto_nimi(self):
+        nimi = "2026-11-12-01-auto-testi.md"
+        koodi, ulos = self.aja("<!-- pilvi-Claude -->\n" + self.teksti(), nimi)
+        self.assertEqual(koodi, 1)
+        self.assertIn("osa 'auto'", ulos)
+        self.assertEqual(self.aja(self.teksti(), nimi)[0], 0)   # ajurin oma auto-tehtava kelpaa
+
+    def test_sama_tulos_kuin_ajurin_funktioilla(self):
+        lisat = ("", self.INFRA, self.INFRA + "\n" + self.NYKYTILA, "Aja vasta klo 22.", "Tulos valmistuu vasta klo 8.")
+        tekstit = [self.teksti(*ilman, lisa=lisa) for lisa in lisat
+                   for ilman in ((), *((k,) for k in self.RIVIT), ("Valmis kun -lause", "Todennus-rivi"), tuple(self.RIVIT))]
+        hylatty = 0
+        for nimi in (NIMI, "2026-11-01-01-vanha.md"):   # vanhalta ei vaadita Tavoite-, Todennus- eika Nykytila-rivia
+            for teksti in tekstit:
+                odotetut = [tavoite.hylkaysperuste(teksti) if tavoite.pakollinen(nimi) else "",
+                            *ajuri.tarkista_tehtava(nimi, teksti), nykytila.tehtavan_virhe(nimi, teksti)]
+                odotetut = [p for p in odotetut if p]
+                with self.subTest(nimi=nimi, teksti=teksti):
+                    odotus = (1, f"VIRHE {nimi}: " + "; ".join(odotetut)) if odotetut else (0, f"OK {nimi}")
+                    self.assertEqual(self.aja(teksti, nimi), odotus)
+                hylatty += bool(odotetut)
+        self.assertTrue(0 < hylatty < 2 * len(tekstit))   # aineistossa on seka hylattyja etta kelvollisia
 
 
 class KaistanOmistus(unittest.TestCase):
