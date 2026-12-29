@@ -1,0 +1,1 @@
+- tehtävätarkistin: `tools/tarkista_tehtava.py` kutsuu nyt myös ajurin tehtävätarkastusta (Hyöty, Valmis kun, Pisteet tai Mittari, Todennus, kelloportti), nykytilaporttia ja pilvi-Clauden auto-nimen tarkistusta, ja se tulostaa kaikki puutteet yhdellä rivillä. Aiemmin se antoi OK-rivin tehtäville, jotka ajuri hylkäsi. Ajurin säännöt ennallaan.

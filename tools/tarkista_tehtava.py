@@ -1,32 +1,43 @@
 #!/usr/bin/env python3
-"""Tarkistaa tehtavatiedostot samoilla saannoilla kuin ajuri (claudejono.ajuri + claudejono.tavoite) ennen pushia.
+"""Tarkistaa tehtavatiedostot ajurin omilla funktioilla ennen pushia, jotta puute nakyy heti eika vasta ajurin hylkayksena.
 
 Kaytto: tools/tarkista_tehtava.py <tiedosto...>
-Tarkistukset: tiedostonimi (kelvollinen_nimi), koko (TEHTAVA_MAX_TAVUA) ja tavoiteportti (ensimmainen `Tavoite:`-rivi ratkaisee;
-pakollinen vain nimen paivayksesta TAVOITE_ALKAEN alkaen, kuten ajurissa).
-Tuloste: yksi rivi per tiedosto, "OK tiedosto" tai "VIRHE tiedosto: syy". Poistumiskoodi 0 = kaikki kelpaavat, 1 = ainakin yksi hylataan,
-2 = kayttovirhe tai tiedostoa ei voi lukea. Vain stdlib.
+Tarkistukset (saannot ovat ajurissa, eivat taalla):
+- tiedostonimi (ajuri.kelvollinen_nimi) ja osa 'auto' pilvi-Clauden tehtavan nimessa (ajuri.pilvinimen_virhe)
+- koko (ajuri.TEHTAVA_MAX_TAVUA)
+- tavoiteportti (tavoite.hylkaysperuste): ensimmainen `Tavoite:`-rivi ratkaisee; pakollinen nimen paivayksesta TAVOITE_ALKAEN alkaen
+- tehtavatarkastus (ajuri.tarkista_tehtava): Hyoty, Valmis kun, Pisteet tai Mittari, Todennus ja kelloportti
+- nykytilaportti (nykytila.tehtavan_virhe): infraa luova tai korvaava tehtava vaatii rivin `Nykytila tarkistettu: <lahde> -> <mita loytyi>`
+Ei kata: PR-sarjoitus, kaistan, mallin ja kayttorajojen valinta, itsesuunnittelun omat portit (silmukka.py) eika se, onko samalla
+nimella jo tulos. OK tarkoittaa siis, etta ajuri ei hylkaa tehtavaa sisallon takia, ei sita, etta tehtava ajetaan heti.
+Tuloste: yksi rivi per tiedosto, "OK tiedosto" tai "VIRHE tiedosto: puute; puute" (kaikki puutteet kerralla). Poistumiskoodi 0 = kaikki
+kelpaavat, 1 = ainakin yksi hylataan, 2 = kayttovirhe tai tiedostoa ei voi lukea. Vain stdlib.
 """
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from claudejono import ajuri, tavoite  # noqa: E402
+from claudejono import ajuri, nykytila, tavoite  # noqa: E402
 
 
 def tarkista(polku):
-    """Palauttaa syyn tekstina tai "" jos tehtava kelpaa. OSError nousee kutsujalle."""
+    """Palauttaa kaikki puutteet yhtena tekstina ("; " valissa) tai "" jos tehtava kelpaa. OSError nousee kutsujalle."""
     nimi = os.path.basename(polku)
-    if not ajuri.kelvollinen_nimi(nimi):
-        return "tiedostonimi ei kelpaa (muoto PVM-NN-nimi.md, a-z A-Z 0-9 -)"
     with open(polku, "rb") as f:
         data = f.read(ajuri.TEHTAVA_MAX_TAVUA + 1)
+    teksti = data[:ajuri.TEHTAVA_MAX_TAVUA].decode("utf-8", "replace")   # sama rajaus kuin ajurin _lue_teksti
+    puutteet = []
+    if not ajuri.kelvollinen_nimi(nimi):
+        puutteet.append("tiedostonimi ei kelpaa (muoto PVM-NN-nimi.md, a-z A-Z 0-9 -)")
+    puutteet.append(ajuri.pilvinimen_virhe(polku))
     if len(data) > ajuri.TEHTAVA_MAX_TAVUA:
-        return f"tehtava yli {ajuri.TEHTAVA_MAX_TAVUA} tavua"
+        puutteet.append(f"tehtava yli {ajuri.TEHTAVA_MAX_TAVUA} tavua")
     if tavoite.pakollinen(nimi):
-        return tavoite.hylkaysperuste(data.decode("utf-8", "replace"))
-    return ""
+        puutteet.append(tavoite.hylkaysperuste(teksti))
+    puutteet.extend(ajuri.tarkista_tehtava(nimi, teksti))
+    puutteet.append(nykytila.tehtavan_virhe(nimi, teksti))
+    return "; ".join(p for p in puutteet if p)
 
 
 def main(argv=None):
