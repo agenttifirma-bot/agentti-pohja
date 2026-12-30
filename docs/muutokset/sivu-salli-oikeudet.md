@@ -1,0 +1,1 @@
+- sivu-salli: komento ei enää muuta kansion `/etc/hakusovitin` oikeuksia (0750 → 0755), ja omistajan vaihdon virhe pysäyttää sen.
