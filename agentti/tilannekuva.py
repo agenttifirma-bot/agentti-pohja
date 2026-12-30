@@ -275,6 +275,82 @@ def _komento(*args):
         return "(ei saatavilla)"
 
 
+AJASTIN_MAX_MERKKEJA = 4000
+AJASTIN_SELITE = ("Ajo arvioidaan palvelun paattymisajasta (paattynyt), ei ajastimen LAST-kentasta, "
+                  "joka voi olla paivia vanha, vaikka palvelu ajetaan.")
+
+
+def _ajastinlista():
+    """[(ajastin, palvelu, seuraava_us), ...] tai None, jos systemctl ei anna luettavaa listaa."""
+    try:
+        data = json.JSONDecoder().raw_decode(_komento("systemctl", "list-timers", "--all", "--output=json"))[0]
+        return [(str(t["unit"]), str(t.get("activates") or ""), t.get("next")) for t in data]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _palvelutiedot(nimet):
+    """{palvelun nimi: {kentta: arvo}} yhdesta systemctl show -kutsusta. Kentat luetaan nimen perusteella."""
+    if not nimet:
+        return {}
+    kentat = "Id,Names,LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainExitTimestamp"
+    tiedot = {}
+    for lohko in _komento("systemctl", "show", "--no-pager", "-p", kentat, *nimet).split("\n\n"):
+        k = dict(r.split("=", 1) for r in lohko.splitlines() if "=" in r)
+        for nimi in [k.get("Id")] + k.get("Names", "").split():
+            if nimi:
+                tiedot[nimi] = k
+    return tiedot
+
+
+def _palvelun_tila(k):
+    """(jarjestys, teksti). Pienempi jarjestys tulostetaan ensin, jotta virheet eivat katkea pois.
+    Puuttuva tieto on "ei tiedossa", ei onnistuminen: systemd antaa Result=success myos ajamattomalle palvelulle."""
+    if not k or k.get("LoadState") != "loaded" or not k.get("Result"):
+        return 1, "paattynyt ei tiedossa, tulos ei tiedossa"
+    aika = k.get("ExecMainExitTimestamp", "").partition(" ")[2]
+    tulos = k["Result"]
+    kesken = k.get("ActiveState") in ("activating", "deactivating", "reloading") or k.get("SubState") == "running"
+    if kesken and k.get("SubState") != "auto-restart":
+        return 2, "ajossa nyt, tulos ei tiedossa"
+    if tulos != "success" or k.get("ActiveState") == "failed":
+        return 0, "paattynyt %s, tulos EPAONNISTUI (%s, koodi %s)" % (aika or "ei tiedossa", tulos, k.get("ExecMainStatus", "?"))
+    if not aika:
+        return 2, "paattynyt ei tiedossa (ei ajoa kaynnistyksen jalkeen), tulos ei tiedossa"
+    return 2, "paattynyt %s, tulos success" % aika
+
+
+def _seuraava_ajo(us):
+    if not isinstance(us, int) or us <= 0:
+        return "ei tiedossa"
+    try:
+        return datetime.fromtimestamp(us / 1e6).strftime("%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "ei tiedossa"
+
+
+def ajastin_rivit():
+    """Yksi rivi ajastinta kohti; raja katkaisee vain kokonaisten rivien kohdalta. Vain luku."""
+    ajastimet = _ajastinlista()
+    if ajastimet is None:
+        return ["(systemctl ei vastaa: ajastinten tila ei tiedossa)"]
+    if not ajastimet:
+        return ["(ei ajastimia)"]
+    tiedot = _palvelutiedot(sorted({p for _, p, _ in ajastimet if p}))
+    kohdat = []
+    for nimi, palvelu, seuraava in ajastimet:
+        jarjestys, tila = _palvelun_tila(tiedot.get(palvelu))
+        kohdat.append((jarjestys, nimi, "- %s: seuraava %s, %s" % (nimi, _seuraava_ajo(seuraava), tila)))
+    rivit, merkkeja = [AJASTIN_SELITE], len(AJASTIN_SELITE)
+    for i, (_, _, rivi) in enumerate(sorted(kohdat)):
+        merkkeja += len(rivi) + 1
+        if merkkeja > AJASTIN_MAX_MERKKEJA:
+            rivit.append("(+%d ajastinrivia jatetty pois)" % (len(kohdat) - i))
+            break
+        rivit.append(rivi)
+    return rivit
+
+
 def palvelin_osio():
     rivit = ["# Palvelin (CT115)"]
     kokonais, kaytetty, vapaa = shutil.disk_usage("/")
@@ -288,7 +364,7 @@ def palvelin_osio():
     rivit.append("\n## Epaonnistuneet palvelut (systemctl --failed)")
     rivit.append(suodata_kohina(_komento("systemctl", "list-units", "--failed", "--no-legend", "--no-pager")) or "(ei yhtaan)")
     rivit.append("\n## Ajastimet")
-    rivit.append(_komento("systemctl", "list-timers", "--no-pager", "--no-legend")[:1500])
+    rivit.extend(ajastin_rivit())
     rivit.append("\n## Versiot")
     for k in (("node", "--version"), ("npm", "--version"), ("python3", "--version"), ("git", "--version")):
         rivit.append("%s: %s" % (k[0], _komento(*k)[:60]))
