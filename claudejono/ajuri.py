@@ -1409,7 +1409,7 @@ def docs_ohitus_huom(ohitetut, paketti=None):
     if len(ohitetut) > DOCS_MAX_TIEDOSTOJA:
         rivit.append(f"- ... ja {len(ohitetut) - DOCS_MAX_TIEDOSTOJA} muuta")
     if paketti:
-        kohtalo = (f"Naita ei kopioitu docs-repoon. Koko docs-ulos/ on tallessa CT115:lla: `{paketti}` "
+        kohtalo = (f"Naita ei kopioitu docs-repoon. Koko docs-ulos/ on tallessa: `{paketti}` "
                    f"({DOCS_SAILYTYS_MAX} viimeisinta pakettia sailytetaan). Pura se tyhjaan kansioon kayttajana claudejono (tar -xf).")
     else:
         kohtalo = "Naita ei kopioitu docs-repoon, ja ne poistettiin."

@@ -73,6 +73,14 @@ class AjoTesti(AjuriPohja):
         seuratut = subprocess.run(["git", "-C", str(self.repo), "ls-files"], capture_output=True, text=True, check=True).stdout
         self.assertNotIn(".tar", seuratut)
 
+    def test_virhe_huomautus_ei_nimea_konetta(self):
+        # PR #663:n tarkastus: kovakoodattu konenimi on vaara heti, kun ajuri siirretaan. Polku kertoo paikan.
+        for paketti in (Path("/var/lib/claude-jono") / ajuri.DOCS_SAILYTYS / PAKETTI, None):
+            huom = ajuri.docs_ohitus_huom([(KANSIO + "koonti.py", "polku tai paate ei sallittu")], paketti)
+            self.assertNotRegex(huom, r"(?i)\bCT[ -]?\d+")
+            if paketti:
+                self.assertIn(f"on tallessa: `{paketti}`", huom)
+
     def test_virhe_yli_20_tiedostoa_sailyy(self):
         tiedostot = {f"claude-jono/muistiot/m{i:02d}.md": b"%d" % i for i in range(ajuri.DOCS_MAX_TIEDOSTOJA + 1)}
         tulos = self.aja_ulos(tiedostot)
