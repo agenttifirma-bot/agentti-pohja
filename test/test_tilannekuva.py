@@ -443,8 +443,7 @@ class PalvelinOsioTesti(unittest.TestCase):
 
     def test_komennot(self):
         self.assertIn("(ei yhtaan)", self.osio())
-        ulos = self.osio(komento=lambda *a: ("z" * 2000 if "list-timers" in a else "ok" if a[0] == "systemctl" else "v" * 100))
-        self.assertEqual(ulos.count("z"), 1500)
+        ulos = self.osio(komento=lambda *a: "ok" if a[0] == "systemctl" else "v" * 100)
         self.assertIn("node: " + "v" * 60 + "\n", ulos + "\n")
         self.assertNotIn("v" * 61, ulos)
         for n in ("node", "npm", "python3", "git"):
@@ -454,6 +453,97 @@ class PalvelinOsioTesti(unittest.TestCase):
         def rikki():
             raise RuntimeError("e" * 300)
         self.assertEqual(tk.isanta_osio(rikki).split("saatavilla: ")[1].rstrip(")"), "e" * 200)
+
+
+def _lohko(nimi, **kw):
+    k = dict(Result="success", ExecMainStatus="0", ExecMainExitTimestamp="Wed 2026-12-30 02:52:33 EET",
+             LoadState="loaded", ActiveState="inactive", SubState="dead")
+    k.update(kw)
+    k.update(Id=nimi, Names=nimi)
+    return "\n".join("%s=%s" % kv for kv in k.items())
+
+
+class AjastinRivitTesti(unittest.TestCase):
+    def rivit(self, ajastimet, lohkot):
+        self.kutsut = []
+
+        def komento(*a):
+            self.kutsut.append(a)
+            if "list-timers" in a:
+                return ajastimet if isinstance(ajastimet, str) else json.dumps(
+                    [{"unit": u, "activates": p, "next": n, "last": 1797000000000000} for u, p, n in ajastimet])
+            return "\n\n".join(lohkot) if isinstance(lohkot, list) else lohkot
+        with mock.patch.object(tk, "_komento", komento):
+            return tk.ajastin_rivit()
+
+    def yksi(self, **kw):
+        return self.rivit([("a.timer", "a.service", None)], [_lohko("a.service", **kw)])[1]
+
+    def test_docs_pull_vanha_last_tuore_ajo(self):
+        r = self.rivit([("docs-pull.timer", "docs-pull.service", 1798593748000000)], [_lohko("docs-pull.service")])
+        self.assertIn("LAST", r[0])
+        self.assertIn("paattynyt 2026-12-30 02:52:33 EET, tulos success", r[1])
+        self.assertTrue(r[1].startswith("- docs-pull.timer: seuraava "))
+        self.assertNotIn("2026-12-23", r[1])
+
+    def test_palvelin_osiossa_palvelun_ajoaika(self):
+        def komento(*a):
+            if "list-timers" in a:
+                return json.dumps([{"unit": "docs-pull.timer", "activates": "docs-pull.service", "next": None}])
+            return _lohko("docs-pull.service") if "show" in a else ""
+        with mock.patch.object(tk, "_komento", komento):
+            ulos = tk.palvelin_osio()
+        self.assertIn("paattynyt 2026-12-30 02:52:33 EET, tulos success", ulos)
+
+    def test_palvelun_nimi_ajastimen_unit_kentasta(self):
+        r = self.rivit([("yojono-a.timer", "yojono.service", None)], [_lohko("yojono.service")])
+        self.assertIn("yojono.service", self.kutsut[1])
+        self.assertIn("seuraava ei tiedossa, paattynyt 2026-12-30", r[1])
+
+    def test_ei_ajoa_kertaakaan(self):
+        r = self.yksi(ExecMainExitTimestamp="")
+        self.assertIn("paattynyt ei tiedossa (ei ajoa kaynnistyksen jalkeen), tulos ei tiedossa", r)
+        self.assertNotIn("success", r)
+
+    def test_ajossa(self):
+        for tila in (dict(ActiveState="activating", SubState="start"), dict(ActiveState="active", SubState="running")):
+            r = self.yksi(ExecMainExitTimestamp="", **tila)
+            self.assertIn("ajossa nyt, tulos ei tiedossa", r)
+            self.assertNotIn("success", r)
+
+    def test_valmis_oneshot_remain_after_exit(self):
+        self.assertIn("tulos success", self.yksi(ActiveState="active", SubState="exited"))
+
+    def test_epaonnistunut(self):
+        r = self.yksi(Result="exit-code", ExecMainStatus="1", ActiveState="failed", SubState="failed")
+        self.assertIn("tulos EPAONNISTUI (exit-code, koodi 1)", r)
+        self.assertIn("paattynyt ei tiedossa, tulos EPAONNISTUI", self.yksi(Result="exit-code", ExecMainExitTimestamp=""))
+        self.assertIn("EPAONNISTUI", self.yksi(Result="exit-code", ActiveState="activating", SubState="auto-restart"))
+
+    def test_puuttuva_yksikko_ei_ole_onnistuminen(self):
+        r = self.yksi(LoadState="not-found")
+        self.assertIn("paattynyt ei tiedossa, tulos ei tiedossa", r)
+
+    def test_systemctl_show_ei_vastaa(self):
+        r = self.rivit([("a.timer", "a.service", None)], "(ei saatavilla)")
+        self.assertIn("paattynyt ei tiedossa, tulos ei tiedossa", r[1])
+
+    def test_systemctl_list_timers_ei_vastaa(self):
+        for vastaus in ("(ei saatavilla)", "Failed to connect to bus", "{}x", '[{"x": 1}]'):
+            r = self.rivit(vastaus, [])
+            self.assertTrue(r[0].startswith("(") and len(r) == 1, (vastaus, r))
+        self.assertIn("ei tiedossa", self.rivit("(ei saatavilla)", [])[0])
+        self.assertEqual(self.rivit([], []), ["(ei ajastimia)"])
+
+    def test_raja_katkaisee_kokonaisilta_riveilta_ja_virhe_ensin(self):
+        ajastimet = [("t%03d.timer" % i, "t%03d.service" % i, None) for i in range(100)]
+        lohkot = [_lohko("t%03d.service" % i) for i in range(99)]
+        lohkot.append(_lohko("t099.service", Result="exit-code", ExecMainStatus="2"))
+        r = self.rivit(ajastimet, lohkot)
+        self.assertIn("t099.timer", r[1])
+        self.assertLessEqual(len("\n".join(r[:-1])), tk.AJASTIN_MAX_MERKKEJA)
+        self.assertTrue(all(x.endswith("success") for x in r[2:-1]))
+        self.assertEqual(r[-1], "(+%d ajastinrivia jatetty pois)" % (100 - (len(r) - 2)))
 
 
 class KeraaJaMainTesti(unittest.TestCase):

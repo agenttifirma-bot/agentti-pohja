@@ -1,0 +1,1 @@
+- tilannekuva: ajastinosio näyttää jokaisesta ajastimesta yhden rivin, jossa on palvelun oikea päättymisaika ja tulos. Vanha LAST-kenttä antoi väärän hälytyksen pysähtyneestä docs-pullista, ja 1 500 merkin katkaisu pudotti yli puolet ajastimista.
