@@ -6,7 +6,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from agentti import pr_kutsu
 from claudejono import ajuri, nykytila, tavoite
 from tools import tarkista_tehtava
 
@@ -235,6 +237,50 @@ class TyokaluAjurinPortit(unittest.TestCase):
                     self.assertEqual(self.aja(teksti, nimi), odotus)
                 hylatty += bool(odotetut)
         self.assertTrue(0 < hylatty < 2 * len(tekstit))   # aineistossa on seka hylattyja etta kelvollisia
+
+
+class TyokaluKohderepo(unittest.TestCase):
+    """Kohderepo-rivi (vika 30.12.2026: tehtava 2026-12-30-15 sai OK, vaikka kohderepoon ei voi avata PR:aa)."""
+
+    def aja(self, rivi):
+        h = Path(tempfile.mkdtemp())
+        (h / NIMI).write_text("Tavoite: portfolio\n" + rivi + "\n" + MUUT_RIVIT, encoding="utf-8")
+        ulos = io.StringIO()
+        with contextlib.redirect_stdout(ulos):
+            koodi = tarkista_tehtava.main([str(h / NIMI)])
+        return koodi, ulos.getvalue()
+
+    def test_kielletty_repo(self):
+        for arvo in ("tonyweckstrom1987.github.io", "`tonyweckstrom1987.github.io`.",
+                     "tonyweckstrom1987/tonyweckstrom1987.github.io (yksi PR)"):
+            for rivi in ("Kohderepo: " + arvo, "**Kohderepo:** " + arvo):
+                with self.subTest(rivi):
+                    koodi, ulos = self.aja(rivi)
+                    self.assertEqual(koodi, 1)
+                    self.assertIn("Kohderepo tonyweckstrom1987.github.io: PR-tyokalu ei avaa PR:aa", ulos)
+                    self.assertIn("docs-ulos", ulos)
+
+    def test_kaksi_repoa_samalla_rivilla(self):
+        for arvo in ("agentti-pohja, tonyweckstrom1987.github.io", "tonyweckstrom1987.github.io ja agentti-pohja"):
+            with self.subTest(arvo):
+                koodi, ulos = self.aja("Kohderepo: " + arvo)
+                self.assertEqual(koodi, 1)
+                self.assertNotIn("agentti-pohja", ulos)
+        self.assertEqual(self.aja("Kohderepo: agentti-pohja, mcp-doctor")[0], 0)
+
+    def test_hyvaksytyt_arvot(self):
+        for rivi in ("Kohderepo: agentti-pohja", "Kohderepo: ei (docs-ulos, ei PR:aa)",
+                     "Kohderepo: ei (tonyweckstrom1987.github.io vain luku)", "Kohderepo: ei PR:aa",
+                     "Kohderepo: tyokalukirjasto", "Kohderepo: agenttifirma-docs",
+                     "Kohderepo: mcp-doctor (sivu tonyweckstrom1987.github.io vain luku)",
+                     "Taustaa: tonyweckstrom1987.github.io", ""):
+            with self.subTest(rivi):
+                self.assertEqual(self.aja(rivi)[0], 0, self.aja(rivi)[1])
+
+    def test_lista_tulee_pr_tyokalulta(self):
+        with mock.patch.object(pr_kutsu, "KIELLETYT_REPOT", ("salainen-repo",)):
+            self.assertEqual(self.aja("Kohderepo: salainen-repo")[0], 1)
+            self.assertEqual(self.aja("Kohderepo: tonyweckstrom1987.github.io")[0], 0)
 
 
 class KaistanOmistus(unittest.TestCase):

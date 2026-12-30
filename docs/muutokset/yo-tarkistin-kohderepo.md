@@ -1,0 +1,1 @@
+- tehtävätarkistin: tools/tarkista_tehtava.py antaa virheen, jos Kohderepo-rivi nimeää repon, johon PR-työkalu ei avaa PR:ää (tehtävä 2026-12-30-15 sai OK ja jäi tilaan KESKEN)
