@@ -1,0 +1,10 @@
+{
+  "id": "lue-sivu",
+  "name": "Lue sivu",
+  "description": "Lukee yhden https-sivun tekstin hakusovittimen kautta. Jokainen osoite kysytaan ennen lukua.",
+  "version": "1.0.0",
+  "activation": { "onStartup": true },
+  "contracts": { "tools": ["lue_sivu"] },
+  "toolMetadata": { "lue_sivu": { "optional": true } },
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+}

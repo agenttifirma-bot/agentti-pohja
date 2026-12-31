@@ -1,0 +1,1 @@
+- lue_sivu-lisäosa (verkkotila vaihe 1): Varjo voi lukea yhden https-sivun hakusovittimen kautta, ja jokainen osoite kysytään Tonylta ("salli kerran" tai "estä", enintään 10 min). Korvaa PR #658:n luonnoksen.
