@@ -1,0 +1,1 @@
+- claude-jono: kaista 1 kirjoittaa kauppatiimin LLM-ajon tilan (datapaiva, llm_kutsut- ja paatokset-rivimaarat, OK/VIKA) docs-repon tiedostoon claude-jono/laatu/kauppa-terveys.md isannan aamuisesta datakopiosta, jotta aamukatsaus nakee vian ilman palvelinkomentoa. Uusi moduuli agentti/kauppa_terveys.py; tulosristiriidan purku sallii tiedoston samoin kuin Telegram-kopion.

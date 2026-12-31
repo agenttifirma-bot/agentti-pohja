@@ -2481,6 +2481,19 @@ class KeskenJaanytRebase(Pohja):
         self.assertEqual(git_ulos(self.origin, "show", f"main:{muu}"), "y")
         self.assertEqual(git_ulos(self.origin, "show", f"main:{tg_kirjaus.DOCS_POLKU}"), "vanha kopio")
 
+    def test_purku_sallii_pushaamattoman_kauppaterveyden(self):
+        from agentti import kauppa_terveys
+        self.ristiriita()
+        p = self.repo / kauppa_terveys.DOCS_POLKU
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("TILA: OK\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "claude-jono: kauppatiimin terveys")
+        koodi, _ulos, virhe = self.main("ajo")
+        self.assertEqual(koodi, 0)
+        self.assertPurettu(virhe)
+        self.assertEqual(git_ulos(self.repo, "rev-parse", "HEAD"), git_ulos(self.origin, "rev-parse", "main"))
+
     def test_purku_ei_koske_jos_vain_telegram_kopio_ja_ei_tulosristiriitaa(self):
         polku = self.telegram_commit()
         self.assertIsNone(ajuri.pura_tulosristiriita(self.repo))
