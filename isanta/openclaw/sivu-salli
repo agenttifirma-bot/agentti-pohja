@@ -31,9 +31,11 @@ voimassa="$(( $(date +%s) + tunnit * 3600 ))"
 printf '%s %s\n' "$voimassa" "$url" | pct exec "$OC_CT" -- sh -c '
   set -eu
   L="/etc/hakusovitin/sivu-sallitut"
-  install -d -m 0755 /etc/hakusovitin
+  # Hakemiston (0750 root:hakusovitin) oikeuksiin ei kosketa: siella on myos hakuvalittajan avain.
+  [ -d /etc/hakusovitin ] || { echo "VIRHE: /etc/hakusovitin puuttuu" >&2; exit 1; }
+  umask 027
   touch "$L"
-  chown root:hakusovitin "$L" 2>/dev/null || true
+  chown root:hakusovitin "$L"
   chmod 0640 "$L"
   cat >> "$L"
 '
