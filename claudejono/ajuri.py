@@ -1072,24 +1072,25 @@ def _tulospolku(suht):
     return len(osat) == 3 and osat[0] == JONO and osat[1] == "tulokset" and kelvollinen_nimi(osat[2])
 
 
-def _telegram_polku():
-    from agentti import tg_kirjaus
-    return tg_kirjaus.DOCS_POLKU
+def _kopiopolut():
+    """Kaista 1:n itse rakentamat kopiot: sisalto syntyy uudelleen paikallisesta datasta seuraavalla viennilla."""
+    from agentti import kauppa_terveys, tg_kirjaus
+    return (tg_kirjaus.DOCS_POLKU, kauppa_terveys.DOCS_POLKU)
 
 
 def _purettava_muutos(laji, polku):
     """Tarkastaja 23.12.2026 (K1): kaista 1:n pushaamaton Telegram-kopio (vie_telegram_kirjaus) esti purun, ja jono olisi
-    jumittunut kuten 8.12. ja 11.12. Sallitaan siksi uusien tulosten lisaksi VAIN tama yksi tiedosto (lisatty tai muutettu)."""
+    jumittunut kuten 8.12. ja 11.12. Sallitaan siksi uusien tulosten lisaksi VAIN _kopiopolut() (lisatty tai muutettu)."""
     if laji == "A" and _tulospolku(polku):
         return True
-    return laji in ("A", "M") and polku == _telegram_polku()
+    return laji in ("A", "M") and polku in _kopiopolut()
 
 
 def pura_tulosristiriita(repo):
     """Vika 8.12. ja 11.12.2026: toinen kirjoittaja (pilvi-Claude, KORVATTU-merkinta) kirjoitti saman tehtavan tuloksen,
     kun kaista viela ajoi sita. Paikallinen tulos-commit ei enaa rebasaannu, joten jokainen ajo kaatui RebaseRistiriitaan
     ja jono seisoi tunteja ilman elonmerkkia. Puretaan VAIN, kun kaikki pushaamattomat muutokset ovat uusia
-    tulokset/-tiedostoja (tai Telegram-kopio tg_kirjaus.DOCS_POLKU, joka palautetaan etapuolen versioon) ja tyopuu on puhdas: etapuolen olemassa oleva tulos voittaa (paikallinen versio sailyy viitteessa
+    tulokset/-tiedostoja (tai _kopiopolut(), jotka palautetaan etapuolen versioon) ja tyopuu on puhdas: etapuolen olemassa oleva tulos voittaa (paikallinen versio sailyy viitteessa
     TALTEEN/<sha>), muut paikalliset tulokset kirjoitetaan uudelleen etakarjen paalle. Muuten ei tehda mitaan (None).
     Palauttaa (pudotetut polut, talteen-viite)."""
     with git_lukko(Path(repo).parent):
@@ -1109,8 +1110,8 @@ def pura_tulosristiriita(repo):
             return None
         pudotetut, sailytetyt = [], {}
         for _laji, polku in muutokset:
-            if polku == _telegram_polku():
-                continue   # kopio rakennetaan lokista uudelleen seuraavalla viennilla; oma versio jaa TALTEEN-viitteeseen
+            if polku in _kopiopolut():
+                continue   # kopio rakennetaan uudelleen seuraavalla viennilla; oma versio jaa TALTEEN-viitteeseen
             if git(repo, "cat-file", "-e", f"{eta}:{polku}", check=False).returncode == 0:
                 pudotetut.append(polku)
             else:
@@ -2233,23 +2234,36 @@ def aivo_arvioija(env=None, suorita=subprocess.run):
     return arvioi
 
 
-def vie_telegram_kirjaus(repo, loki=None):
-    """Renderoi paikallisen Telegram-lokin (agentti.tg_kirjaus) docs-repoon ja julkaisee sen, jos sisalto muuttui.
+def _vie_kopio(repo, suht, paivita, viesti, nimi):
+    """Kirjoittaa kopion (paivita() -> polku tai None = ei muutosta) docs-repoon ja julkaisee sen.
     Sivutoiminto kuten elonmerkki: virhe ei kaada ajoa, ja keskenerainen tiedosto palautetaan, jottei seuraava pull kaadu.
     Palauttaa True, jos tiedosto pushattiin."""
-    from agentti import tg_kirjaus
-    suht = tg_kirjaus.DOCS_POLKU
     try:
-        kohde = tg_kirjaus.paivita_docs(repo, loki)
+        kohde = paivita()
         if kohde is None:
             return False
-        return bool(julkaise(repo, [kohde], "claude-jono: Telegram-viestit"))
+        return bool(julkaise(repo, [kohde], viesti))
     except Exception as virhe:   # myos RebaseRistiriita tms.: sivutoiminto ei saa laukaista kaatumishalytysta
         git(repo, "reset", "-q", "--", suht, check=False)
         if git(repo, "checkout", "-q", "--", suht, check=False).returncode != 0:
             (Path(repo) / suht).unlink(missing_ok=True)
-        print(f"claude-jono: Telegram-kirjauksen vienti epaonnistui: {type(virhe).__name__}", file=sys.stderr, flush=True)
+        print(f"claude-jono: {nimi} vienti epaonnistui: {type(virhe).__name__}", file=sys.stderr, flush=True)
         return False
+
+
+def vie_telegram_kirjaus(repo, loki=None):
+    """Renderoi paikallisen Telegram-lokin (agentti.tg_kirjaus) docs-repoon ja julkaisee sen, jos sisalto muuttui."""
+    from agentti import tg_kirjaus
+    return _vie_kopio(repo, tg_kirjaus.DOCS_POLKU, lambda: tg_kirjaus.paivita_docs(repo, loki),
+                      "claude-jono: Telegram-viestit", "Telegram-kirjauksen")
+
+
+def vie_kauppa_terveys(repo, hak=None):
+    """Kauppatiimin LLM-ajon terveys (agentti.kauppa_terveys) isannan datakopiosta <tila>/kauppa docs-repoon."""
+    from agentti import kauppa_terveys
+    hak = Path(repo).parent / "kauppa" if hak is None else hak
+    return _vie_kopio(repo, kauppa_terveys.DOCS_POLKU, lambda: kauppa_terveys.paivita_docs(repo, hak),
+                      "claude-jono: kauppatiimin terveys", "kauppatiimin terveyden")
 
 
 def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, litellm=None, aivo_arvioija=None):
@@ -2531,6 +2545,7 @@ def main(argv=None):
                 elonmerkki(repo, viesti, ero=kayttoonoton_ero)   # hiljainen jono: ulkoinen valvoja nakee, etta palvelin on paalla
             if a.kaista == 1:
                 vie_telegram_kirjaus(repo)   # Telegram-viestit pilvi-Claudelle (claude-jono/halytykset/telegram-ct115.md)
+                vie_kauppa_terveys(repo)     # kauppatiimin LLM-ajon tila (claude-jono/laatu/kauppa-terveys.md)
                 siivoa_koeymparistot(repo.parent, tyohak)   # kerran vuorokaudessa, oletuksena kuiva-ajo
         except Exception as virhe:  # kaikki kaatumiset halytetaan (vika 30.10.: FileNotFoundError jai hiljaiseksi 20 h)
             kuvaus = f"{type(virhe).__name__}: {str(virhe)[:200]}"
