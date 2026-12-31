@@ -1260,12 +1260,66 @@ def valmistele_docs_ulos(kaista_hak, env):
     return ulos
 
 
-def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None, hylatyt=None):
+# Pudotettujen tiedostojen sailytys (tulos 2026-12-30-05: ajuri poisti nelja tiedostoa paatteen takia, ja sisalto saatiin takaisin
+# vain istuntolokista). Koko tar-virta tallennetaan yhtena tiedostona, joten root ei avaa agentin polkuja eika seuraa linkkeja.
+# Paikka on ajurin tilakansio (kuten kauppa/): root omistaa, agentin ryhma saa lukea, muut eivat.
+DOCS_SAILYTYS = "docs-ulos-sailytys"
+DOCS_SAILYTYS_MAX = 10
+
+
+def _siivoa_sailytys(kansio, uusin):
+    """Jattaa DOCS_SAILYTYS_MAX viimeisinta pakettia. Koskee vain ajurin itse nimeamiin tavallisiin tiedostoihin."""
+    paketit = []
+    for p in kansio.iterdir():
+        paketti = p.name.removesuffix(".osa")
+        if p == uusin or not paketti.endswith(".tar") or not kelvollinen_nimi(paketti[:-len(".tar")] + ".md"):
+            continue
+        st = p.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if p.name != paketti:
+            p.unlink()                      # kesken jaanyt tallennus (ajuri tapettu); git-lukko takaa, ettei toinen kaista kirjoita sita
+        else:
+            paketit.append((st.st_mtime, p.name, p))
+    for _, _, p in sorted(paketit, reverse=True)[DOCS_SAILYTYS_MAX - 1:]:
+        p.unlink()
+
+
+def sailyta_docs_ulos(tila, nimi, virta, kayttaja=""):
+    """Tallentaa docs-ulos/:n tar-virran tilakansioon tehtavan nimella ja palauttaa polun. Virhe (esim. taysi levy) nousee
+    kutsujalle, eika keskeneraista tiedostoa jaa. Kutsutaan git-lukon sisalla, joten kaistat eivat lomitu."""
+    kansio = Path(tila) / DOCS_SAILYTYS
+    kansio.mkdir(mode=0o750, exist_ok=True)
+    gid = pwd.getpwnam(kayttaja).pw_gid if kayttaja else -1
+    os.chown(kansio, -1, gid)
+    kohde = kansio / (Path(nimi).stem + ".tar")
+    kesken = kansio / (kohde.name + ".osa")
+    try:
+        kesken.unlink(missing_ok=True)
+        with open(os.open(kesken, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640), "wb") as f:
+            os.fchown(f.fileno(), -1, gid)
+            f.write(virta)
+        os.replace(kesken, kohde)
+    except OSError:
+        with contextlib.suppress(OSError):
+            kesken.unlink(missing_ok=True)
+        raise
+    try:
+        _siivoa_sailytys(kansio, kohde)
+    except OSError as virhe:
+        print(f"claude-jono: docs-ulos-sailytyksen siivous ei onnistunut: {type(virhe).__name__}", file=sys.stderr)
+    return kohde
+
+
+def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None, hylatyt=None, sailyta=None):
     """Kopioi docs-ulos/:n sallitut tiedostot docs-repoon. Palauttaa kopioidut polut (repossa). Virheet: tyhja lista.
     ohitetut (lista): tanne lisataan (polku, syy) jokaisesta tiedostosta, jota ei kopioitu. Vika 9.11.2026: tehtava 31
     kirjoitti seuranta.py:n ja testit docs-ulos/:iin, ajuri pudotti .py-tiedostot hiljaa ja tulos sanoi VALMIS.
-    Virhelokin uusi merkinta ilman pakollisia kenttia hylataan: tiedostoa ei kopioida ja syy lisataan listaan `hylatyt`."""
+    Virhelokin uusi merkinta ilman pakollisia kenttia hylataan: tiedostoa ei kopioida ja syy lisataan listaan `hylatyt`.
+    sailyta(virta): kutsutaan ennen poistoa, jos jotain ohitettiin ja tar-virta saatiin luettua kokorajan sisalla."""
     ohitetut = [] if ohitetut is None else ohitetut
+    ohitettu_ennen = len(ohitetut)
+    virta = None
     ulos = Path(kaista_hak) / DOCS_ULOS
     if not ulos.is_dir():
         return []
@@ -1281,6 +1335,7 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
         kopioidut = []
         with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf:
             jasenet = tf.getmembers()
+            virta = r.stdout
             tavalliset = [m for m in jasenet if m.isreg()]
             if len(tavalliset) > DOCS_MAX_TIEDOSTOJA:
                 # Kaikki tai ei mitaan: osittainen kopio jattaisi paketin ristiriitaiseksi (tulos 2026-12-20-58).
@@ -1337,18 +1392,29 @@ def poimi_docs_ulos(kaista_hak, repo, env, suorita=subprocess.run, ohitetut=None
         ohitetut.append((DOCS_ULOS, type(virhe).__name__))
         return []
     finally:
+        if sailyta is not None and virta is not None and len(ohitetut) > ohitettu_ennen:
+            try:
+                sailyta(virta)
+            except Exception as virhe:      # sailytys on lisaturva: mikaan sen virhe ei saa estaa tuloksen tallennusta
+                print(f"claude-jono: docs-ulos-sailytys ei onnistunut: {type(virhe).__name__}", file=sys.stderr)
         shutil.rmtree(ulos, ignore_errors=True)
 
 
-def docs_ohitus_huom(ohitetut):
-    """Tuloksen alkuun (ei katkea TULOS_MAX_TAVUA-rajassa) liitettava huomautus docs-ulos/:sta pudotetuista tiedostoista (tyhja, jos ei pudotettu)."""
+def docs_ohitus_huom(ohitetut, paketti=None):
+    """Tuloksen alkuun (ei katkea TULOS_MAX_TAVUA-rajassa) liitettava huomautus docs-ulos/:sta pudotetuista tiedostoista (tyhja, jos ei pudotettu).
+    paketti: sailytetyn tar-tiedoston polku, tai None, jos tallennus ei onnistunut (tiedostot on silloin poistettu)."""
     if not ohitetut:
         return ""
     rivit = [f"- `{polku}`: {syy}" for polku, syy in ohitetut[:DOCS_MAX_TIEDOSTOJA]]
     if len(ohitetut) > DOCS_MAX_TIEDOSTOJA:
         rivit.append(f"- ... ja {len(ohitetut) - DOCS_MAX_TIEDOSTOJA} muuta")
+    if paketti:
+        kohtalo = (f"Naita ei kopioitu docs-repoon. Koko docs-ulos/ on tallessa: `{paketti}` "
+                   f"({DOCS_SAILYTYS_MAX} viimeisinta pakettia sailytetaan). Pura se tyhjaan kansioon kayttajana claudejono (tar -xf).")
+    else:
+        kohtalo = "Naita ei kopioitu docs-repoon, ja ne poistettiin."
     return ("## Huom: docs-ulos/ ohitti tiedostoja (ajuri)\n"
-            "Naita ei kopioitu docs-repoon, ja ne poistettiin. Tila on siksi KESKEN, vaikka agentti raportoi valmiin. "
+            f"{kohtalo} Tila on siksi KESKEN, vaikka agentti raportoi valmiin. "
             "Koodi kuuluu PR:ksi koodirepoon (claudejono-pr).\n" + "\n".join(rivit) + "\n\n")
 
 
@@ -2344,7 +2410,11 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
             tila_nimi = "KESKEN" if ok and m.reitti == "claude" and (not on_todennettu(teksti) or ilmoittaa_kesken(teksti)) else ("VALMIS" if ok else "EPAONNISTUI")
             ohitetut = []
             hylatyt_docs = []
-            docs = poimi_docs_ulos(cwd, repo, env, ohitetut=ohitetut, hylatyt=hylatyt_docs) if m.reitti == "claude" else []
+            paketit = []   # sailytetyn paketin polku, jos docs-ulos/:sta putosi jotain ja tallennus onnistui
+
+            def sailyta(virta):
+                paketit.append(sailyta_docs_ulos(tila, t.name, virta, env.get("CLAUDEJONO_KAYTTAJA", "")))
+            docs = poimi_docs_ulos(cwd, repo, env, ohitetut=ohitetut, hylatyt=hylatyt_docs, sailyta=sailyta) if m.reitti == "claude" else []
             if hylatyt_docs:
                 taydennys += " (virheloki hyl\u00e4tty: " + "; ".join(syy for _, syy in hylatyt_docs)[:300] + ")"
             vieraat = vieraat_docs_ulos(teksti, cwd, kaistan_tyohak(tyohak, 1)) if m.reitti == "claude" and ok else []
@@ -2352,7 +2422,7 @@ def aja(repo, tyohak, env=None, suorita=subprocess.run, laheta=None, kaista=1, l
                 tila_nimi = "KESKEN"   # tiedosto jai toisen kaistan kansioon; agentin oma KESKEN-syy voittaa (viimeinen rivi)
             if ohitetut and tila_nimi == "VALMIS":
                 tila_nimi = "KESKEN"   # osa tyosta jai docs-repon ulkopuolelle; ei vaaraa valmista
-            polku = kirjoita_tulos(repo, t.name, ok, docs_ohitus_huom(ohitetut) + vieras_kaista_huom(vieraat) + teksti,
+            polku = kirjoita_tulos(repo, t.name, ok, docs_ohitus_huom(ohitetut, paketit[0] if paketit else None) + vieras_kaista_huom(vieraat) + teksti,
                                    tila=tila_nimi, malli=m.tunniste)
             pushattu = julkaise(repo, [polku] + docs)
             aivo_arvio.kirjaa_tulos(tila, t.name, tila_nimi)   # lopputulos Aivon arvion viereen (osumat-vertailu); ei esta ajoa
