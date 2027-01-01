@@ -6,6 +6,9 @@ kopion ja julkaisee tiedoston samalla polulla kuin Telegram-kopion: ei uutta tun
 Tiedostoon paatyy VAIN: datapaiva, rivimaarat, kaksi kylla/ei-tietoa ja kopion aika. Ehdotuksen, hylkayssyyn ja mallin nimen
 tekstia ei haeta kannasta lainkaan (kyselyt palauttavat vain lukuja), ja paivat jasennetaan ennen tulostusta.
 
+Null-ehdotus ei aina ole vika (A1453): jos taulun paatos_syy mukaan datapaivan syy on kriitikko_hylkasi tai en_tieda,
+LLM-ajo onnistui eika ratkaisua vain syntynyt. Syysta haetaan vain kylla/ei-tieto. Nolla LLM-kutsua on aina vika.
+
 Sisalto riippuu vain datasta, ei ajohetkesta: enintaan yksi commit datakopiota kohti. Siksi tiedosto ei voi itse huomata,
 etta kopiointi on pysahtynyt; tilarivi kertoo, mihin asti se on voimassa (kopion aika + VOIMASSA_H).
 Vain stdlib.
@@ -26,6 +29,8 @@ DATA_IKA_MAX = 2
 VOIMASSA_H = 30            # kopio tehdaan kerran vuorokaudessa; 6 h varaa
 LUKUYRITYKSIA = 3
 _PAIVA_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+# Kauppatiimin paiva.py: SYY_KRIITIKKO_HYLKASI ja SYY_EN_TIEDA.
+NULL_OK_SYYT = ("kriitikko_hylkasi", "en_tieda")
 
 
 def lue_kopioaika(hak):
@@ -38,6 +43,15 @@ def lue_kopioaika(hak):
         return aika
     except (OSError, ValueError, OverflowError):
         return None
+
+
+def _syy_sallii_nullin(c, paiva):
+    """True vain, jos paivan kirjattu syy on NULL_OK_SYYT. Vanhassa kannassa taulu puuttuu: null pysyy vikana."""
+    try:
+        return c.execute("SELECT COUNT(*) FROM paatos_syy WHERE paiva=? AND syy IN (?, ?)",
+                         (paiva, *NULL_OK_SYYT)).fetchone()[0] > 0
+    except sqlite3.Error:
+        return False
 
 
 def lue_salkku(polku):
@@ -55,8 +69,10 @@ def lue_salkku(polku):
             paatokset, tyhja, hylatty = c.execute(
                 "SELECT COUNT(*), COALESCE(MAX(ehdotus IS NULL OR LOWER(TRIM(ehdotus)) IN ('', 'null')), 0), "
                 "COALESCE(MAX(COALESCE(hylatty, '') <> ''), 0) FROM paatokset WHERE paiva=?", (paiva,)).fetchone()
+            syy_ok = _syy_sallii_nullin(c, paiva)
         return {"paiva": date.fromisoformat(paiva), "kutsut": kutsut, "paatokset": paatokset,
-                "null": bool(tyhja), "hylatty": bool(hylatty)}
+                "null": bool(tyhja), "hylatty": bool(hylatty),
+                "syy_ok": syy_ok}
     except (sqlite3.Error, OSError, ValueError) as virhe:
         return {"virhe": f"kantaa ei voi lukea ({type(virhe).__name__})"}
 
@@ -90,7 +106,7 @@ def viat(aika, salkut):
             loydot.append(f"{nimi}: ei yht\u00e4\u00e4n LLM-kutsua")
         if d["paatokset"] == 0:
             loydot.append(f"{nimi}: p\u00e4\u00e4t\u00f6s puuttuu")
-        elif d["null"]:
+        elif d["null"] and not d["syy_ok"]:
             loydot.append(f"{nimi}: ehdotus on null")
     return loydot
 
@@ -124,7 +140,10 @@ def renderoi(aika, salkut):
             osat.append(f"| {nimi} | {_pvm(d['paiva'])} | {d['kutsut']} | {d['paatokset']} | {liput[0]} | {liput[1]} |")
     osat += ["", "Ajuri kirjoittaa t\u00e4m\u00e4n aamun datakopiosta, kun sis\u00e4lt\u00f6 muuttuu. "
              "Jos voimassaoloaika on ohi, kopiointi tai jono on pys\u00e4htynyt: tulkitse tila viaksi. "
-             f"Terveess\u00e4 kopiossa datap\u00e4iv\u00e4 on {DATA_IKA_MAX} p\u00e4iv\u00e4\u00e4 kopion p\u00e4iv\u00e4\u00e4 vanhempi."]
+             f"Terveess\u00e4 kopiossa datap\u00e4iv\u00e4 on {DATA_IKA_MAX} p\u00e4iv\u00e4\u00e4 kopion p\u00e4iv\u00e4\u00e4 vanhempi. "
+             "Null-ehdotus ei ole vika, jos p\u00e4iv\u00e4n kirjattu syy on kriitikko_hylkasi tai en_tieda: LLM-ajo onnistui, "
+             "mutta ehdotusta ei synny. Muulla syyll\u00e4 tai ilman syyt\u00e4 null on vika. Null-p\u00e4iv\u00e4n\u00e4 my\u00f6s \"P\u00e4\u00e4t\u00f6s hyl\u00e4tty\" on yleens\u00e4 kyll\u00e4, "
+             "koska kauppakoodi kirjaa puuttuvan ehdotuksen hyl\u00e4tyksi. Nolla LLM-kutsua on aina vika."]
     return "\n".join(osat) + "\n"
 
 
