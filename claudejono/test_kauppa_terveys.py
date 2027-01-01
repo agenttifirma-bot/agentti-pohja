@@ -153,6 +153,61 @@ class Terveys(unittest.TestCase):
             self.assertEqual(kt.main([]), 2)
 
 
+class NullSyy(unittest.TestCase):
+    """A1453: null-ehdotus ei ole vika, kun paivan syy on kriitikko_hylkasi tai en_tieda."""
+    SKEEMA = "CREATE TABLE paatos_syy (paiva TEXT PRIMARY KEY, syy TEXT NOT NULL)"   # sama kuin kauppatiimin paiva.py
+    setUp, md, assertVika = Terveys.setUp, Terveys.md, Terveys.assertVika
+
+    def kanta(self, syyt, kutsut=("2026-12-29",) * 2, skeema=SKEEMA):
+        """syyt = [(paiva, syy), ...]; skeema None = vanha kanta ilman taulua."""
+        for s in kt.SALKUT:
+            luo_kanta(self.hak, s, [("2026-12-29", "null", "ehdotus ei ole sanakirja")], kutsut)
+            if skeema:
+                with closing(sqlite3.connect(self.hak / f"salkku_{s}.db")) as c, c:
+                    c.execute(skeema)
+                    if skeema == self.SKEEMA:
+                        c.executemany("INSERT INTO paatos_syy VALUES (?,?)", syyt)
+
+    def test_sallittu_syy_on_ok(self):
+        for syy in ("kriitikko_hylkasi", "en_tieda"):
+            with self.subTest(syy=syy):
+                self.kanta([("2026-12-29", syy)])
+                md = self.md()
+                self.assertTrue(md.startswith("TILA: OK"), md)
+                for s in kt.SALKUT:
+                    self.assertIn(f"| {s} | 29.12.2026 | 2 | 1 | kyll\u00e4 | kyll\u00e4 |", md)
+
+    def test_muu_tai_puuttuva_syy_on_vika(self):
+        tapaukset = {"llm_virhe": [("2026-12-29", "llm_virhe")], "vastausvirhe": [("2026-12-29", "vastausvirhe")],
+                     "tyhja": [("2026-12-29", "")], "ei rivia": [], "toinen paiva": [("2026-12-28", "en_tieda")]}
+        for nimi, syyt in tapaukset.items():
+            with self.subTest(nimi):
+                self.kanta(syyt)
+                self.assertVika("flash: ehdotus on null", "pro: ehdotus on null")
+
+    def test_salkut_arvioidaan_erikseen(self):
+        self.kanta([("2026-12-29", "en_tieda")])
+        with closing(sqlite3.connect(self.hak / "salkku_pro.db")) as c, c:
+            c.execute("UPDATE paatos_syy SET syy='llm_virhe'")
+        self.assertVika("pro: ehdotus on null")
+
+    def test_vanha_tai_vaara_skeema_ei_ole_lukuvirhe(self):
+        for skeema in (None, "CREATE TABLE paatos_syy (vaara_sarake TEXT)"):
+            with self.subTest(skeema=skeema):
+                self.kanta([], skeema=skeema)
+                self.assertVika("flash: ehdotus on null", "pro: ehdotus on null")
+
+    def test_nolla_kutsua_on_vika_sallitullakin_syylla(self):
+        for syy in ("kriitikko_hylkasi", "en_tieda"):
+            with self.subTest(syy=syy):
+                self.kanta([("2026-12-29", syy)], kutsut=())
+                self.assertVika("flash: ei yht\u00e4\u00e4n LLM-kutsua", "pro: ei yht\u00e4\u00e4n LLM-kutsua")
+
+    def test_syyn_teksti_ei_vuoda(self):
+        self.kanta([("2026-12-29", VUOTO + "-syy")])
+        self.assertNotIn(VUOTO, self.assertVika("flash: ehdotus on null", "pro: ehdotus on null"))
+
+
 class Vienti(Pohja):
     def setUp(self):
         super().setUp()

@@ -1,0 +1,1 @@
+- claude-jono: kauppatiimin terveystiedosto ei enää merkitse null-ehdotusta viaksi, kun päivän syy on `kriitikko_hylkasi` tai `en_tieda`, koska LLM-ajo on silloin onnistunut (A1453). Nolla LLM-kutsua on yhä vika.
