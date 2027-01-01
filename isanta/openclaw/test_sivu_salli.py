@@ -68,6 +68,16 @@ class SivuSalli(unittest.TestCase):
             r = self.aja("https://example.org/a-b_c~d?e=f&g=%20#h", "1", lokaali=lokaali)
             self.assertEqual(r.returncode, 0, (lokaali, r.stderr))
 
+    def test_tr_virhe_hylkaa_osoitteen(self):
+        # Jos merkkitarkistuksen tr epaonnistuu, osoitetta ei saa hyvaksya (fail closed).
+        tr = os.path.join(self.koe, "bin", "tr")
+        with open(tr, "w", encoding="ascii") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(tr, 0o755)
+        r = self.aja("https://example.org/", "1")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.kansio, "sivu-sallitut")))
+
     def test_huonot_syotteet(self):
         for arg in (["http://example.org/"], [], ["https://a b/"], ["https://example.org/", "0"], ["https://example.org/", "x"]):
             self.assertEqual(self.aja(*arg).returncode, 2, arg)
