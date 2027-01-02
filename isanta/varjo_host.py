@@ -6,7 +6,7 @@ forced-commandiksi (command="/root/varjo-host.py",restrict ...). Komento tulee y
 SSH_ORIGINAL_COMMAND; kohde-CTID tulee komennon argumentista ja validoidaan tiukasti (asiakkaan
 syotetta, toisin kuin snapshot-kutsussa, jossa kohde tulee hostilta).
 
-Osa 1 (tama tiedosto): ydin ilman exec-verbia. exec lisataan osassa 2 (A1458: sallittu tiukoin ehdoin).
+Osa 1: ydin. Osa 2: exec tiukoin ehdoin (A1458). restore EI ole mukana (jaa pois pysyvasti).
 
 Sallitut komennot (SSH_ORIGINAL_COMMAND), kaikki vain Varjon pinon CTID:ille:
   status <ctid>                 -> vain luku: kontin status
@@ -18,6 +18,7 @@ Sallitut komennot (SSH_ORIGINAL_COMMAND), kaikki vain Varjon pinon CTID:ille:
   rollback <ctid> ennen-x       -> palautus snapshottiin (EI --start; start vaatii erikseen turvaportin)
   clone <lahde> <kohde>         -> uusi kontti: lahde pinossa, kohde luontialueella 230-249
   set <ctid> <kentta> <arvo>    -> vain {memory, cores}, arvo validoitu (EI onboot: ks. tarkastus A)
+  exec <ctid> <komento-nimi>    -> KIINTEA argv EXEC_KOMENNOT:sta; ei CT123/CT211 (D); ei vapaita argumentteja
 
 Ehdottomat rajat (rakenteellisesti):
 - CTID vain joukosta PINO (123,126,128,129,211) + LUONTIALUE (230-249). Muu hylataan.
@@ -25,9 +26,9 @@ Ehdottomat rajat (rakenteellisesti):
   ei yhtaan mp*/dev*/lxc.*/hookscript-rivia, unprivileged=1. Muuten hylkays, ei kaynnistysta.
 - set on SALLILISTA (ei kieltolista): vain memory/cores. Ei onboot/hookscript/rootfs/dev/mp/lxc/features/protection/unprivileged.
 - turvaportti hylkaa myos riskifeaturet (mount/fuse/keyctl/nesting). rollback karanteeni: ei-eristetty palautus -> onboot=0 pakotetaan.
-- restore ja exec eivat ole osassa 1. restore jaa pois pysyvasti (loisi kontin mielivaltaisella konfiguraatiolla).
-- Varjo EI voi muuttaa proxyn/eristyksen konfiguraatiota (A530): CT123/CT211 saavat saman rajatun verbijoukon;
-  proxyn sallittu-listan muokkaus ei ole mahdollista, koska exec puuttuu osasta 1 eika setilla voi muokata tiedostoja.
+- restore ei ole mukana; jaa pois pysyvasti (loisi kontin mielivaltaisella konfiguraatiolla).
+- exec (osa 2) vain kiinteilla argumentittomilla komennoilla, ei koskaan CT123/CT211 (tarkastus D, A530):
+  Varjo ei voi nain muuttaa proxyn sallittu-listaa eika eristysta. setilla ei voi muokata tiedostoja.
 - DoS: snapshot-maara ja paivaotot rajattu, uusien konttien maara luontialueella rajattu, thin pool fail-closed.
 - Wrapper, authorized_keys, allowlist ja loki ovat host-only root:root; CT126 unprivileged -> ei kontista kirjoitettavissa.
 """
@@ -54,6 +55,20 @@ TUOTANTOSILTA = "vmbr0"
 SET_SALLITUT = {"memory", "cores"}
 # features-avaimet, jotka turvaportti hylkaa unprivileged-kontissakin (pakopinta, tarkastus B).
 FEATURES_KIELLETYT = ("mount=", "fuse=1", "keyctl=1", "nesting=1")
+
+# --- exec (osa 2, A1458: sallittu tiukoin ehdoin; tarkastus D) ---
+# exec EI koskaan CT123 (haku) eika CT211 (proxy): ne ovat eristyksen toteutus (A530).
+EXEC_ESTO_CTID = {123, 211}
+# Per-komento KIINTEA argv (ei vapaita argumentteja, ei --lapivientia, ei shellia). Vain nama nimet sallittu.
+# Aluksi vain vaarattomat, argumentittomat diagnostiikkakomennot. Kohteen ottavat komennot (skannerit)
+# vaativat kohde-salli-sidonnan (A1447/A1448) ja lisataan erikseen myohemmin, eivat tassa.
+EXEC_KOMENNOT = {
+    "failed": ["systemctl", "--failed", "--no-legend", "--no-pager"],
+    "uptime": ["uptime"],
+    "levy": ["df", "-h"],
+    "muisti": ["free", "-m"],
+}
+EXEC_NIMI_RE = re.compile(r"^[a-z]+$")
 LEVY_RAJA = 80                       # thin pool data/metadata enintaan %
 MAX_SNAPSHOTIA = 20
 MAX_PAIVASSA = 10
@@ -129,6 +144,15 @@ def jasenna(komento):
         if not (1 <= int(arvo) <= raja):
             raise Virhe("%s sallittu valilla 1-%d" % (kentta, raja))
         return ("set", {"ctid": ctid, "kentta": kentta, "arvo": arvo})
+    if verbi == "exec":
+        if len(osat) != 3 or not EXEC_NIMI_RE.match(osat[2]):
+            raise Virhe("kaytto: exec <ctid> <komento-nimi>")
+        ctid = validoi_ctid(osat[1])
+        if ctid in EXEC_ESTO_CTID:
+            raise Virhe("exec ei sallittu konttiin %d (eristyksen toteutus)" % ctid)
+        if osat[2] not in EXEC_KOMENNOT:
+            raise Virhe("exec sallii vain: %s" % ", ".join(sorted(EXEC_KOMENNOT)))
+        return ("exec", {"ctid": ctid, "nimi": osat[2]})
     raise Virhe("tuntematon verbi: %s" % verbi)
 
 
@@ -268,6 +292,10 @@ def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
     if verbi == "set":
         _pct(suorita, "set", str(a["ctid"]), "--%s" % a["kentta"], a["arvo"])
         return {"ok": True, "set": a["kentta"]}
+    if verbi == "exec":
+        # Kiintea argv EXEC_KOMENNOT:sta, ei Varjon argumentteja. pct exec <ctid> -- <argv>.
+        _pct(suorita, "exec", str(a["ctid"]), "--", *EXEC_KOMENNOT[a["nimi"]])
+        return {"ok": True, "exec": a["nimi"], "ctid": a["ctid"]}
     if verbi == "clone":
         if _olemassa(suorita, a["kohde"]):
             raise Virhe("kohde-CTID %d on jo olemassa" % a["kohde"])

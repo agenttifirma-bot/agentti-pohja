@@ -88,7 +88,28 @@ class TestJasenna(unittest.TestCase):
                 vh.jasenna(huono)
 
     def test_tuntematon_verbi(self):
-        for huono in ("", "exec 126 ls", "restore 126 arkisto", "destroy 126", "pct start 126"):
+        for huono in ("", "restore 126 arkisto", "destroy 126", "pct start 126"):
+            with self.assertRaises(vh.Virhe):
+                vh.jasenna(huono)
+
+    def test_exec_sallitut(self):
+        for nimi in vh.EXEC_KOMENNOT:
+            verbi, a = vh.jasenna("exec 126 %s" % nimi)
+            self.assertEqual((verbi, a["ctid"], a["nimi"]), ("exec", 126, nimi))
+        verbi, a = vh.jasenna("exec 230 failed")
+        self.assertEqual(a["ctid"], 230)
+
+    def test_exec_hylatyt(self):
+        for huono in (
+            "exec 123 failed",      # D: haku-kontti kielletty
+            "exec 211 failed",      # D: proxy kielletty
+            "exec 126 ls",          # tuntematon komento-nimi
+            "exec 126 failed foo",  # vapaa argumentti
+            "exec 126 rm",          # ei sallittu
+            "exec 119 failed",      # ei pinossa
+            "exec 126",             # puuttuu nimi
+            "exec 126 --",          # lapivienti
+        ):
             with self.assertRaises(vh.Virhe):
                 vh.jasenna(huono)
 
@@ -215,6 +236,17 @@ class TestAja(unittest.TestCase):
         with self.assertRaises(vh.RajaVirhe):
             vh.aja("snapshot-create 126 ennen-uusi", suorita=run, loki="/tmp/ei-ole.log")
         self.assertFalse(any(k[:2] == ["pct", "snapshot"] for k in run.kutsut))
+
+    def test_exec_ajaa_kiintean_argvn(self):
+        run = FakeRun({"pct exec 128 -- systemctl": FakeRun.Tulos(0, "")})
+        vh.aja("exec 128 failed", suorita=run, loki="/tmp/ei-ole.log")
+        self.assertIn(["pct", "exec", "128", "--", "systemctl", "--failed", "--no-legend", "--no-pager"], run.kutsut)
+
+    def test_exec_ei_kohdistu_proxyyn(self):
+        run = FakeRun({})
+        with self.assertRaises(vh.Virhe):
+            vh.aja("exec 211 failed", suorita=run, loki="/tmp/ei-ole.log")
+        self.assertFalse(any(k[:2] == ["pct", "exec"] for k in run.kutsut))
 
     def test_clone_max_kontteja_luontialueella(self):
         # 230 vapaa (kohde), 231-249 olemassa -> 19 >= raja 10
