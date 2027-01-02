@@ -121,6 +121,60 @@ class Varastoraja(unittest.TestCase):
         self.assertIn("Kayttaja-rivi", kysynta.tarkista(self.repo, "x-y", "# T\nTavoite: yllapito\n", TANAAN))
 
 
+class SamaAihe(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+
+    def varoitus(self, nimi, eran_nimet=()):
+        return kysynta.samanaiheinen(nimi, kysynta.avoimet_nimet(self.repo), eran_nimet)
+
+    def tee_tulos(self, nimi):
+        hak = self.repo / "claude-jono" / "tulokset"
+        hak.mkdir(parents=True, exist_ok=True)
+        (hak / nimi).write_text("tehty\n", encoding="utf-8")
+
+    def test_avoin_samanaiheinen_tunnistetaan_myos_toisen_kirjoittamana(self):
+        for tiedosto in ("2026-12-28-02-kauppa-terveys-null-saanto.md", "2026-12-28-02-auto-kauppa-terveys-null-saanto.md"):
+            with self.subTest(tiedosto):
+                self.repo = Path(tempfile.mkdtemp())
+                tee_tehtavat(self.repo, [tiedosto])
+                self.assertEqual(self.varoitus("kauppa-terveys-uusinta"), f"sama aihe on jo avoinna: {tiedosto}")
+
+    def test_tehty_ei_osu(self):
+        nimi = "2026-12-28-02-kauppa-terveys-null-saanto.md"
+        tee_tehtavat(self.repo, [nimi])
+        self.tee_tulos(nimi)
+        self.assertIsNone(self.varoitus("kauppa-terveys-uusinta"))
+
+    def test_eri_numero_ei_osu(self):
+        tee_tehtavat(self.repo, ["2026-12-28-02-auto-aanikirja-60-faktan-tarkastus.md", "2026-12-28-03-auto-koulu-matka-m35-tarkastus.md"])
+        self.assertIsNone(self.varoitus("aanikirja-61-faktan-tarkastus"))
+        self.assertIsNone(self.varoitus("aanikirja-faktan-tarkastus"))
+        self.assertIsNone(self.varoitus("koulu-matka-m36-tarkastus"))
+        self.assertIsNotNone(self.varoitus("aanikirja-60-tarkastus"))
+
+    def test_pr_korjaus_ei_osu_kumpaankaan_suuntaan(self):
+        tee_tehtavat(self.repo, ["2026-12-28-02-auto-pr-650-abc1234.md", "2026-12-28-03-pr-650-kauppa-terveys.md"])
+        self.assertIsNone(self.varoitus("pr-650-def5678"))
+        self.assertEqual(kysynta.sama_aihe("kauppa-terveys-650", ["pr-650-kauppa-terveys"]), "pr-650-kauppa-terveys")
+        self.assertIsNone(kysynta.sama_aihe("pr-650-def5678", ["auto-pr-650-abc1234"]))
+
+    def test_yksi_yhteinen_sana_tai_taytesanat_eivat_riita(self):
+        tee_tehtavat(self.repo, ["2026-12-28-02-auto-kauppa-raportti-uusinta-korjaus.md"])
+        self.assertIsNone(self.varoitus("kauppa-terveys-uusinta-korjaus"))
+
+    def test_saman_kierroksen_ehdotus_tunnistetaan(self):
+        self.assertEqual(self.varoitus("kauppa-terveys-uusinta", ["kauppa-terveys-null"]),
+                         "sama aihe on jo talla kierroksella: kauppa-terveys-null")
+
+    def test_tiiviste_ohitetaan_mutta_sana_ja_paivays_eivat(self):
+        self.assertEqual(kysynta.nimen_osat("auto-tila-abc1234-koodit-v2"), (frozenset({"tila", "koodit"}), frozenset({2})))
+        self.assertEqual(kysynta.nimen_osat("tila-20261228"), (frozenset({"tila"}), frozenset({20261228})))
+
+    def test_puuttuva_jono(self):
+        self.assertEqual(kysynta.avoimet_nimet(self.repo), {})
+
+
 class Suunnittelussa(Pohja):
     """Kytkenta ajuriin: portti koskee vain ALKAA-paivan jalkeisia kierroksia ja kirjaa pudotuksen."""
     NYT = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
@@ -139,6 +193,18 @@ class Suunnittelussa(Pohja):
         self.assertIn("auto-b.md", v)
         self.assertNotIn("auto-a.md", v)
         self.assertIn("'a': kysyntaportti: Kayttaja-rivi puuttuu", virhe)
+
+    def test_samanaiheinen_varoittaa_mutta_ei_pudota(self):
+        tee_tehtavat(self.repo, ["2026-12-28-01-kauppa-terveys-null-saanto.md"])
+        v, virhe = self.aja_suunnittelu({"tehtavat": [{"nimi": "kauppa-terveys-uusinta", "sisalto": OK},
+                                                      {"nimi": "tila-koodit-erittely", "sisalto": OK + "a\n"},
+                                                      {"nimi": "tila-koodit-raportti", "sisalto": OK + "b\n"}], "tonylle": ""})
+        self.assertIn("auto-kauppa-terveys-uusinta.md", v)
+        self.assertIn("varoittaa ehdotuksesta 'kauppa-terveys-uusinta' (ei hylatty): kysyntaportti: "
+                      "sama aihe on jo avoinna: 2026-12-28-01-kauppa-terveys-null-saanto.md", virhe)
+        self.assertIn("sama aihe on jo talla kierroksella: tila-koodit-erittely", virhe)
+        self.assertEqual(virhe.count("varoittaa"), 2)
+        self.assertNotIn("pudotti ehdotuksen 'kauppa-terveys-uusinta'", virhe)
 
     def test_ennen_alkupaivaa_portti_ei_koske(self):
         v, virhe = self.aja_suunnittelu({"tehtavat": [{"nimi": "a", "sisalto": "# A\nTavoite: yllapito"}], "tonylle": ""},

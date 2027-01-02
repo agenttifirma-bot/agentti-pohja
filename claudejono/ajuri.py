@@ -1587,6 +1587,12 @@ def kirjaa_pudotus(nimi, syy):
     print(f"claude-jono: suunnittelu pudotti ehdotuksen '{n}': {syy}", file=sys.stderr, flush=True)
 
 
+def kirjaa_varoitus(nimi, syy):
+    """Lokirivi ehdotuksesta, joka menee jonoon varoituksesta huolimatta. Nimi ja syy siistitaan kuten kirjaa_pudotus."""
+    n, s = ("".join(c if 32 <= ord(c) < 127 else "?" for c in str(x))[:pituus] for x, pituus in ((nimi, 80), (syy, 200)))
+    print(f"claude-jono: suunnittelu varoittaa ehdotuksesta '{n}' (ei hylatty): {s}", file=sys.stderr, flush=True)
+
+
 def jasenna_suunnitelma(teksti):
     """Mallin loppuvastauksesta JSON-olio {"tehtavat": [{"nimi", "sisalto"}], "tonylle": "..."}. Virheellinen -> None."""
     try:
@@ -1999,12 +2005,16 @@ def suunnittele(repo, tyohak, env, suorita, laheta=None, nyt=None, kaista=1, hae
         # Kysyntaportti: nimetty kayttaja ja kayttopaiva, varastoraja aiheittain (claudejono/kysynta.py).
         if kysynta.voimassa(pvm):
             lapi, eran_aiheet = [], {}
+            avoimet = kysynta.avoimet_nimet(repo)
             for t in hyvaksytyt:
                 syy = kysynta.tarkista(repo, t["nimi"], t.get("sisalto", ""), nyt.date(), eran_aiheet)
                 if syy:
                     kirjaa_pudotus(t["nimi"], f"kysyntaportti: {syy}")
                     continue
                 eran_aiheet[kysynta.aihe(t["nimi"])] = eran_aiheet.get(kysynta.aihe(t["nimi"]), 0) + 1
+                varoitus = kysynta.samanaiheinen(t["nimi"], avoimet, [x["nimi"] for x in lapi])
+                if varoitus:   # vain loki: joulukuun 2026 jonossa kaikki osumat olivat aiheellista tyota
+                    kirjaa_varoitus(t["nimi"], f"kysyntaportti: {varoitus}")
                 lapi.append(t)
             hyvaksytyt = lapi
         uudet, _hylatyt = suodata_uudet(repo, hyvaksytyt, PORTTI)

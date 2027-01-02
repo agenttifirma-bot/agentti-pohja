@@ -1,0 +1,1 @@
+- claudejono: itsesuunnittelu kirjaa lokiin varoituksen, kun ehdotuksen aihe on jo avoinna jonossa eri nimellä (vähintään kaksi yhteistä ydinsanaa ja samat numerot). Ehdotusta ei hylätä, koska joulukuun 2026 jonossa kaikki 18 osumaa olivat aiheellista työtä.
