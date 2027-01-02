@@ -1,0 +1,2 @@
+### Lisatty
+- `isanta/asenna-varjo-host.sh`: asentaa Varjon host-dispatcherin (varjo_host.py) isannalle (Vaihe A osa 3, A1457/A1458). Malli: asenna.sh. Vie dispatcherin CT115:n kloonista root:root 0700, luo CT126:n SSH-avaimen ja kytkee sen isannan authorized_keysiin forced-commandiksi (from=CT126-IP, restrict). Sisaanrakennettu sivuvaikutukseton estotesti: kielletyt komennot (CTID pinon ulkopuolelta, exec CT123/CT211, set onboot, clone pinoon, tuntematon verbi) hylataan ennen yhtaan pct-kutsua. C-loydos (siltojen uplink-vapaus) todennetaan erikseen ennen kayttoa.
