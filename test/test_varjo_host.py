@@ -29,7 +29,7 @@ class FakeRun:
         return self.Tulos(0, "", "")
 
 
-ERISTETTY = "arch: amd64\nhostname: testi\nnet0: name=eth0,bridge=vmbr8,hwaddr=AA,ip=10.0.0.9/24\nunprivileged: 1\nrootfs: konttilevy:vm-230-disk-0,size=8G\n"
+ERISTETTY = "arch: amd64\nhostname: testi\nnet0: name=eth0,bridge=vmbr8,hwaddr=AA,ip=dhcp\nunprivileged: 1\nrootfs: konttilevy:vm-230-disk-0,size=8G\n"
 LVS_OK = "vm-126-disk-0,konttilevy,Vwi-aotz--,konttilevy,10.00,5.00\nkonttilevy,konttilevy,twi-aotz--,,10.00,5.00\n"
 
 
@@ -124,7 +124,7 @@ class TestTurvaportti(unittest.TestCase):
 
     def test_hylkaa_gateway(self):
         with self.assertRaises(vh.PorttiVirhe):
-            vh.turvaportti("net0: name=eth0,bridge=vmbr8,gw=10.0.0.1\nunprivileged: 1\n")
+            vh.turvaportti("net0: name=eth0,bridge=vmbr8,gw=oletus\nunprivileged: 1\n")
 
     def test_hylkaa_tuntematon_silta(self):
         with self.assertRaises(vh.PorttiVirhe):
@@ -144,7 +144,7 @@ class TestTurvaportti(unittest.TestCase):
 
     def test_hylkaa_gw6(self):
         with self.assertRaises(vh.PorttiVirhe):
-            vh.turvaportti("net0: name=eth0,bridge=vmbr8,gw6=fe80::1\nunprivileged: 1\n")
+            vh.turvaportti("net0: name=eth0,bridge=vmbr8,gw6=oletus\nunprivileged: 1\n")
 
     def test_hylkaa_riskifeature(self):
         for f in ("features: nesting=1", "features: keyctl=1,fuse=1", "features: mount=nfs"):
