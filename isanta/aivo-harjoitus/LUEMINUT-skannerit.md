@@ -2,7 +2,12 @@
 
 Kirjoita jokaisessa komennossa merkinnän `<isannan-osoite>` tilalle (kulmasulkeet mukaan lukien) Proxmox-isännän oma osoite; sitä ei kirjata tähän, koska repo on julkinen.
 
-Asentaa nikto + sqlmap olemassa olevaan ajokonttiin CT128 (nmap+ffuf jo siellä).
+Asentaa tietoturvaskannereita olemassa olevaan ajokonttiin CT128 (nmap ja ffuf ovat siellä jo). Oletuslista on `sqlmap`.
+Paketit asennetaan yksi kerrallaan. Puuttuva paketti ei estä muiden asennusta, mutta ajo päättyy silloin virheeseen.
+
+Muut paketit annetaan `SKANNERIT`-ympäristömuuttujassa välilyönnillä erotettuina (ks. kohta 3).
+Nikto ei ole oletuslistalla: Debian 13:ssa se on vain `non-free`-osiossa, joten apt löytää sen vain, jos osio on kontin pakettilähteissä.
+
 Tarkastuksen tila näkyy PR:n #668 kommenteista. Aja komennot YKSITELLEN, lue tuloste ennen seuraavaa.
 
 ## Edellytykset
@@ -10,14 +15,14 @@ Tarkastuksen tila näkyy PR:n #668 kommenteista. Aja komennot YKSITELLEN, lue tu
 - /root/aivo-kontit/asetukset sisältää NIMIPALVELIN:n, JOKA ON SAMA kuin luo-ajoverkko.sh:n ajossa.
   (Jos eri, §1 pysäyttää ennen muutoksia — tarkoituksella.)
 
-## 1) Haku haarasta + sha256-varmistus (molemmat tiedostot samaan kansioon)
+## 1) Haku main-haarasta + sha256-varmistus (molemmat tiedostot samaan kansioon)
 ```powershell
-ssh root@<isannan-osoite> "set -e; d=/root/aivo-kontit/aivo-harjoitus; mkdir -p \$d; b=yo/lisaa-skannerit-ct128; for f in yhteiset.sh lisaa-skannerit.sh; do curl -fsSL \"https://raw.githubusercontent.com/tonyweckstrom1987/agentti-pohja/\$b/isanta/aivo-harjoitus/\$f\" -o \"\$d/\$f\"; done; sha256sum \$d/yhteiset.sh \$d/lisaa-skannerit.sh"
+ssh root@<isannan-osoite> "set -e; d=/root/aivo-kontit/aivo-harjoitus; mkdir -p \$d; b=main; for f in yhteiset.sh lisaa-skannerit.sh; do curl -fsSL \"https://raw.githubusercontent.com/tonyweckstrom1987/agentti-pohja/\$b/isanta/aivo-harjoitus/\$f\" -o \"\$d/\$f\"; done; sha256sum \$d/yhteiset.sh \$d/lisaa-skannerit.sh"
 ```
 Odotetut summat (jos EIVÄT täsmää, ÄLÄ jatka):
 ```
 df63720ec000a32de30601c9a9f06f00542f17769245702bf47c182dbf86a457  yhteiset.sh
-4312ade56933562a9c47cb6e8f49f35be6709e3baf36390bb35613ee96a0fce4  lisaa-skannerit.sh
+120e7f4ca33bca49f3ebc9fe3187f18f3cc40a61188a0b15fc841e1c75d01737  lisaa-skannerit.sh
 ```
 Lue halutessasi läpi: `ssh root@<isannan-osoite> "less /root/aivo-kontit/aivo-harjoitus/lisaa-skannerit.sh"`
 
@@ -25,18 +30,26 @@ Lue halutessasi läpi: `ssh root@<isannan-osoite> "less /root/aivo-kontit/aivo-h
 ```powershell
 ssh root@<isannan-osoite> "cd /root/aivo-kontit/aivo-harjoitus && bash lisaa-skannerit.sh --ajo 128 --kuiva"
 ```
-Odotettu: rivejä "KUIVA + ..." (snapshot ennen-skannerit-<aika>, nft add ... asennus, apt-get install ... nikto sqlmap, nft delete ... asennus), loppurivi "pct rollback 128 ennen-skannerit-<aika>". EI saa näkyä "+ pct" eikä "+ nft".
+Odotettu: rivejä "KUIVA + ..." (snapshot ennen-skannerit-<aika>, nft add ... asennus, apt-get install ... sqlmap, nft delete ... asennus), loppurivi "pct rollback 128 ennen-skannerit-<aika>". EI saa näkyä "+ pct" eikä "+ nft".
 
 ## 3) Varsinainen ajo (vasta kun kuiva näytti oikealta)
 ```powershell
 ssh root@<isannan-osoite> "cd /root/aivo-kontit/aivo-harjoitus && bash lisaa-skannerit.sh --ajo 128 --aja"
 ```
-Odotettu onnistuessa (keskeiset): "OK CT128 on olemassa" → "OK joukko asennus" → "OK taulu sallii nimipalvelimen ..." → "+ pct snapshot 128 ennen-skannerit-..." → apt-tulosteet → "OK asennusikkuna suljettu" → "OK ei tailscale/tor/wg/openvpn" → "OK ei internetia ikkunan sulkemisen jalkeen (...:443 estetty)" → "OK ei sudoa" → työkaluversiot (nmap, ffuf, nikto, sqlmap) + "OK nikto asennettu: ..." / "OK sqlmap asennettu: ..." → "== valmis: skannerit asennettu CT128, eristys palautettu."
+Odotettu onnistuessa (keskeiset): "OK CT128 on olemassa" → "OK joukko asennus" → "OK taulu sallii nimipalvelimen ..." → "+ pct snapshot 128 ennen-skannerit-..." → apt-tulosteet → "OK asennusikkuna suljettu" → "OK ei tailscale/tor/wg/openvpn" → "OK ei internetia ikkunan sulkemisen jalkeen (...:443 estetty)" → "OK ei sudoa" → asennettujen työkalujen versiot → "OK sqlmap asennettu: ..." → "Asentuneet paketit: sqlmap" → "Puuttuvat paketit: (ei yhtaan)" → "== valmis: skannerit asennettu CT128, eristys palautettu."
+
+Muiden pakettien asennus: lisää `SKANNERIT` komennon eteen, sekä kuiva-ajoon että varsinaiseen ajoon. Korvaa `paketti1 paketti2` Debianin pakettinimillä:
+```powershell
+ssh root@<isannan-osoite> "cd /root/aivo-kontit/aivo-harjoitus && SKANNERIT='paketti1 paketti2' bash lisaa-skannerit.sh --ajo 128 --kuiva"
+```
+
+Jos jokin paketti ei asennu, asennusvaiheessa näkyy "HUOM: paketin ... asennus epaonnistui (rc=100), jatketaan muihin". Sudon poisto, ikkunan sulkeminen ja eristystodennus ajetaan silti. Lopussa ovat rivit "Asentuneet paketit: ..." ja "Puuttuvat paketit: ...", ja viimeinen rivi on "VIRHE: CT128: asennus ei onnistunut tai sita ei todennettu: ...". Paluukoodi on 1.
 
 ## Jos tulosteessa on VIRHE (koskee myös lisaa-zap.sh:ta)
 OK-rivi tulostuu vain, kun tarkistus onnistui. Jokainen VIRHE lopettaa ajon nollasta poikkeavaan paluukoodiin.
 - "asennusikkunan poisto ei onnistunut": ikkuna on auki tai sen tilaa ei tiedetä. Skripti yrittää sulkea sen lopuksi vielä kerran. Jos viimeinen ikkunaa koskeva rivi ei ole "OK asennusikkuna ...", aja tulosteen "Sulje kasin" -komento isännällä. Muuten ikkuna sulkeutuu vasta aikarajalla (oletus 1 h).
 - "verkkokoe ei onnistunut" tai "ohjelmatarkistus ei onnistunut": eristystä ei ole todennettu. Selvitä syy tai peruuta.
+- "asennus ei onnistunut tai sita ei todennettu": luetellut paketit puuttuvat, mutta muut asentuivat ja eristys on todennettu. Tarkista paketin nimi. Peruutus ei ole välttämätön.
 - "internet auki ikkunan jalkeen" tai "kontissa ... on kielletty ohjelma": peruuta.
 
 "OK asennusikkuna ei ole auki (...)" on kunnossa: aikaraja ehti sulkea ikkunan ennen skriptiä.
@@ -54,7 +67,7 @@ ZAP ei ole Debianin paketti: isäntä hakee tarballin, tarkistaa sha256 ja työn
 
 1) Haku + sha256 (lisää lisaa-zap.sh samaan kansioon; yhteiset.sh on jo haettu yllä):
 ```powershell
-ssh root@<isannan-osoite> "set -e; d=/root/aivo-kontit/aivo-harjoitus; b=yo/lisaa-skannerit-ct128; curl -fsSL \"https://raw.githubusercontent.com/tonyweckstrom1987/agentti-pohja/\$b/isanta/aivo-harjoitus/lisaa-zap.sh\" -o \"\$d/lisaa-zap.sh\"; sha256sum \$d/lisaa-zap.sh"
+ssh root@<isannan-osoite> "set -e; d=/root/aivo-kontit/aivo-harjoitus; b=main; curl -fsSL \"https://raw.githubusercontent.com/tonyweckstrom1987/agentti-pohja/\$b/isanta/aivo-harjoitus/lisaa-zap.sh\" -o \"\$d/lisaa-zap.sh\"; sha256sum \$d/lisaa-zap.sh"
 ```
 Odotettu summa (jos ei täsmää, älä jatka):
 ```

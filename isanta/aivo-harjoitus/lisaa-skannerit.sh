@@ -8,7 +8,11 @@
 # Kaytto: bash lisaa-skannerit.sh [--asetukset TIEDOSTO] --ajo CT --kuiva|--aja
 # Asetukset (oletus $AIVO_KONTIT_DIR/asetukset): AJOSILTA AJO_IP NIMIPALVELIN INTERNET_TESTI.
 #   Valinnaiset: NFT_TAULU (aivo_ajoverkko), NFT_ASENNUS (asennus), SKANNERIT, IKKUNA (1h), SNAP.
-# SKANNERIT: Debianin apt-paketteja (oletus "nikto sqlmap"). HUOM: ZAP (OWASP ZAP) EI ole
+#   SKANNERIT annetaan ymparistomuuttujana: SKANNERIT="paketti1 paketti2" bash lisaa-skannerit.sh ...
+# SKANNERIT: Debianin apt-paketteja (oletus "sqlmap"). Paketit asennetaan yksi kerrallaan: puuttuva
+#   paketti ei esta muita, mutta ajo paattyy silloin virheeseen (rc 1), kun eristys on todennettu.
+#   nikto ei ole oletuksena: Debian 13:ssa se on vain non-free-osiossa, ei main-osiossa, joten apt ei
+#   loyda sita ilman pakettilahteiden muutosta. HUOM: ZAP (OWASP ZAP) EI ole
 #   Debianin paketti, joten sita ei asenneta tasta -> erillinen laajempi ikkuna + Java (ks. LUEMINUT).
 # Rajat: ei kayttaja- eika verkkomuutoksia, vain paketit. Edellyttaa: luo-ajoverkko.sh + luo-ajokontti.sh ajettu.
 #   Ajaa VAIN olemassa olevaan konttiin (tarkista_olemassa), ei luo uutta.
@@ -34,7 +38,7 @@ IP=${AJO_IP%/*}
 vaadi_osoite NIMIPALVELIN
 vaadi_osoite INTERNET_TESTI
 IKKUNA=${IKKUNA:-1h}
-SKANNERIT=${SKANNERIT:-nikto sqlmap}
+SKANNERIT=${SKANNERIT:-sqlmap}
 SNAP=${SNAP:-ennen-skannerit-$(date +%Y%m%d-%H%M%S)}
 
 aloita lisaa-skannerit
@@ -147,9 +151,17 @@ echo "== 4 asennusikkuna ($IKKUNA) ja skannerit: $SKANNERIT"
 IKKUNA_AUKI=1
 aja nft add element inet "$NFT_TAULU" "$NFT_ASENNUS" "{ $IP timeout $IKKUNA }"
 aja pct exec "$CT" -- env DEBIAN_FRONTEND=noninteractive apt-get update
-# shellcheck disable=SC2086  # SKANNERIT on tarkoituksella sanalista
-aja pct exec "$CT" -- env DEBIAN_FRONTEND=noninteractive \
-  apt-get install -y --no-install-recommends $SKANNERIT
+# Yksi kerrallaan: apt-get ei asenna mitaan, jos yksikin saman komennon paketeista puuttuu.
+EPAONNISTUI=""
+for p in $SKANNERIT; do
+  rc=0
+  aja pct exec "$CT" -- env DEBIAN_FRONTEND=noninteractive \
+    apt-get install -y --no-install-recommends "$p" || rc=$?
+  if [ "$rc" != 0 ]; then
+    EPAONNISTUI="$EPAONNISTUI $p"
+    huom "paketin $p asennus epaonnistui (rc=$rc), jatketaan muihin"
+  fi
+done
 aja pct exec "$CT" -- sh -c 'if dpkg -s sudo >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get purge -y sudo; fi'
 aja pct exec "$CT" -- apt-get clean
 sulje_ikkuna || virhe "asennusikkuna ei sulkeutunut"
@@ -169,14 +181,26 @@ if [ -z "$KUIVA" ]; then
     ffuf -V 2>/dev/null | head -n1 || true
     nikto -Version 2>/dev/null | sed -n "1,2p" || true
     sqlmap --version 2>/dev/null | head -n1 || true' || true
-  # Varmista etta jokainen pyydetty skanneri todella asentui; muuten kaadu (snapshot jaa peruutusta varten).
+  # Asentunut = apt-get onnistui ja dpkg vahvistaa asennuksen. Kaikki muu lasketaan puuttuvaksi.
+  ASENTUI=""; PUUTTUU=""
   for p in $SKANNERIT; do
-    TIEDOT=$(pct exec "$CT" -- dpkg -s "$p") || virhe "$p ei asentunut tai tarkistus ei onnistunut"
+    TIEDOT=$(pct exec "$CT" -- dpkg -s "$p" 2>/dev/null) || TIEDOT=""
     VERSIO=$(sed -n 's/^Version: //p' <<<"$TIEDOT")
-    [ -n "$VERSIO" ] || virhe "$p: versiota ei saatu, asennusta ei todennettu"
-    echo "OK $p asennettu: $VERSIO"
+    if [[ " $EPAONNISTUI " != *" $p "* ]] && [ -n "$VERSIO" ] && grep -q '^Status: .* ok installed$' <<<"$TIEDOT"; then
+      echo "OK $p asennettu: $VERSIO"
+      ASENTUI="$ASENTUI $p"
+    else
+      PUUTTUU="$PUUTTUU $p"
+    fi
   done
+  echo "Asentuneet paketit:${ASENTUI:- (ei yhtaan)}"
+  echo "Puuttuvat paketit:${PUUTTUU:- (ei yhtaan)}"
+  if [ -n "$PUUTTUU" ]; then
+    # Eristys on todennettu ylla, joten lopetus-funktion "eristysta ei valttamatta todennettu" ei pida paikkaansa.
+    SNAP_OTETTU=""
+    virhe "CT$CT: asennus ei onnistunut tai sita ei todennettu:$PUUTTUU. Eristys on todennettu. Peruutus tarvittaessa: pct rollback $CT $SNAP"
+  fi
 else
-  echo "KUIVA: tarkista_olemassa/lukko/config/nft, snapshot $SNAP, asennus ($SKANNERIT), eristystodennus ($INTERNET_TESTI:443 estetty), versiot nmap/ffuf/nikto/sqlmap"
+  echo "KUIVA: tarkista_olemassa/lukko/config/nft, snapshot $SNAP, asennus ($SKANNERIT), eristystodennus ($INTERNET_TESTI:443 estetty), versiot ja pakettien tila"
 fi
 echo "== valmis: skannerit asennettu CT$CT, eristys palautettu. Peruutus: pct rollback $CT $SNAP"

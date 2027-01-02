@@ -79,7 +79,8 @@ class TestLisaaSkannerit(unittest.TestCase):
             # Asennusikkuna avataan ja suljetaan, snapshot ennen, oletusskannerit, eristystodennus.
             self.assertIn("nft add element inet aivo_ajoverkko asennus", out)
             self.assertIn("nft delete element inet aivo_ajoverkko asennus", out)
-            self.assertIn("apt-get install -y --no-install-recommends nikto sqlmap", out)
+            self.assertIn("apt-get install -y --no-install-recommends sqlmap", out)
+            self.assertNotIn("nikto", out)
             self.assertIn("ennen-skannerit-", out)
             self.assertIn("203.0.113.200:443 estetty", out)
             self.assertIn("pct rollback 128 ennen-skannerit-", out)
@@ -93,6 +94,16 @@ class TestLisaaSkannerit(unittest.TestCase):
             for rivi in (r.stdout + r.stderr).splitlines():
                 self.assertFalse(rivi.startswith("+ pct") or rivi.startswith("+ nft"),
                                  f"kuivassa ajettiin oikea komento: {rivi}")
+
+    @unittest.skipUnless(LINUX, "vaatii bash/flock/tee")
+    def test_kuiva_paketit_yksitellen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(_ymparisto(tmp), SKANNERIT="nikto sqlmap")
+            r = _aja(["--asetukset", str(ESIMERKKI), "--ajo", "128", "--kuiva"], env=env)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
+            asennukset = [x.rsplit(" ", 1)[1] for x in out.splitlines() if "apt-get install" in x]
+            self.assertEqual(asennukset, ["nikto", "sqlmap"], out)
 
     def test_ei_kovakoodattua_osoitetta(self):
         # Osoitteet luetaan asetuksista, ei kovakoodata skriptiin.

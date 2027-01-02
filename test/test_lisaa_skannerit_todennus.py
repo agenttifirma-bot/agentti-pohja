@@ -4,6 +4,10 @@ Turvallisuus: valitsinta --aja ei anneta koskaan eika skripteja ajeta kokonaan. 
 osia (ikkunan sulkeminen + trap, asennusikkuna, todennus) ja ne ajetaan PATHilla, jossa pct ja nft
 ovat tynkia. Tynka-pct ajaa kontin komennon paikallisesti PATHilla, jossa on vain testin omat
 ohjelmat, ja kieltaytyy kaikesta, mika poistaisi tiedostoja. Osoitteet ovat RFC 5737 -osoitteita.
+
+Poikkeus: luokka KokoAjo ajaa lisaa-skannerit.sh:n muuttumattoman kopion alusta loppuun samoilla
+tyngilla. Valitsinta --aja ei anneta siellakaan: kopion vieressa on yhteiset.sh, joka lataa oikean
+tiedoston ja vaihtaa vain aloituksen (ei rootia) ja kontin asetustiedoston tarkistuksen.
 """
 import os
 import re
@@ -57,7 +61,7 @@ esac
 '''
 
 OHJELMAT = {
-    "dpkg": '[ "$2" = sudo ] && exit 1; echo "Version: 1.0"',
+    "dpkg": '[ "$2" = sudo ] && exit 1; echo "Status: install ok installed"; echo "Version: 1.0"',
     "apt-get": "exit 0",
     "java": 'echo "openjdk version \\"21\\"" >&2; echo "toinen rivi" >&2',
     # Oletus: paketti pudotetaan, eli timeout katkaisee kokeen koodilla 124.
@@ -115,7 +119,7 @@ class Todennus(unittest.TestCase):
         runko = [
             "set -euo pipefail", f'. "{KANSIO / "yhteiset.sh"}"',
             f"CT=124; IP={IP}; AJOSILTA=testisilta; INTERNET_TESTI={kohde}; IKKUNA=1h; SNAP=testi",
-            "SKANNERIT='nikto sqlmap'; JAVA_PAKETTI=default-jre-headless; ZAP_VERSIO=2.17.0; KUIVA=",
+            "SKANNERIT='nikto sqlmap'; JAVA_PAKETTI=default-jre-headless; ZAP_VERSIO=2.17.0; KUIVA=; EPAONNISTUI=",
             _vali(teksti, r"^aloita .*$", r'^echo "== 1 ').split("\n", 1)[1],  # ilman aloita-rivia
             *(palat[o]() if o in palat else o for o in osat),
         ]
@@ -266,11 +270,183 @@ class Todennus(unittest.TestCase):
             self.assertIn("OK asennusikkuna suljettu", out)
             self.assertIn("eristysta ei valttamatta todennettu", out)
 
+    def test_keskenerainen_paketti_ei_kelpaa(self):
+        # dpkg -s onnistuu ja antaa version myos paketille, jonka asennus jai kesken.
+        _ohjelma(self.kontti / "dpkg", '[ "$2" = sudo ] && exit 1; '
+                 'echo "Status: install ok half-configured"; echo "Version: 1.0"')
+        self.kaatuu(self.aja("lisaa-skannerit.sh", ["todennus"]), "OK nikto asennettu")
+
     # ---------- skriptien yhteinen osa ----------
     def test_tarkistusfunktiot_samat(self):
         osat = [_vali((KANSIO / s).read_text(encoding="utf-8"), r"^# -- tarkistusfunktiot", r"^# -- tarkistusfunktiot loppu")
                 for s in SKRIPTIT]
         self.assertEqual(osat[0], osat[1])
+
+
+# Kopion viereen: oikea kirjasto, josta vaihdetaan vain ne kohdat, jotka vaatisivat Proxmox-isannan.
+YHTEISET = r"""
+. "$OIKEA_YHTEISET"
+aloita() { KUIVA=""; echo "== $1 (testi)"; }
+tarkista_olemassa() { echo "OK CT$1 on olemassa (testi)"; }
+"""
+
+PCT_KOKO = r"""#!/bin/bash
+# tynka-pct koko ajoon: jokainen kutsu kirjataan, kontin komennot ajetaan tynkaohjelmilla
+echo "pct $*" >>"$KUTSUT"
+case "$1" in
+  config) printf 'unprivileged: 1\nonboot: 0\nnet0: name=eth0,bridge=testisilta,firewall=0\n'; exit 0 ;;
+  status) echo "status: running"; exit 0 ;;
+  listsnapshot|snapshot) exit 0 ;;
+  exec) ;;
+  *) echo "tynka: kielletty pct $1" >&2; exit 99 ;;
+esac
+shift 3
+PATH=$KONTTI_BIN exec "$@"
+"""
+
+NFT_KOKO = r"""#!/bin/bash
+# tynka-nft koko ajoon: kirjaa muutokset ja lisaa tauluun nimipalvelinsaannon
+[ "$1" = list ] || echo "nft $*" >>"$KUTSUT"
+[ "$1 $2" != "list table" ] || echo "ip daddr 198.51.100.53 udp dport 53 accept"
+exec "$(dirname "$0")/nft-perus" "$@"
+"""
+
+# Kuten oikea apt-get: jos yksikin komennon paketti puuttuu varastosta, mitaan ei asenneta (rc 100).
+APT = r"""#!/bin/bash
+case "$1" in
+  update) exit "${APT_UPDATE_RC:-0}" ;;
+  clean) exit 0 ;;
+  purge) : >"$ASENNETUT.sudo-poistettu"; exit 0 ;;
+  install) shift ;;
+  *) echo "tynka: kielletty apt-get $1" >&2; exit 99 ;;
+esac
+paketit=()
+for a in "$@"; do [[ $a == -* ]] || paketit+=("$a"); done
+for a in "${paketit[@]}"; do
+  if [[ " $VARASTO " != *" $a "* ]]; then echo "E: Unable to locate package $a" >&2; exit 100; fi
+done
+printf '%s\n' "${paketit[@]}" >>"$ASENNETUT"
+"""
+
+DPKG = r"""#!/bin/bash
+if [ "$2" = sudo ]; then [ ! -e "$ASENNETUT.sudo-poistettu" ]; exit; fi
+while read -r a; do
+  if [ "$a" = "$2" ]; then echo "Status: install ok installed"; echo "Version: 1.0"; exit 0; fi
+done <"$ASENNETUT"
+exit 1
+"""
+
+
+@unittest.skipUnless(LINUX, "vaatii Linuxin, bashin ja timeoutin")
+class KokoAjo(unittest.TestCase):
+    """lisaa-skannerit.sh alusta loppuun: yksi puuttuva paketti ei saa estaa muita."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin, self.kontti = self.tmp / "bin", self.tmp / "kontti"
+        self.joukko, self.kutsut, self.asennetut = (self.tmp / n for n in ("joukko", "kutsut", "asennetut"))
+        for tiedosto in (self.joukko, self.kutsut, self.asennetut):
+            tiedosto.write_text("", encoding="utf-8")
+        for kansio, nimet in (
+                (self.bin, ("bash", "sed", "grep", "ls", "tr", "date", "cat", "head", "awk", "seq", "sleep", "dirname")),
+                (self.kontti, ("bash", "sh", "env", "head", "sed"))):
+            kansio.mkdir()
+            for nimi in nimet:
+                (kansio / nimi).symlink_to(shutil.which(nimi))
+        _ohjelma(self.bin / "pct", PCT_KOKO)
+        _ohjelma(self.bin / "nft-perus", NFT)
+        _ohjelma(self.bin / "nft", NFT_KOKO)
+        _ohjelma(self.kontti / "apt-get", APT)
+        _ohjelma(self.kontti / "dpkg", DPKG)
+        _ohjelma(self.kontti / "ip", 'echo "2: eth0 inet 192.0.2.10/24"')
+        _ohjelma(self.kontti / "timeout", "exit 124")
+        self.skripti = self.tmp / "lisaa-skannerit.sh"
+        shutil.copyfile(KANSIO / "lisaa-skannerit.sh", self.skripti)
+        (self.tmp / "yhteiset.sh").write_text(YHTEISET, encoding="utf-8")
+
+    def aja(self, skannerit, varasto, **ymparisto):
+        env = {"PATH": str(self.bin), "KONTTI_BIN": str(self.kontti), "JOUKKO": str(self.joukko),
+               "KUTSUT": str(self.kutsut), "ASENNETUT": str(self.asennetut), "VARASTO": varasto,
+               "OIKEA_YHTEISET": str(KANSIO / "yhteiset.sh"), "TESTI_IP": IP, "LC_ALL": "C",
+               "HOME": str(self.tmp), "AIVO_KONTIT_DIR": str(self.tmp), "AJOSILTA": "testisilta",
+               "AJO_IP": IP + "/24", "NIMIPALVELIN": "198.51.100.53", "INTERNET_TESTI": KOHDE, **ymparisto}
+        if skannerit is not None:
+            env["SKANNERIT"] = skannerit
+        for nimi in ("pct", "nft"):
+            self.assertEqual(shutil.which(nimi, path=env["PATH"]), str(self.bin / nimi))
+        r = subprocess.run([str(self.bin / "bash"), str(self.skripti), "--ajo", "128", "--kuiva"], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, timeout=60)
+        # Ikkuna avattiin ja se on kiinni jokaisen ajon jalkeen.
+        kutsut = self.kutsut.read_text(encoding="utf-8")
+        self.assertIn("nft add element", kutsut, r.stdout)
+        self.assertIn("nft delete element", kutsut, r.stdout)
+        self.assertEqual(self.joukko.read_text(encoding="utf-8"), "", r.stdout)
+        self.assertIn("OK asennusikkuna suljettu", r.stdout)
+        return r.returncode, r.stdout
+
+    def asentuneet(self):
+        return self.asennetut.read_text(encoding="utf-8").split()
+
+    def osittainen(self, skannerit, varasto, asentuu, puuttuu):
+        rc, out = self.aja(skannerit, varasto)
+        self.assertEqual(self.asentuneet(), asentuu, out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Asentuneet paketit: " + (" ".join(asentuu) or "(ei yhtaan)") + "\n", out)
+        self.assertIn("Puuttuvat paketit: " + " ".join(puuttuu) + "\n", out)
+        # Sudon poisto ja koko eristystodennus ajettiin puuttuvasta paketista huolimatta.
+        self.assertTrue(Path(f"{self.asennetut}.sudo-poistettu").exists(), out)
+        for rivi in ("OK ei tailscale", "OK ei internetia", "OK ei sudoa"):
+            self.assertIn(rivi, out)
+        for p in puuttuu:
+            self.assertNotIn(f"OK {p} asennettu", out)
+        self.assertNotIn("== valmis", out)
+        self.assertNotIn("eristysta ei valttamatta todennettu", out)
+        viimeinen = out.splitlines()[-1]
+        self.assertTrue(viimeinen.startswith("VIRHE: "), out)
+        self.assertIn("pct rollback 128 ennen-skannerit-", viimeinen)
+
+    def test_kaikki_asentuvat(self):
+        rc, out = self.aja("yksi kaksi", "yksi kaksi")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.asentuneet(), ["yksi", "kaksi"])
+        self.assertIn("Asentuneet paketit: yksi kaksi\n", out)
+        self.assertIn("Puuttuvat paketit: (ei yhtaan)\n", out)
+        self.assertIn("== valmis", out.splitlines()[-1])
+
+    def test_oletuslista_debian_13(self):
+        rc, out = self.aja(None, "sqlmap")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.asentuneet(), ["sqlmap"])
+
+    def test_ensimmainen_puuttuu(self):
+        self.osittainen("nikto sqlmap", "sqlmap", ["sqlmap"], ["nikto"])
+
+    def test_viimeinen_puuttuu(self):
+        self.osittainen("sqlmap nikto", "sqlmap", ["sqlmap"], ["nikto"])
+
+    def test_kaikki_puuttuvat(self):
+        self.osittainen("nikto toinen", "sqlmap", [], ["nikto", "toinen"])
+
+    def test_eristystodennus_kaatuu_puuttuvan_jalkeen(self):
+        _ohjelma(self.kontti / "timeout", "exit 0")  # yhteys syntyy: internet on auki
+        rc, out = self.aja("nikto sqlmap", "sqlmap")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.asentuneet(), ["sqlmap"], out)
+        self.assertIn("paketin nikto asennus epaonnistui (rc=100)", out)
+        self.assertIn("VIRHE: internet auki", out)
+        self.assertIn("eristysta ei valttamatta todennettu", out)
+        for rivi in ("OK ei internetia", "Eristys on todennettu", "== valmis"):
+            self.assertNotIn(rivi, out)
+
+    def test_paivitys_epaonnistuu_keskeyttaa(self):
+        rc, out = self.aja("sqlmap", "sqlmap", APT_UPDATE_RC="100")
+        self.assertEqual(rc, 100, out)
+        self.assertEqual(self.asentuneet(), [])
+        self.assertNotIn("apt-get install", self.kutsut.read_text(encoding="utf-8"))
+        self.assertNotIn("== valmis", out)
 
 
 if __name__ == "__main__":
