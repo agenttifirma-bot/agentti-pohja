@@ -1,8 +1,16 @@
-"""Yksikkotestit Varjon host-dispatcherille (isanta/varjo_host.py, osa 1).
+"""Yksikkotestit Varjon host-dispatcherille (isanta/varjo_host.py).
 
 Painopiste: rajan pakotus -- CTID-validointi, turvaportti (eristys), set-sallilista, clone-rajat.
 """
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 from isanta import varjo_host as vh
 
@@ -271,6 +279,212 @@ class TestLevyFailClosed(unittest.TestCase):
         run = FakeRun({"lvs": FakeRun.Tulos(0, tayusi)})
         with self.assertRaises(vh.LevyVirhe):
             vh.tarkista_levy(126, 80, suorita=run)
+
+
+EI_ERISTETTY = "net0: name=eth0,bridge=vmbr0\nonboot: 1\nunprivileged: 1\n"
+AIKA = subprocess.TimeoutExpired("pct", 300)
+
+
+class Isanta:
+    """Vale-isanta: kontit = {ctid: asetukset}. virheet = {"pct verbi": poikkeus tai Tulos} ohittaa oletuksen.
+
+    clone kopioi lahteen asetukset (kuten Proxmox), rollback asettaa arvon self.snapshot.
+    """
+
+    def __init__(self, kontit, snapshot=None, virheet=None):
+        self.kontit, self.snapshot, self.virheet, self.kutsut = dict(kontit), snapshot, virheet or {}, []
+        self.muutettu = False
+
+    def __call__(self, args, capture_output=True, text=True, timeout=None):
+        self.kutsut.append(args)
+        tulos = FakeRun.Tulos
+        if args[0] == "lvs":
+            return tulos(0, LVS_OK)
+        verbi, ctid = args[1], args[2]
+        virhe = self.virheet.get(verbi)
+        if verbi == "config" and not self.muutettu:
+            virhe = None                     # config-virhe koskee vain muutoksen jalkeista lukua
+        if verbi in ("clone", "rollback"):
+            self.muutettu = True
+        if isinstance(virhe, BaseException):
+            raise virhe
+        if virhe is not None:
+            return virhe
+        if verbi == "config":
+            return tulos(0, self.kontit[ctid]) if ctid in self.kontit else tulos(1, "", "does not exist")
+        if verbi == "clone":
+            self.kontit[args[3]] = self.kontit[ctid]
+        if verbi == "rollback":
+            self.kontit[ctid] = self.snapshot
+        return tulos(0, "")
+
+    def ajoi(self, *alku):
+        return any(k[1:1 + len(alku)] == list(alku) for k in self.kutsut)
+
+
+class TestPortinOhitukset(unittest.TestCase):
+    """PR #672 havainnot 1-3: eristamaton kontti ei saa kaynnistya portin ohi."""
+
+    def test_reboot_hylkaa_ei_eristetyn(self):
+        isanta = Isanta({"126": EI_ERISTETTY})
+        with self.assertRaises(vh.PorttiVirhe):
+            vh.aja("reboot 126", suorita=isanta)
+        self.assertFalse(isanta.ajoi("reboot"))
+
+    def test_reboot_hylkaa_jos_asetuksia_ei_saada(self):
+        isanta = Isanta({})
+        with self.assertRaises(vh.Virhe):
+            vh.aja("reboot 126", suorita=isanta)
+        self.assertFalse(isanta.ajoi("reboot"))
+
+    def test_reboot_sallii_eristetyn(self):
+        isanta = Isanta({"126": ERISTETTY})
+        self.assertTrue(vh.aja("reboot 126", suorita=isanta)["ok"])
+        self.assertTrue(isanta.ajoi("reboot", "126"))
+
+    def test_stop_ei_vaadi_porttia(self):
+        isanta = Isanta({"126": EI_ERISTETTY})
+        self.assertTrue(vh.aja("stop 126", suorita=isanta)["ok"])
+
+    def test_clone_hylatty_saa_onboot_0_ja_numero_kerrotaan(self):
+        isanta = Isanta({"126": EI_ERISTETTY})
+        with self.assertRaisesRegex(vh.PorttiVirhe, "kontti 231 jai isannalle; onboot=0 pakotettu"):
+            vh.aja("clone 126 231", suorita=isanta)
+        self.assertTrue(isanta.ajoi("set", "231", "--onboot", "0"))
+        self.assertFalse(isanta.ajoi("destroy"))
+
+    def test_clone_tarkistamaton_saa_onboot_0(self):
+        for virhe in (FakeRun.Tulos(1, "", "cfs"), AIKA):
+            isanta = Isanta({"126": ERISTETTY}, virheet={"config": virhe})
+            with self.assertRaisesRegex(vh.Virhe, "kontti 231 jai isannalle"):
+                vh.aja("clone 126 231", suorita=isanta)
+            self.assertTrue(isanta.ajoi("set", "231", "--onboot", "0"))
+
+    def test_clone_aikakatkaisu_yrittaa_karanteenia_ja_kertoo(self):
+        lukittu = FakeRun.Tulos(1, "", "CT is locked (create)")
+        isanta = Isanta({"126": ERISTETTY}, virheet={"clone": AIKA, "set": lukittu})
+        with self.assertRaisesRegex(vh.Virhe, "kontti 231 .*EI ONNISTUNUT"):
+            vh.aja("clone 126 231", suorita=isanta)
+
+    def test_clone_epaonnistui_eika_konttia_jaanyt(self):
+        ei = FakeRun.Tulos(1, "", "ei")
+        isanta = Isanta({"126": ERISTETTY}, virheet={"clone": ei, "set": ei})
+        with self.assertRaisesRegex(vh.Virhe, "konttia 231 ei loydy"):
+            vh.aja("clone 126 231", suorita=isanta)
+
+    def test_rollback_tarkistamaton_saa_onboot_0(self):
+        for virhe in (FakeRun.Tulos(1, "", "cfs"), AIKA, OSError("x")):
+            isanta = Isanta({"126": ERISTETTY}, snapshot=ERISTETTY, virheet={"config": virhe})
+            with self.assertRaisesRegex(vh.Virhe, "onboot=0 pakotettu"):
+                vh.aja("rollback 126 ennen-abc", suorita=isanta)
+            self.assertTrue(isanta.ajoi("set", "126", "--onboot", "0"))
+
+    def test_rollback_aikakatkaisu_saa_onboot_0(self):
+        isanta = Isanta({"126": ERISTETTY}, virheet={"rollback": AIKA})
+        with self.assertRaises(vh.Virhe):
+            vh.aja("rollback 126 ennen-abc", suorita=isanta)
+        self.assertTrue(isanta.ajoi("set", "126", "--onboot", "0"))
+
+    def test_rollback_karanteenin_epaonnistuminen_on_virhe(self):
+        isanta = Isanta({"126": ERISTETTY}, snapshot=EI_ERISTETTY, virheet={"set": FakeRun.Tulos(1, "", "ei")})
+        with self.assertRaisesRegex(vh.PorttiVirhe, "EI ONNISTUNUT"):
+            vh.aja("rollback 126 ennen-abc", suorita=isanta)
+
+    def test_rollback_ilman_muutosta_ei_koske_onbootiin(self):
+        # Kirjoitusvirhe snapshotin nimessa ei saa jattaa konttia sammuksiin isannan kaynnistyessa.
+        isanta = Isanta({"126": ERISTETTY}, virheet={"rollback": FakeRun.Tulos(1, "", "does not exist")})
+        with self.assertRaisesRegex(vh.Virhe, "does not exist"):
+            vh.aja("rollback 126 ennen-abc", suorita=isanta)
+        self.assertFalse(isanta.ajoi("set"))
+
+    def test_portti_vertaa_sillan_koko_nimea(self):
+        for silta in ("vmbr1_x", "vmbr1.5", "vmbr1-lan", ""):
+            with self.assertRaises(vh.PorttiVirhe):
+                vh.turvaportti("net0: name=eth0,bridge=%s,firewall=0\nunprivileged: 1\n" % silta)
+
+
+class TestLoki(unittest.TestCase):
+    """PR #672 havainnot 4 ja 7: paivaraja ja loki, koko polku main()-funktion kautta."""
+
+    def setUp(self):
+        hak = tempfile.TemporaryDirectory()
+        self.addCleanup(hak.cleanup)
+        self.hak = hak.name
+        self.loki = os.path.join(hak.name, "varjo.log")
+        self.paiva = time.strftime("%Y-%m-%d")
+
+    def aja_main(self, komento, isanta, loki=None):
+        ulos = io.StringIO()
+        with mock.patch.object(vh, "LOKI", loki or self.loki), \
+                mock.patch.object(vh, "LUKKO", os.path.join(self.hak, "lukko")), \
+                mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": komento}), \
+                contextlib.redirect_stdout(ulos):
+            koodi = vh.main(suorita=isanta)
+        return koodi, json.loads(ulos.getvalue())
+
+    def rivit(self):
+        with open(self.loki) as f:
+            return f.read().splitlines()
+
+    def test_paivaraja_tayttyy_kirjaa_funktion_riveilla(self):
+        isanta = Isanta({"126": ERISTETTY})
+        for i in range(vh.MAX_PAIVASSA - 1):
+            vh.kirjaa(self.loki, "ok", "snapshot-create 126 ennen-s%d" % i)
+        vh.kirjaa(self.loki, "hylky", "snapshot-create 126 ennen-h", "syy")   # hylatty ei kuluta rajaa
+        vh.kirjaa(self.loki, "ok", "status 126")
+        self.assertEqual(vh.paivan_otot(self.loki, self.paiva), vh.MAX_PAIVASSA - 1)
+        self.assertEqual(vh.paivan_otot(self.loki, "2000-01-01"), 0)
+        vh.aja("snapshot-create 126 ennen-viela", suorita=isanta, loki=self.loki)
+        vh.kirjaa(self.loki, "ok", "snapshot-create 126 ennen-viela")
+        isanta.kutsut.clear()
+        with self.assertRaises(vh.RajaVirhe):
+            vh.aja("snapshot-create 126 ennen-liikaa", suorita=isanta, loki=self.loki)
+        self.assertFalse(isanta.ajoi("snapshot"))
+
+    def test_paivaraja_mainin_kautta_myos_valilyonneilla(self):
+        isanta = Isanta({"126": ERISTETTY})
+        muodot = ("snapshot-create 126 ennen-s%d", "  snapshot-create 126 ennen-s%d", "snapshot-create\t126\tennen-s%d")
+        for i in range(vh.MAX_PAIVASSA):
+            koodi, _ = self.aja_main(muodot[i % 3] % i, isanta)
+            self.assertEqual(koodi, 0)
+        koodi, vastaus = self.aja_main(" snapshot-create 126 ennen-liikaa", isanta)
+        self.assertEqual(koodi, 1)
+        self.assertIn("paivan snapshot-raja", vastaus["virhe"])
+        self.assertEqual(sum(1 for k in isanta.kutsut if k[1] == "snapshot"), vh.MAX_PAIVASSA)
+
+    def test_puuttuva_loki_on_nolla_mutta_lukuvirhe_hylataan(self):
+        self.assertEqual(vh.paivan_otot(self.loki, self.paiva), 0)
+        isanta = Isanta({"126": ERISTETTY})
+        with self.assertRaises(vh.Virhe):
+            vh.aja("snapshot-create 126 ennen-abc", suorita=isanta, loki=self.hak)   # hakemisto: lukuvirhe
+        self.assertFalse(isanta.ajoi("snapshot"))
+
+    def test_kirjoitusvirhe_ei_ole_hiljainen(self):
+        with self.assertRaises(vh.Virhe):
+            vh.kirjaa(self.hak, "ok", "status 126")
+
+    def test_ilman_lokia_vain_stop_suoritetaan(self):
+        for komento in ("start 126", "reboot 126", "set 126 cores 2", "rollback 126 ennen-abc", "clone 126 231"):
+            isanta = Isanta({"126": ERISTETTY})
+            koodi, vastaus = self.aja_main(komento, isanta, loki=self.hak)
+            self.assertEqual((koodi, isanta.kutsut), (1, []), komento)
+            self.assertIn("lokivirhe", vastaus)
+        isanta = Isanta({"126": ERISTETTY})
+        koodi, vastaus = self.aja_main("stop 126", isanta, loki=self.hak)
+        self.assertEqual(koodi, 0)
+        self.assertTrue(isanta.ajoi("stop", "126"))
+        self.assertIn("lokivirhe", vastaus)
+
+    def test_hylkays_ja_karanteeni_nakyvat_lokissa(self):
+        self.aja_main("reboot 126", Isanta({"126": EI_ERISTETTY}))
+        self.assertIn(" reboot hylky reboot 126 | net-silta ei ole eristetty", self.rivit()[-1])
+        self.aja_main("rollback 126 ennen-abc", Isanta({"126": ERISTETTY}, snapshot=EI_ERISTETTY))
+        self.assertIn(" rollback ok rollback 126 ennen-abc | net-silta ei ole eristetty", self.rivit()[-1])
+
+    def test_ylipitka_ctid_hylataan_ja_kirjataan(self):
+        koodi, _ = self.aja_main("status " + "9" * 5000, Isanta({}))
+        self.assertEqual(koodi, 1)
+        self.assertIn(" status hylky ", self.rivit()[-1])
 
 
 if __name__ == "__main__":

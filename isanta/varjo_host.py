@@ -12,7 +12,8 @@ Sallitut komennot (SSH_ORIGINAL_COMMAND), kaikki vain Varjon pinon CTID:ille:
   status <ctid>                 -> vain luku: kontin status
   config-read <ctid>            -> vain luku: pct config (ei salaisuuksia .conf:ssa)
   start <ctid>                  -> kaynnistys VAIN jos turvaportti lapi (ks. turvaportti)
-  stop <ctid> | reboot <ctid>   -> sammutus / uudelleenkaynnistys
+  stop <ctid>                   -> sammutus (ei porttia: sammutus on turvallinen suunta)
+  reboot <ctid>                 -> uudelleenkaynnistys VAIN jos turvaportti lapi (kuten start)
   snapshot-list <ctid>          -> snapshotit
   snapshot-create <ctid> ennen-x-> snapshot (nimi ^ennen-<a-z0-9-> )
   rollback <ctid> ennen-x       -> palautus snapshottiin (EI --start; start vaatii erikseen turvaportin)
@@ -22,14 +23,17 @@ Sallitut komennot (SSH_ORIGINAL_COMMAND), kaikki vain Varjon pinon CTID:ille:
 
 Ehdottomat rajat (rakenteellisesti):
 - CTID vain joukosta PINO (123,126,128,129,211) + LUONTIALUE (230-249). Muu hylataan.
-- turvaportti (start + clone jalkeen): net vain eristetylla sillalla (ei vmbr0), ei gw=/gw6=,
+- turvaportti (ennen start ja reboot, clonen ja rollbackin jalkeen): net vain eristetylla sillalla (ei vmbr0), ei gw=/gw6=,
   ei yhtaan mp*/dev*/lxc.*/hookscript-rivia, unprivileged=1. Muuten hylkays, ei kaynnistysta.
 - set on SALLILISTA (ei kieltolista): vain memory/cores. Ei onboot/hookscript/rootfs/dev/mp/lxc/features/protection/unprivileged.
-- turvaportti hylkaa myos riskifeaturet (mount/fuse/keyctl/nesting). rollback karanteeni: ei-eristetty palautus -> onboot=0 pakotetaan.
+- turvaportti hylkaa myos riskifeaturet (mount/fuse/keyctl/nesting). Karanteeni: jos clonen tai
+  rollbackin tulos ei lapaise porttia TAI sita ei voida tarkistaa, onboot=0 pakotetaan. Konttia ei tuhota.
 - restore ei ole mukana; jaa pois pysyvasti (loisi kontin mielivaltaisella konfiguraatiolla).
 - exec (osa 2) vain kiinteilla argumentittomilla komennoilla, ei koskaan CT123/CT211 (tarkastus D, A530):
   Varjo ei voi nain muuttaa proxyn sallittu-listaa eika eristysta. setilla ei voi muokata tiedostoja.
 - DoS: snapshot-maara ja paivaotot rajattu, uusien konttien maara luontialueella rajattu, thin pool fail-closed.
+- Loki on fail-closed: jos lokiin ei voi kirjoittaa, mitaan muuta kuin stop ei suoriteta; jos lokia ei voi lukea,
+  snapshotia ei oteta. Puuttuva loki (ensimmainen ajo) on 0 ottoa.
 - Wrapper, authorized_keys, allowlist ja loki ovat host-only root:root; CT126 unprivileged -> ei kontista kirjoitettavissa.
 """
 import fcntl
@@ -74,7 +78,7 @@ MAX_SNAPSHOTIA = 20
 MAX_PAIVASSA = 10
 MAX_KONTTEJA_LUONTIALUEELLA = 10
 
-CTID_RE = re.compile(r"^[0-9]+$")
+CTID_RE = re.compile(r"^[0-9]{1,9}$")   # pituusraja: int() nostaisi tuhansista numeroista ValueErrorin lokin ohi
 NIMI_RE = re.compile(r"^ennen-[a-z0-9][a-z0-9-]{1,40}$")
 KENTTA_RE = re.compile(r"^[a-z]+$")
 LVS_KENTAT = "lv_name,vg_name,lv_attr,pool_lv,data_percent,metadata_percent"
@@ -95,6 +99,10 @@ class LevyVirhe(Virhe):
 
 
 class PorttiVirhe(Virhe):
+    pass
+
+
+class LokiVirhe(Virhe):
     pass
 
 
@@ -177,9 +185,9 @@ def turvaportti(config_teksti):
         arvo = rivi.split(":", 1)[1].strip() if ":" in rivi else ""
         if re.match(r"^net[0-9]+$", avain):
             netteja += 1
-            m = re.search(r"(?:^|,)bridge=([a-z0-9]+)", arvo)
+            m = re.search(r"(?:^|,)bridge=([^,]*)", arvo)   # koko nimi: vmbr1_x ei ole vmbr1
             silta = m.group(1) if m else None
-            if silta == TUOTANTOSILTA or silta is None:
+            if silta == TUOTANTOSILTA or not silta:
                 raise PorttiVirhe("net-silta ei ole eristetty (%s)" % (silta or "?"))
             if silta not in SALLITUT_SILLAT:
                 raise PorttiVirhe("net-silta %s ei ole sallittujen eristettyjen joukossa" % silta)
@@ -247,6 +255,68 @@ def _olemassa(suorita, ctid):
     return r.returncode == 0
 
 
+def _karanteeni(suorita, ctid):
+    """Pakottaa onboot=0 ja palauttaa (onnistuiko, selite). Ei nosta virhetta."""
+    try:
+        _pct(suorita, "set", str(ctid), "--onboot", "0")
+        return True, "onboot=0 pakotettu"
+    except (Virhe, OSError, subprocess.TimeoutExpired):
+        return False, "onboot=0 EI ONNISTUNUT, tarkista kasin"
+
+
+def _rollback(suorita, ctid, nimi):
+    """Palautus ja karanteeni. Epaselva tilanne (asetuksia ei saada luettua, aikakatkaisu) -> onboot=0 ja virhe."""
+    ennen = _pct(suorita, "config", str(ctid))
+    try:
+        _pct(suorita, "rollback", str(ctid), nimi)  # ei --start: start vaatii turvaportin erikseen
+    except Virhe:
+        # pct palautti virheen (esim. snapshotia ei ole). Jos asetukset eivat muuttuneet, kontti on ennallaan.
+        try:
+            ennallaan = _pct(suorita, "config", str(ctid)) == ennen
+        except (Virhe, OSError, subprocess.TimeoutExpired):
+            ennallaan = False
+        if ennallaan:
+            raise
+        raise Virhe("rollback epaonnistui, kontti %d: %s" % (ctid, _karanteeni(suorita, ctid)[1]))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Virhe("rollback kesken, kontti %d: %s (%s)" % (ctid, _karanteeni(suorita, ctid)[1], type(e).__name__))
+    # Tarkastus A: rollback voi palauttaa ei-eristetyn konfiguraation, joka onboot=1:lla kaynnistyisi
+    # isannan bootissa turvaportin ohi.
+    try:
+        turvaportti(_pct(suorita, "config", str(ctid)))
+    except PorttiVirhe as e:
+        onnistui, selite = _karanteeni(suorita, ctid)
+        if not onnistui:
+            raise PorttiVirhe("kontti %d ei eristetty; %s: %s" % (ctid, selite, e))
+        return {"ok": True, "rollback": nimi, "karanteeni": str(e),
+                "huom": "palautettu konfiguraatio ei ole eristetty; onboot=0 pakotettu, ei auto-startia"}
+    except (Virhe, OSError, subprocess.TimeoutExpired) as e:
+        raise Virhe("rollback tehty, asetuksia ei voitu tarkistaa, kontti %d: %s (%s)"
+                    % (ctid, _karanteeni(suorita, ctid)[1], type(e).__name__))
+    return {"ok": True, "rollback": nimi, "huom": "start vaatii turvaportin"}
+
+
+def _clone(suorita, lahde, kohde):
+    """Kloonaus ja portti. Hylatty tai tarkistamaton klooni jaa isannalle (ei tuhota), mutta onboot=0 pakotetaan:
+    pct clone kopioi lahteen onboot-arvon."""
+    try:
+        _pct(suorita, "clone", str(lahde), str(kohde))
+        turvaportti(_pct(suorita, "config", str(kohde)))  # uuden kontin konfiguraation oltava eristetty
+    except (Virhe, OSError, subprocess.TimeoutExpired) as e:
+        try:
+            jai = _olemassa(suorita, kohde)
+        except (OSError, subprocess.TimeoutExpired):
+            jai = True
+        # Porttivirhe tai muu kuin pct:n oma virhe: kontti on tai voi olla olemassa, vaikka config ei vastaa.
+        # Karanteeni yritetaan aina; olemattomaan konttiin se vain epaonnistuu.
+        onnistui, selite = _karanteeni(suorita, kohde)
+        if not jai and not onnistui and not isinstance(e, subprocess.TimeoutExpired):
+            raise Virhe("clone epaonnistui, konttia %d ei loydy: %s" % (kohde, e))
+        luokka = PorttiVirhe if isinstance(e, PorttiVirhe) else Virhe
+        raise luokka("kontti %d jai isannalle; %s: %s" % (kohde, selite, e))
+    return {"ok": True, "clone": kohde, "huom": "start vaatii turvaportin"}
+
+
 def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
     verbi, a = jasenna(komento)
 
@@ -258,6 +328,8 @@ def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
         _pct(suorita, "stop", str(a["ctid"]))
         return {"ok": True, "stop": a["ctid"]}
     if verbi == "reboot":
+        # reboot ottaa odottavat asetukset kayttoon; pct config nayttaa ne, joten portti tarkistaa tulevan tilan.
+        turvaportti(_pct(suorita, "config", str(a["ctid"])))
         _pct(suorita, "reboot", str(a["ctid"]))
         return {"ok": True, "reboot": a["ctid"]}
     if verbi == "start":
@@ -278,17 +350,7 @@ def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
         _pct(suorita, "snapshot", str(a["ctid"]), a["nimi"], "--description", "Varjo-pyynto")
         return {"ok": True, "snapshot": a["nimi"]}
     if verbi == "rollback":
-        _pct(suorita, "rollback", str(a["ctid"]), a["nimi"])  # ei --start: start vaatii turvaportin erikseen
-        # Tarkastus A: rollback voi palauttaa ei-eristetyn konfiguraation, joka onboot=1:lla
-        # kaynnistyisi isannan bootissa turvaportin ohi. Jos palautettu konfiguraatio ei lapaise
-        # porttia, pakotetaan onboot=0 (karanteeni), jottei auto-start ohita porttia.
-        try:
-            turvaportti(_pct(suorita, "config", str(a["ctid"])))
-            return {"ok": True, "rollback": a["nimi"], "huom": "start vaatii turvaportin"}
-        except PorttiVirhe as e:
-            _pct(suorita, "set", str(a["ctid"]), "--onboot", "0")
-            return {"ok": True, "rollback": a["nimi"], "karanteeni": str(e),
-                    "huom": "palautettu konfiguraatio ei ole eristetty; onboot=0 pakotettu, ei auto-startia"}
+        return _rollback(suorita, a["ctid"], a["nimi"])
     if verbi == "set":
         _pct(suorita, "set", str(a["ctid"]), "--%s" % a["kentta"], a["arvo"])
         return {"ok": True, "set": a["kentta"]}
@@ -303,23 +365,25 @@ def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
         if olevat >= MAX_KONTTEJA_LUONTIALUEELLA:
             raise RajaVirhe("luontialueella jo %d konttia (raja %d)" % (olevat, MAX_KONTTEJA_LUONTIALUEELLA))
         tarkista_levy(a["lahde"], LEVY_RAJA, suorita)
-        _pct(suorita, "clone", str(a["lahde"]), str(a["kohde"]))
-        turvaportti(_pct(suorita, "config", str(a["kohde"])))  # uuden kontin konfiguraation oltava eristetty
-        return {"ok": True, "clone": a["kohde"], "huom": "start vaatii turvaportin"}
+        return _clone(suorita, a["lahde"], a["kohde"])
     raise Virhe("tuntematon verbi")
 
 
 def _on_ok_snapshot(rivi, paiva):
-    osat = rivi.rstrip("\n").split(" ", 3)
-    return len(osat) >= 3 and osat[0] == paiva and osat[1] == "snapshot-create" and osat[2] == "ok"
+    """Lokirivi on muotoa 'PVM KLO verbi tila komento' (ks. kirjaa)."""
+    osat = rivi.rstrip("\n").split(" ", 4)
+    return len(osat) >= 4 and osat[0] == paiva and osat[2] == "snapshot-create" and osat[3] == "ok"
 
 
 def paivan_otot(loki, paiva):
+    """Paivan onnistuneet snapshotit. Puuttuva loki = ensimmainen ajo = 0; muu lukuvirhe -> LokiVirhe (fail closed)."""
     try:
-        with open(loki) as f:
+        with open(loki, encoding="ascii", errors="replace") as f:
             return sum(1 for rivi in f if _on_ok_snapshot(rivi, paiva))
-    except OSError:
+    except FileNotFoundError:
         return 0
+    except OSError as e:
+        raise LokiVirhe("lokia ei voi lukea (%s), paivarajaa ei voi tarkistaa" % type(e).__name__)
 
 
 def _puhdista(teksti):
@@ -327,7 +391,10 @@ def _puhdista(teksti):
 
 
 def kirjaa(loki, tila, komento, syy=""):
-    komento = _puhdista(komento)
+    """Lisaa lokirivin. Nostaa LokiVirhe, jos kirjoitus ei onnistu: loki on tarkein turvasignaali."""
+    # Sama valilyontien kasittely kuin jasenna():ssa: muuten " snapshot-create ..." kirjautuisi tyhjalla verbilla
+    # eika sita laskettaisi paivarajaan.
+    komento = _puhdista(" ".join((komento or "").split()))
     verbi = komento.split(" ", 1)[0] if komento else "-"
     rivi = "%s %s %s %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), verbi, tila, komento)
     if syy:
@@ -335,22 +402,42 @@ def kirjaa(loki, tila, komento, syy=""):
     try:
         with open(loki, "a") as f:
             f.write(rivi + "\n")
-    except OSError:
-        pass
+    except OSError as e:
+        raise LokiVirhe("lokiin ei voi kirjoittaa (%s)" % type(e).__name__)
 
 
-def main(argv=()):
+def _yrita_kirjata(tila, komento, syy=""):
+    """Kirjaa; palauttaa None tai virheen tekstin (vastaukseen), jottei lokivirhe katoa hiljaa."""
+    try:
+        kirjaa(LOKI, tila, komento, syy)
+        return None
+    except LokiVirhe as e:
+        return str(e)
+
+
+def main(argv=(), suorita=subprocess.run):
     komento = os.environ.get("SSH_ORIGINAL_COMMAND", "")
     try:
         with open(LUKKO, "w") as lukko:
             fcntl.flock(lukko, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            tulos = aja(komento)
-        kirjaa(LOKI, "ok", komento)
+            verbi, _ = jasenna(komento)
+            # Alku kirjataan ennen suoritusta: jos loki ei toimi, mitaan ei tehda. Poikkeus: stop (turvallinen suunta).
+            lokivirhe = _yrita_kirjata("alku", komento)
+            if lokivirhe and verbi != "stop":
+                raise LokiVirhe(lokivirhe + ", komentoa ei suoritettu")
+            tulos = aja(komento, suorita=suorita, loki=LOKI)
+            # Lukon sisalla: seuraava komento nakee taman rivin paivarajassa.
+            lokivirhe = _yrita_kirjata("ok", komento, tulos.get("karanteeni", "")) or lokivirhe
+        if lokivirhe:
+            tulos["lokivirhe"] = lokivirhe + "; komento suoritettiin"
         print(json.dumps(tulos))
         return 0
     except (Virhe, OSError, subprocess.TimeoutExpired) as e:
-        kirjaa(LOKI, "hylky", komento, str(e))
-        print(json.dumps({"ok": False, "virhe": str(e)}))
+        vastaus = {"ok": False, "virhe": str(e)}
+        lokivirhe = _yrita_kirjata("hylky", komento, str(e))
+        if lokivirhe:
+            vastaus["lokivirhe"] = lokivirhe
+        print(json.dumps(vastaus))
         return 1
 
 
