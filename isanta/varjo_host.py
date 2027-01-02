@@ -47,9 +47,10 @@ SALLITUT_CTID = PINO | set(LUONTIALUE)
 KULTAPOHJA = None                    # jos asetettu CTID, clone sallitaan vain siita; None = mika tahansa pinon CTID
 
 # Eristetyt sillat. vmbr0 on ainoa reititetty/tuotantosilta -> aina kielletty.
-# Vain DOKUMENTOIDUSTI eristetyt mukana (C-loydos): vmbr1 (HIEKKALAATIKKO r.18) ja vmbr8 (CT126, faktat r.37).
-# vmbr5/6/7 (labra) lisataan VASTA kun niiden uplink-vapaus on vahvistettu (ip -d link show), ei ennen.
-SALLITUT_SILLAT = {"vmbr1", "vmbr8"}
+# vmbr1 (HIEKKALAATIKKO r.18), vmbr8 (CT126, faktat r.37). vmbr5/6/7 (labra) lisatty 2.1.2027 kun
+# uplink-vapaus todennettiin: /sys/class/net/vmbrN/brif sisalsi vain veth-jasenet (vmbr5=veth126i1,
+# vmbr6=veth128i0, vmbr7=veth129i0), ei yhtaan fyysista NIC:ia -> ei uplinkia tuotantoverkkoon.
+SALLITUT_SILLAT = {"vmbr1", "vmbr5", "vmbr6", "vmbr7", "vmbr8"}
 TUOTANTOSILTA = "vmbr0"
 
 # onboot EI ole sallittu (tarkastus A: onboot=1 + rollback vanhaan konfiguraatioon ohittaisi
