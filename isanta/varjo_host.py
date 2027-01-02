@@ -19,7 +19,8 @@ Sallitut komennot (SSH_ORIGINAL_COMMAND), kaikki vain Varjon pinon CTID:ille:
   rollback <ctid> ennen-x       -> palautus snapshottiin (EI --start; start vaatii erikseen turvaportin)
   clone <lahde> <kohde>         -> uusi kontti: lahde pinossa, kohde luontialueella 230-249
   set <ctid> <kentta> <arvo>    -> vain {memory, cores}, arvo validoitu (EI onboot: ks. tarkastus A)
-  exec <ctid> <komento-nimi>    -> KIINTEA argv EXEC_KOMENNOT:sta; ei CT123/CT211 (D); ei vapaita argumentteja
+  exec <ctid> <komento-nimi>    -> KIINTEA argv EXEC_KOMENNOT:sta; ei CT123/CT211 (D); ei vapaita argumentteja;
+                                   vastauksessa tuloste (rajattu, ohjausmerkit korvattu), ei lokissa
 
 Ehdottomat rajat (rakenteellisesti):
 - CTID vain joukosta PINO (123,126,128,129,211) + LUONTIALUE (230-249). Muu hylataan.
@@ -40,9 +41,11 @@ import fcntl
 import json
 import os
 import re
+import selectors
 import subprocess
 import sys
 import time
+import unicodedata
 
 # --- Varjon pino ja luontialue (A1458) ---
 PINO = {123, 126, 128, 129, 211}
@@ -73,6 +76,7 @@ EXEC_KOMENNOT = {
     "muisti": ["free", "-m"],
 }
 EXEC_NIMI_RE = re.compile(r"^[a-z]+$")
+EXEC_TULOSTE_MAX = 8000              # merkkia vastauksessa; loput pudotetaan ja katkaistu=true
 LEVY_RAJA = 80                       # thin pool data/metadata enintaan %
 MAX_SNAPSHOTIA = 20
 MAX_PAIVASSA = 10
@@ -104,6 +108,14 @@ class PorttiVirhe(Virhe):
 
 class LokiVirhe(Virhe):
     pass
+
+
+class ExecVirhe(Virhe):
+    """Komento epaonnistui. Viesti menee lokiin, joten tuloste on vain kentassa lisa (vastaukseen)."""
+
+    def __init__(self, viesti, lisa):
+        super().__init__(viesti)
+        self.lisa = lisa
 
 
 def validoi_ctid(arvo):
@@ -162,6 +174,55 @@ def jasenna(komento):
             raise Virhe("exec sallii vain: %s" % ", ".join(sorted(EXEC_KOMENNOT)))
         return ("exec", {"ctid": ctid, "nimi": osat[2]})
     raise Virhe("tuntematon verbi: %s" % verbi)
+
+
+def _suorita(args, raja=None, timeout=None, **kw):
+    """subprocess.run; jos raja on annettu, tulosteesta pidetaan muistissa enintaan 4 * raja + 1 tavua.
+
+    Kontin sisalto paattaa, paljonko exec tulostaa, joten capture_output voisi tayttaa isannan muistin.
+    Ylimenevat tavut luetaan ja pudotetaan, jotta komento paattyy normaalisti ja paluukoodi saadaan.
+    Merkki on enintaan 4 tavua: jos tavuja jai pois, merkkeja on aina yli rajan.
+    """
+    if raja is None:
+        return subprocess.run(args, timeout=timeout, **kw)
+    loppu = time.monotonic() + timeout
+    tavut = b""
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+        try:
+            with selectors.DefaultSelector() as valitsin:
+                valitsin.register(p.stdout, selectors.EVENT_READ)
+                while True:
+                    jaljella = loppu - time.monotonic()
+                    if jaljella <= 0 or not valitsin.select(jaljella):
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    pala = os.read(p.stdout.fileno(), 65536)
+                    if not pala:
+                        break
+                    tavut += pala[:4 * raja + 1 - len(tavut)]
+            p.wait(timeout=max(0.1, loppu - time.monotonic()))
+        except BaseException:
+            p.kill()
+            raise
+    return subprocess.CompletedProcess(args, p.returncode, tavut.decode("utf-8", "replace"), "")
+
+
+_KORVATTAVAT = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+
+
+def _siisti_tuloste(teksti):
+    """Kontin tuloste on epaluotettavaa: ohjaus- ja muotoilumerkit (ESC, suunnanvaihto...) -> '?', rivinvaihto jaa."""
+    return "".join("?" if m != "\n" and unicodedata.category(m) in _KORVATTAVAT else m for m in teksti)
+
+
+def _exec(suorita, ctid, nimi):
+    """Kiintea argv EXEC_KOMENNOT:sta, ei Varjon argumentteja: pct exec <ctid> -- <argv>."""
+    r = suorita(["pct", "exec", str(ctid), "--", *EXEC_KOMENNOT[nimi]], raja=EXEC_TULOSTE_MAX,
+                capture_output=True, text=True, timeout=300)
+    teksti = (r.stdout or "") + (r.stderr or "")
+    lisa = {"tuloste": _siisti_tuloste(teksti[:EXEC_TULOSTE_MAX]), "katkaistu": len(teksti) > EXEC_TULOSTE_MAX}
+    if r.returncode != 0:
+        raise ExecVirhe("exec %s epaonnistui kontissa %d (paluukoodi %d)" % (nimi, ctid, r.returncode), lisa)
+    return {"ok": True, "exec": nimi, "ctid": ctid, **lisa}
 
 
 def _pct(suorita, *args):
@@ -317,7 +378,7 @@ def _clone(suorita, lahde, kohde):
     return {"ok": True, "clone": kohde, "huom": "start vaatii turvaportin"}
 
 
-def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
+def aja(komento, suorita=_suorita, loki=LOKI, nyt=None):
     verbi, a = jasenna(komento)
 
     if verbi == "status":
@@ -355,9 +416,7 @@ def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
         _pct(suorita, "set", str(a["ctid"]), "--%s" % a["kentta"], a["arvo"])
         return {"ok": True, "set": a["kentta"]}
     if verbi == "exec":
-        # Kiintea argv EXEC_KOMENNOT:sta, ei Varjon argumentteja. pct exec <ctid> -- <argv>.
-        _pct(suorita, "exec", str(a["ctid"]), "--", *EXEC_KOMENNOT[a["nimi"]])
-        return {"ok": True, "exec": a["nimi"], "ctid": a["ctid"]}
+        return _exec(suorita, a["ctid"], a["nimi"])
     if verbi == "clone":
         if _olemassa(suorita, a["kohde"]):
             raise Virhe("kohde-CTID %d on jo olemassa" % a["kohde"])
@@ -415,7 +474,7 @@ def _yrita_kirjata(tila, komento, syy=""):
         return str(e)
 
 
-def main(argv=(), suorita=subprocess.run):
+def main(argv=(), suorita=_suorita):
     komento = os.environ.get("SSH_ORIGINAL_COMMAND", "")
     try:
         with open(LUKKO, "w") as lukko:
@@ -433,7 +492,7 @@ def main(argv=(), suorita=subprocess.run):
         print(json.dumps(tulos))
         return 0
     except (Virhe, OSError, subprocess.TimeoutExpired) as e:
-        vastaus = {"ok": False, "virhe": str(e)}
+        vastaus = {"ok": False, "virhe": str(e), **getattr(e, "lisa", {})}
         lokivirhe = _yrita_kirjata("hylky", komento, str(e))
         if lokivirhe:
             vastaus["lokivirhe"] = lokivirhe

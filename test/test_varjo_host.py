@@ -28,7 +28,7 @@ class FakeRun:
         self.vastaukset = vastaukset or {}
         self.kutsut = []
 
-    def __call__(self, args, capture_output=True, text=True, timeout=None):
+    def __call__(self, args, **_kw):
         self.kutsut.append(args)
         avain = " ".join(args)
         for alku, tulos in self.vastaukset.items():
@@ -295,7 +295,7 @@ class Isanta:
         self.kontit, self.snapshot, self.virheet, self.kutsut = dict(kontit), snapshot, virheet or {}, []
         self.muutettu = False
 
-    def __call__(self, args, capture_output=True, text=True, timeout=None):
+    def __call__(self, args, **_kw):
         self.kutsut.append(args)
         tulos = FakeRun.Tulos
         if args[0] == "lvs":
@@ -403,8 +403,8 @@ class TestPortinOhitukset(unittest.TestCase):
                 vh.turvaportti("net0: name=eth0,bridge=%s,firewall=0\nunprivileged: 1\n" % silta)
 
 
-class TestLoki(unittest.TestCase):
-    """PR #672 havainnot 4 ja 7: paivaraja ja loki, koko polku main()-funktion kautta."""
+class LokiPohja(unittest.TestCase):
+    """Tilapainen loki ja main()-ajo."""
 
     def setUp(self):
         hak = tempfile.TemporaryDirectory()
@@ -419,12 +419,16 @@ class TestLoki(unittest.TestCase):
                 mock.patch.object(vh, "LUKKO", os.path.join(self.hak, "lukko")), \
                 mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": komento}), \
                 contextlib.redirect_stdout(ulos):
-            koodi = vh.main(suorita=isanta)
+            koodi = vh.main(suorita=isanta) if isanta else vh.main()
         return koodi, json.loads(ulos.getvalue())
 
     def rivit(self):
         with open(self.loki) as f:
             return f.read().splitlines()
+
+
+class TestLoki(LokiPohja):
+    """PR #672 havainnot 4 ja 7: paivaraja ja loki, koko polku main()-funktion kautta."""
 
     def test_paivaraja_tayttyy_kirjaa_funktion_riveilla(self):
         isanta = Isanta({"126": ERISTETTY})
@@ -485,6 +489,81 @@ class TestLoki(unittest.TestCase):
         koodi, _ = self.aja_main("status " + "9" * 5000, Isanta({}))
         self.assertEqual(koodi, 1)
         self.assertIn(" status hylky ", self.rivit()[-1])
+
+
+class TestExecTuloste(LokiPohja):
+    """exec palauttaa komennon tulosteen rajattuna. Vale-pct on oikea ohjelma PATHissa, ja ajaja on oletusajaja."""
+
+    def vale_pct(self, runko):
+        polku = os.path.join(self.hak, "pct")
+        with open(polku, "w") as f:
+            f.write("#!/bin/sh\n" + runko + "\n")
+        os.chmod(polku, 0o755)
+        p = mock.patch.dict(os.environ, {"PATH": self.hak + os.pathsep + os.environ.get("PATH", os.defpath)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_tuloste_ja_kiintea_argv_palautuvat(self):
+        self.vale_pct('echo "$@"; echo toinen rivi')
+        tulos = vh.aja("exec 126 uptime", loki=self.loki)
+        self.assertEqual(tulos, {"ok": True, "exec": "uptime", "ctid": 126,
+                                 "tuloste": "exec 126 -- uptime\ntoinen rivi\n", "katkaistu": False})
+
+    def test_raja_on_tarkka_ja_katkaisu_kerrotaan(self):
+        for maara, katkaistu in ((vh.EXEC_TULOSTE_MAX, False), (vh.EXEC_TULOSTE_MAX + 1, True)):
+            self.vale_pct("head -c %d /dev/zero | tr '\\0' a" % maara)
+            tulos = vh.aja("exec 126 levy", loki=self.loki)
+            self.assertEqual(tulos["tuloste"], "a" * vh.EXEC_TULOSTE_MAX)
+            self.assertIs(tulos["katkaistu"], katkaistu)
+
+    def test_monitavuinen_pitka_tuloste_katkeaa(self):
+        self.vale_pct("yes '\u20ac\U0001f600' | head -n 20000")
+        tulos = vh.aja("exec 126 levy", loki=self.loki)
+        self.assertEqual(len(tulos["tuloste"]), vh.EXEC_TULOSTE_MAX)
+        self.assertTrue(tulos["katkaistu"])
+
+    def test_valtava_tuloste_ei_kerry_isannan_muistiin(self):
+        self.vale_pct("head -c 20000000 /dev/zero")
+        r = vh._suorita(["pct"], raja=100, timeout=60)
+        self.assertEqual((r.returncode, len(r.stdout)), (0, 401))
+
+    def test_ohjausmerkit_korvataan_rivinvaihdot_sailyvat(self):
+        # ESC, BEL, CR, DEL, C1 (U+009B), suunnanvaihto (U+202E), rivinerotin (U+2028) ja virheellinen UTF-8.
+        self.vale_pct(r"printf 'a\033[31mb\007c\rd\177e\302\233f\342\200\256g\342\200\250h\n\303\244\377\n'")
+        tulos = vh.aja("exec 126 muisti", loki=self.loki)
+        self.assertEqual(tulos["tuloste"], "a?[31mb?c?d?e?f?g?h\n\u00e4\ufffd\n")
+
+    def test_epaonnistunut_komento_on_virhe_ja_tuloste_vain_vastauksessa(self):
+        self.vale_pct("echo salainen-ulos; echo salainen-virhe >&2; exit 3")
+        with self.assertRaisesRegex(vh.Virhe, "paluukoodi 3"):
+            vh.aja("exec 126 uptime", loki=self.loki)
+        koodi, vastaus = self.aja_main("exec 126 uptime", None)
+        self.assertEqual((koodi, vastaus["ok"]), (1, False))
+        self.assertEqual(vastaus["tuloste"], "salainen-ulos\nsalainen-virhe\n")
+        self.assertNotIn("salainen", vastaus["virhe"] + "\n".join(self.rivit()))
+        self.assertIn(" exec hylky exec 126 uptime | exec uptime epaonnistui", self.rivit()[-1])
+
+    def test_onnistuneen_tuloste_ei_paady_lokiin(self):
+        self.vale_pct("echo salainen-ulos")
+        koodi, vastaus = self.aja_main("exec 126 uptime", None)
+        self.assertEqual((koodi, vastaus.get("tuloste")), (0, "salainen-ulos\n"))
+        self.assertEqual([r.split(" ", 2)[2] for r in self.rivit()],
+                         ["exec alku exec 126 uptime", "exec ok exec 126 uptime"])
+
+    def test_aikakatkaisu_lopettaa_komennon(self):
+        self.vale_pct("echo alku; exec sleep 30")
+        alku = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            vh._suorita(["pct"], raja=100, timeout=0.5)
+        self.assertLess(time.monotonic() - alku, 10)
+
+    def test_kielletty_kontti_ei_aja_mitaan(self):
+        merkki = os.path.join(self.hak, "ajettu")
+        self.vale_pct("touch '%s'" % merkki)
+        for komento in ("exec 123 uptime", "exec 211 uptime", "exec 126 uptime -s"):
+            with self.assertRaises(vh.Virhe):
+                vh.aja(komento, loki=self.loki)
+        self.assertFalse(os.path.exists(merkki))
 
 
 if __name__ == "__main__":
