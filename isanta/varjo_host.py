@@ -46,7 +46,10 @@ LUONTIALUE = range(230, 250)         # varattu uusille Varjon agenteille
 SALLITUT_CTID = PINO | set(LUONTIALUE)
 KULTAPOHJA = None                    # jos asetettu CTID, clone sallitaan vain siita; None = mika tahansa pinon CTID
 
-# Eristetyt sillat (vahvistetaan asennuksessa). vmbr0 on ainoa reititetty/tuotantosilta -> aina kielletty.
+# Eristetyt sillat. vmbr0 on ainoa reititetty/tuotantosilta -> aina kielletty.
+# vmbr1 (HIEKKALAATIKKO r.18), vmbr8 (CT126, faktat r.37). vmbr5/6/7 (labra) lisatty 2.1.2027 kun
+# uplink-vapaus todennettiin: /sys/class/net/vmbrN/brif sisalsi vain veth-jasenet (vmbr5=veth126i1,
+# vmbr6=veth128i0, vmbr7=veth129i0), ei yhtaan fyysista NIC:ia -> ei uplinkia tuotantoverkkoon.
 SALLITUT_SILLAT = {"vmbr1", "vmbr5", "vmbr6", "vmbr7", "vmbr8"}
 TUOTANTOSILTA = "vmbr0"
 

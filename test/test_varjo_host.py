@@ -130,6 +130,11 @@ class TestTurvaportti(unittest.TestCase):
         with self.assertRaises(vh.PorttiVirhe):
             vh.turvaportti("net0: name=eth0,bridge=vmbr9\nunprivileged: 1\n")
 
+    def test_labrasillat_sallittu_uplink_vahvistuksen_jalkeen(self):
+        # C-loydos ratkennut 2.1.: vmbr5/6/7 uplink-vapaita (vain veth-jasenet) -> sallittu
+        for silta in ("vmbr5", "vmbr6", "vmbr7"):
+            self.assertIsNone(vh.turvaportti("net0: name=eth0,bridge=%s\nunprivileged: 1\n" % silta))
+
     def test_hylkaa_mp_dev_hook_lxc(self):
         for rivi in ("mp0: /host,mp=/data", "dev0: /dev/sda", "hookscript: local:snippets/x.sh",
                      "lxc.cap.drop: "):
