@@ -77,10 +77,12 @@ class TestJasenna(unittest.TestCase):
 
     def test_set_sallilista(self):
         self.assertEqual(vh.jasenna("set 126 memory 2048")[1]["arvo"], "2048")
-        self.assertEqual(vh.jasenna("set 126 onboot 1")[1]["arvo"], "1")
-        for huono in ("set 126 hookscript local:x", "set 126 rootfs a", "set 126 mp0 /etc",
+        self.assertEqual(vh.jasenna("set 126 cores 2")[1]["arvo"], "2")
+        # onboot EI ole sallittu (tarkastus A)
+        for huono in ("set 126 onboot 1", "set 126 onboot 0",
+                      "set 126 hookscript local:x", "set 126 rootfs a", "set 126 mp0 /etc",
                       "set 126 net0 bridge=vmbr0", "set 126 unprivileged 0", "set 126 features nesting=1",
-                      "set 126 onboot 2", "set 126 memory 0", "set 126 memory 99999", "set 126 cores 99",
+                      "set 126 memory 0", "set 126 memory 99999", "set 126 cores 99",
                       "set 126 memory abc"):
             with self.assertRaises(vh.Virhe):
                 vh.jasenna(huono)
@@ -119,6 +121,15 @@ class TestTurvaportti(unittest.TestCase):
         with self.assertRaises(vh.PorttiVirhe):
             vh.turvaportti("net0: name=eth0,bridge=vmbr8\n")  # puuttuu kokonaan
 
+    def test_hylkaa_gw6(self):
+        with self.assertRaises(vh.PorttiVirhe):
+            vh.turvaportti("net0: name=eth0,bridge=vmbr8,gw6=fe80::1\nunprivileged: 1\n")
+
+    def test_hylkaa_riskifeature(self):
+        for f in ("features: nesting=1", "features: keyctl=1,fuse=1", "features: mount=nfs"):
+            with self.assertRaises(vh.PorttiVirhe):
+                vh.turvaportti(ERISTETTY + f + "\n")
+
 
 class TestAja(unittest.TestCase):
     def test_start_ajaa_turvaportin_ensin(self):
@@ -156,10 +167,65 @@ class TestAja(unittest.TestCase):
         self.assertFalse(any(k[:2] == ["pct", "clone"] for k in run.kutsut))
 
     def test_rollback_ei_kaynnista(self):
-        run = FakeRun({"pct rollback 126": FakeRun.Tulos(0, "")})
+        run = FakeRun({
+            "pct rollback 126": FakeRun.Tulos(0, ""),
+            "pct config 126": FakeRun.Tulos(0, ERISTETTY),  # palautettu konfiguraatio eristetty
+        })
         vh.aja("rollback 126 ennen-testi-1", suorita=run, loki="/tmp/ei-ole.log")
         self.assertIn(["pct", "rollback", "126", "ennen-testi-1"], run.kutsut)
         self.assertNotIn(["pct", "start", "126"], run.kutsut)
+
+    def test_rollback_karanteeni_jos_ei_eristetty(self):
+        # Tarkastus A: jos palautettu konfiguraatio ei ole eristetty, onboot=0 pakotetaan
+        run = FakeRun({
+            "pct rollback 230": FakeRun.Tulos(0, ""),
+            "pct config 230": FakeRun.Tulos(0, "net0: name=eth0,bridge=vmbr0\nonboot: 1\nunprivileged: 1\n"),
+        })
+        tulos = vh.aja("rollback 230 ennen-vanha", suorita=run, loki="/tmp/ei-ole.log")
+        self.assertIn("karanteeni", tulos)
+        self.assertIn(["pct", "set", "230", "--onboot", "0"], run.kutsut)
+        self.assertNotIn(["pct", "start", "230"], run.kutsut)
+
+    def test_clone_hylatyn_portin_jalkeen_ei_kaynnista(self):
+        # kohde 231 ei ole olemassa (config-kutsut palauttavat virheen), clone onnistuu,
+        # mutta uuden kontin konfiguraatio ei ole eristetty -> PorttiVirhe, ei startia
+        vastaukset = {
+            "pct clone 126 231": FakeRun.Tulos(0, ""),
+            "lvs": FakeRun.Tulos(0, LVS_OK),
+        }
+        run = FakeRun(vastaukset)
+
+        def suorita(args, **kw):
+            if args[:2] == ["pct", "config"] and args[2] == "231" and ["pct", "clone", "126", "231"] in run.kutsut:
+                run.kutsut.append(args)
+                return FakeRun.Tulos(0, "net0: name=eth0,bridge=vmbr0\nunprivileged: 1\n")  # clonen jalkeen: ei-eristetty
+            if args[:2] == ["pct", "config"]:
+                run.kutsut.append(args)
+                return FakeRun.Tulos(1, "", "ei ole")  # ennen clonea: kohde ei olemassa
+            return run(args, **kw)
+
+        with self.assertRaises(vh.PorttiVirhe):
+            vh.aja("clone 126 231", suorita=suorita, loki="/tmp/ei-ole.log")
+        self.assertNotIn(["pct", "start", "231"], run.kutsut)
+
+
+    def test_max_snapshotia(self):
+        lista = "".join("`-> ennen-s%d 2027-01-01\n" % i for i in range(vh.MAX_SNAPSHOTIA))
+        run = FakeRun({"pct listsnapshot 126": FakeRun.Tulos(0, lista)})
+        with self.assertRaises(vh.RajaVirhe):
+            vh.aja("snapshot-create 126 ennen-uusi", suorita=run, loki="/tmp/ei-ole.log")
+        self.assertFalse(any(k[:2] == ["pct", "snapshot"] for k in run.kutsut))
+
+    def test_clone_max_kontteja_luontialueella(self):
+        # 230 vapaa (kohde), 231-249 olemassa -> 19 >= raja 10
+        run = FakeRun({
+            "pct config 230": FakeRun.Tulos(1, "", "ei ole"),
+            "pct config 2": FakeRun.Tulos(0, ERISTETTY),
+            "lvs": FakeRun.Tulos(0, LVS_OK),
+        })
+        with self.assertRaises(vh.RajaVirhe):
+            vh.aja("clone 126 230", suorita=run, loki="/tmp/ei-ole.log")
+        self.assertFalse(any(k[:2] == ["pct", "clone"] for k in run.kutsut))
 
 
 class TestLevyFailClosed(unittest.TestCase):

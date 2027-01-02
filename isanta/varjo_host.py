@@ -17,13 +17,14 @@ Sallitut komennot (SSH_ORIGINAL_COMMAND), kaikki vain Varjon pinon CTID:ille:
   snapshot-create <ctid> ennen-x-> snapshot (nimi ^ennen-<a-z0-9-> )
   rollback <ctid> ennen-x       -> palautus snapshottiin (EI --start; start vaatii erikseen turvaportin)
   clone <lahde> <kohde>         -> uusi kontti: lahde pinossa, kohde luontialueella 230-249
-  set <ctid> <kentta> <arvo>    -> vain {memory, cores, onboot}, arvo validoitu
+  set <ctid> <kentta> <arvo>    -> vain {memory, cores}, arvo validoitu (EI onboot: ks. tarkastus A)
 
 Ehdottomat rajat (rakenteellisesti):
 - CTID vain joukosta PINO (123,126,128,129,211) + LUONTIALUE (230-249). Muu hylataan.
 - turvaportti (start + clone jalkeen): net vain eristetylla sillalla (ei vmbr0), ei gw=/gw6=,
   ei yhtaan mp*/dev*/lxc.*/hookscript-rivia, unprivileged=1. Muuten hylkays, ei kaynnistysta.
-- set on SALLILISTA (ei kieltolista): vain memory/cores/onboot. Ei hookscript/rootfs/dev/mp/lxc/features/protection/unprivileged.
+- set on SALLILISTA (ei kieltolista): vain memory/cores. Ei onboot/hookscript/rootfs/dev/mp/lxc/features/protection/unprivileged.
+- turvaportti hylkaa myos riskifeaturet (mount/fuse/keyctl/nesting). rollback karanteeni: ei-eristetty palautus -> onboot=0 pakotetaan.
 - restore ja exec eivat ole osassa 1. restore jaa pois pysyvasti (loisi kontin mielivaltaisella konfiguraatiolla).
 - Varjo EI voi muuttaa proxyn/eristyksen konfiguraatiota (A530): CT123/CT211 saavat saman rajatun verbijoukon;
   proxyn sallittu-listan muokkaus ei ole mahdollista, koska exec puuttuu osasta 1 eika setilla voi muokata tiedostoja.
@@ -48,7 +49,11 @@ KULTAPOHJA = None                    # jos asetettu CTID, clone sallitaan vain s
 SALLITUT_SILLAT = {"vmbr1", "vmbr5", "vmbr6", "vmbr7", "vmbr8"}
 TUOTANTOSILTA = "vmbr0"
 
-SET_SALLITUT = {"memory", "cores", "onboot"}
+# onboot EI ole sallittu (tarkastus A: onboot=1 + rollback vanhaan konfiguraatioon ohittaisi
+# turvaportin isannan bootissa). Varjo ei saa aseistaa auto-startia.
+SET_SALLITUT = {"memory", "cores"}
+# features-avaimet, jotka turvaportti hylkaa unprivileged-kontissakin (pakopinta, tarkastus B).
+FEATURES_KIELLETYT = ("mount=", "fuse=1", "keyctl=1", "nesting=1")
 LEVY_RAJA = 80                       # thin pool data/metadata enintaan %
 MAX_SNAPSHOTIA = 20
 MAX_PAIVASSA = 10
@@ -118,15 +123,11 @@ def jasenna(komento):
         ctid, kentta, arvo = validoi_ctid(osat[1]), osat[2], osat[3]
         if kentta not in SET_SALLITUT:
             raise Virhe("set sallii vain: %s" % ", ".join(sorted(SET_SALLITUT)))
-        if kentta == "onboot":
-            if arvo not in ("0", "1"):
-                raise Virhe("onboot vain 0 tai 1")
-        else:  # memory, cores: numeerinen + yalaraja
-            if not re.match(r"^[0-9]{1,6}$", arvo):
-                raise Virhe("%s vain numeerinen" % kentta)
-            raja = 32768 if kentta == "memory" else 8
-            if not (1 <= int(arvo) <= raja):
-                raise Virhe("%s sallittu valilla 1-%d" % (kentta, raja))
+        if not re.match(r"^[0-9]{1,6}$", arvo):   # memory, cores: numeerinen + ylaraja
+            raise Virhe("%s vain numeerinen" % kentta)
+        raja = 32768 if kentta == "memory" else 8
+        if not (1 <= int(arvo) <= raja):
+            raise Virhe("%s sallittu valilla 1-%d" % (kentta, raja))
         return ("set", {"ctid": ctid, "kentta": kentta, "arvo": arvo})
     raise Virhe("tuntematon verbi: %s" % verbi)
 
@@ -166,6 +167,10 @@ def turvaportti(config_teksti):
             raise PorttiVirhe("kontilla on hookscript (host-root-exec)")
         if avain.startswith("lxc."):
             raise PorttiVirhe("kontilla on raaka lxc.-asetus (%s)" % avain)
+        if avain == "features":
+            for kielletty in FEATURES_KIELLETYT:
+                if kielletty in arvo.replace(" ", ""):
+                    raise PorttiVirhe("kontilla on riskifeature (%s)" % kielletty)
         if avain == "unprivileged":
             unprivileged = arvo
     if unprivileged != "1":
@@ -250,7 +255,16 @@ def aja(komento, suorita=subprocess.run, loki=LOKI, nyt=None):
         return {"ok": True, "snapshot": a["nimi"]}
     if verbi == "rollback":
         _pct(suorita, "rollback", str(a["ctid"]), a["nimi"])  # ei --start: start vaatii turvaportin erikseen
-        return {"ok": True, "rollback": a["nimi"], "huom": "start vaatii turvaportin"}
+        # Tarkastus A: rollback voi palauttaa ei-eristetyn konfiguraation, joka onboot=1:lla
+        # kaynnistyisi isannan bootissa turvaportin ohi. Jos palautettu konfiguraatio ei lapaise
+        # porttia, pakotetaan onboot=0 (karanteeni), jottei auto-start ohita porttia.
+        try:
+            turvaportti(_pct(suorita, "config", str(a["ctid"])))
+            return {"ok": True, "rollback": a["nimi"], "huom": "start vaatii turvaportin"}
+        except PorttiVirhe as e:
+            _pct(suorita, "set", str(a["ctid"]), "--onboot", "0")
+            return {"ok": True, "rollback": a["nimi"], "karanteeni": str(e),
+                    "huom": "palautettu konfiguraatio ei ole eristetty; onboot=0 pakotettu, ei auto-startia"}
     if verbi == "set":
         _pct(suorita, "set", str(a["ctid"]), "--%s" % a["kentta"], a["arvo"])
         return {"ok": True, "set": a["kentta"]}
