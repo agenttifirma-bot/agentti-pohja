@@ -184,7 +184,8 @@ def _suorita(args, raja=None, timeout=None, **kw):
     Merkki on enintaan 4 tavua: jos tavuja jai pois, merkkeja on aina yli rajan.
     """
     if raja is None:
-        return subprocess.run(args, timeout=timeout, **kw)
+        # Virheellinen tavu tulosteessa ei saa kaataa ohjainta: UnicodeDecodeError ohittaisi karanteenin ja lokin.
+        return subprocess.run(args, timeout=timeout, errors="replace", **kw)
     loppu = time.monotonic() + timeout
     tavut = b""
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
@@ -261,8 +262,10 @@ def turvaportti(config_teksti):
         if avain.startswith("lxc."):
             raise PorttiVirhe("kontilla on raaka lxc.-asetus (%s)" % avain)
         if avain == "features":
+            # Proxmox hyvaksyy totuusarvoksi myos on/yes/true: nesting=on on sama kuin nesting=1.
+            piirteet = re.sub(r"=(?:on|yes|true)(?=,|$)", "=1", arvo.replace(" ", "").lower())
             for kielletty in FEATURES_KIELLETYT:
-                if kielletty in arvo.replace(" ", ""):
+                if kielletty in piirteet:
                     raise PorttiVirhe("kontilla on riskifeature (%s)" % kielletty)
         if avain == "unprivileged":
             unprivileged = arvo

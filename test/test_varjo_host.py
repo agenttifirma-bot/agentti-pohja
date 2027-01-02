@@ -403,6 +403,16 @@ class TestPortinOhitukset(unittest.TestCase):
                 vh.turvaportti("net0: name=eth0,bridge=%s,firewall=0\nunprivileged: 1\n" % silta)
 
 
+    def test_portti_tunnistaa_totuusarvon_kaikki_muodot(self):
+        for piirre in ("nesting=on", "fuse=yes", "keyctl=True", "nesting=on,fuse=0"):
+            isanta = Isanta({"126": ERISTETTY + "features: %s\n" % piirre})
+            with self.assertRaises(vh.PorttiVirhe, msg=piirre):
+                vh.aja("start 126", suorita=isanta)
+            self.assertFalse(isanta.ajoi("start"))
+        for piirre in ("nesting=0", "nesting=off,fuse=no"):
+            self.assertIsNone(vh.turvaportti(ERISTETTY + "features: %s\n" % piirre))
+
+
 class LokiPohja(unittest.TestCase):
     """Tilapainen loki ja main()-ajo."""
 
@@ -425,6 +435,16 @@ class LokiPohja(unittest.TestCase):
     def rivit(self):
         with open(self.loki) as f:
             return f.read().splitlines()
+
+
+    def vale_pct(self, runko, nimi="pct"):
+        polku = os.path.join(self.hak, nimi)
+        with open(polku, "w") as f:
+            f.write("#!/bin/sh\n" + runko + "\n")
+        os.chmod(polku, 0o755)
+        p = mock.patch.dict(os.environ, {"PATH": self.hak + os.pathsep + os.environ.get("PATH", os.defpath)})
+        p.start()
+        self.addCleanup(p.stop)
 
 
 class TestLoki(LokiPohja):
@@ -491,17 +511,27 @@ class TestLoki(LokiPohja):
         self.assertIn(" status hylky ", self.rivit()[-1])
 
 
+class TestVirheellinenTavu(LokiPohja):
+    """Kontin tiedostonimi voi tuoda pct:n tulosteeseen tavun, joka ei ole UTF-8:aa."""
+
+    def test_clone_saa_karanteenin_ja_lokirivin(self):
+        self.vale_pct("echo '%s'" % LVS_OK.strip(), nimi="lvs")
+        self.vale_pct("""cd '%s'; echo "$@" >> kutsut
+case "$1 $2" in
+  "config 230") [ -e klooni ] || exit 2; printf 'net0: bridge=vmbr0\\nonboot: 1\\nunprivileged: 1\\n';;
+  config*) exit 2;;
+  clone*) touch klooni; printf 'varoitus \\377\\n';;
+esac""" % self.hak)
+        koodi, vastaus = self.aja_main("clone 126 230", None)
+        self.assertEqual(koodi, 1)
+        self.assertIn("onboot=0 pakotettu", vastaus["virhe"])
+        with open(os.path.join(self.hak, "kutsut")) as f:
+            self.assertIn("set 230 --onboot 0\n", f.readlines())
+        self.assertIn(" clone hylky ", self.rivit()[-1])
+
+
 class TestExecTuloste(LokiPohja):
     """exec palauttaa komennon tulosteen rajattuna. Vale-pct on oikea ohjelma PATHissa, ja ajaja on oletusajaja."""
-
-    def vale_pct(self, runko):
-        polku = os.path.join(self.hak, "pct")
-        with open(polku, "w") as f:
-            f.write("#!/bin/sh\n" + runko + "\n")
-        os.chmod(polku, 0o755)
-        p = mock.patch.dict(os.environ, {"PATH": self.hak + os.pathsep + os.environ.get("PATH", os.defpath)})
-        p.start()
-        self.addCleanup(p.stop)
 
     def test_tuloste_ja_kiintea_argv_palautuvat(self):
         self.vale_pct('echo "$@"; echo toinen rivi')
