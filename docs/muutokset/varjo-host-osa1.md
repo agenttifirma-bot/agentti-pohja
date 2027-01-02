@@ -1,0 +1,2 @@
+### Lisatty
+- `isanta/varjo_host.py` (osa 1): Varjon rajattu host-dispatcher (A1457/A1458). SSH forced-command -malli; CTID vain Varjon pinosta (123/126/128/129/211 + 230-249); turvaportti (net vain eristetylla sillalla, ei vmbr0/gw/mp/dev/lxc/hookscript, unprivileged) ennen startia ja clonen jalkeen; set-sallilista {memory,cores,onboot}; thin-pool fail-closed ja maararajat; ei exec/restore (exec tulee osassa 2). Testit: test/test_varjo_host.py (23 testia).
