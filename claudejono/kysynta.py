@@ -12,6 +12,9 @@ Portti tekee kolme asiaa ilman mallikutsua:
    VARASTO_MAX tiedostoa. Rivi on vapaaehtoinen, mutta aiheille, joilla on tunnettu varasto (TUNNETUT_VARASTOT),
    ajuri tarkistaa kansion joka tapauksessa.
 
+Lisaksi varoitus (ei hylkays): sama_aihe() tunnistaa ehdotuksen, jonka aihe on jo avoinna jonossa eri nimella. Ajuri kirjaa
+osuman lokiin, mutta tehtava menee jonoon: joulukuun 2026 jonossa saanto osui 18 kertaa, ja kaikki 18 olivat aiheellista tyota.
+
 Portti koskee vain itsesuunnittelun ehdotuksia. Tonyn ja pilvi-Clauden kirjoittamat tehtavat eivat kulje taman kautta.
 """
 import re
@@ -31,6 +34,11 @@ VAPAAT_AIHEET = {"pr"}      # tarkastajan hylkaamien PR:ien korjaukset (nimi pr-
 KAYTTAJA_RE = re.compile(r"(?im)^[ \t>*_-]*K[a\u00e4]ytt[a\u00e4]j[a\u00e4][ \t]*:(?:\*\*|__)?[ \t]*([^|\n]{2,80}?)[ \t]*\|[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*$")
 VARASTO_RE = re.compile(r"(?im)^[ \t>*_-]*Varasto[ \t]*:(?:\*\*|__)?[ \t]*`?([A-Za-z0-9_./-]{1,200})`?[ \t]*$")
 AUTO_TIEDOSTO_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-\d{2}-auto-([a-z0-9-]+)\.md$")
+TEHTAVA_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-([A-Za-z0-9-]{1,60})\.md$")
+TAYTESANAT = {"auto", "pr", "uusinta", "saanto", "korjaus", "docsiin"}   # samat kuin docs-repon tyokalut/tarkista-tehtava.sh
+TIIVISTE_RE = re.compile(r"^(?=.*\d)(?=.*[a-f])[0-9a-f]{7,40}$")
+PR_KORJAUS_RE = re.compile(r"^pr-\d+-[0-9a-f]{7,40}$")
+YHTEISIA_MIN = 2            # nain monta yhteista ydinsanaa = sama aihe
 EPAMAARAISET = {"joku", "kuka tahansa", "kaikki", "tulevaisuus", "myohemmin", "my\u00f6hemmin", "ei kukaan", "-", "?", "tbd"}
 
 
@@ -77,6 +85,48 @@ def aiheen_maara(repo, aihe_nimi, tanaan, paivia=AIHE_IKKUNA_PV):
         if alku <= pv <= tanaan and aihe(m.group(2)) == aihe_nimi:
             n += 1
     return n
+
+
+def nimen_osat(nimi):
+    """(ydinsanat, numerot) tehtavan nimesta. Numerot kerataan myos sanojen sisalta (m35, v2); tiivisteet ohitetaan."""
+    osat = [o for o in re.split(r"[^a-z0-9]+", nimi.lower()) if o and not TIIVISTE_RE.match(o)]
+    sanat = frozenset(o for o in osat if o not in TAYTESANAT and not re.fullmatch(r"v?\d+", o))
+    return sanat, frozenset(int(n) for o in osat for n in re.findall(r"\d+", o))
+
+
+def sama_aihe(nimi, avoimet):
+    """Ensimmainen avoimista nimista, jolla on sama aihe kuin ehdotuksella, tai None. Puhdas funktio (ei levya).
+    Sama aihe = vahintaan YHTEISIA_MIN yhteista ydinsanaa ja samat numerot (aanikirja 60 ja 61 ovat eri tyo).
+    avoimet: tehtavien nimia ilman paivaysta ja numeroa. Hylattyjen PR:ien korjaukset (pr-<nro>-<sha>) eivat kuulu saantoon."""
+    if PR_KORJAUS_RE.match(nimi.lower()):
+        return None
+    sanat, numerot = nimen_osat(nimi)
+    for toinen in avoimet:
+        if PR_KORJAUS_RE.match(re.sub(r"^auto-", "", toinen.lower())):
+            continue
+        t_sanat, t_numerot = nimen_osat(toinen)
+        if len(sanat & t_sanat) >= YHTEISIA_MIN and numerot == t_numerot:
+            return toinen
+    return None
+
+
+def avoimet_nimet(repo):
+    """{nimi ilman paivaysta ja numeroa: tiedostonimi} tehtavista, joilla ei ole tulosta (myos ajossa olevat ja muiden kirjoittamat)."""
+    teht, tul = Path(repo) / JONO / "tehtavat", Path(repo) / JONO / "tulokset"
+    if not teht.is_dir():
+        return {}
+    tehdyt = {p.name for p in tul.iterdir()} if tul.is_dir() else set()
+    return {m.group(1): p.name for p in sorted(teht.iterdir())
+            if (m := TEHTAVA_RE.match(p.name)) and p.name not in tehdyt}
+
+
+def samanaiheinen(nimi, avoimet, eran_nimet=()):
+    """Varoitusteksti tai None. avoimet: avoimet_nimet(repo); eran_nimet: saman kierroksen jo hyvaksytyt ehdotukset."""
+    osuma = sama_aihe(nimi, avoimet)
+    if osuma is not None:
+        return f"sama aihe on jo avoinna: {avoimet[osuma]}"
+    osuma = sama_aihe(nimi, eran_nimet)
+    return None if osuma is None else f"sama aihe on jo talla kierroksella: {osuma}"
 
 
 def _docs_polku(repo, suht):
